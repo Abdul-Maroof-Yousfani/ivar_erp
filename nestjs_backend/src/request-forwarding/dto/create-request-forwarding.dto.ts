@@ -4,6 +4,8 @@ import {
   IsOptional,
   IsArray,
   IsNumber,
+  IsInt,
+  Min,
   ValidateNested,
   IsIn,
 } from 'class-validator';
@@ -22,6 +24,7 @@ export class CreateApprovalLevelDto {
       'department-head',
       'sub-department-head',
       'reporting-manager',
+      'admin',
     ],
   })
   @IsString()
@@ -30,6 +33,7 @@ export class CreateApprovalLevelDto {
     'department-head',
     'sub-department-head',
     'reporting-manager',
+    'admin',
   ])
   approverType: string;
 
@@ -53,6 +57,20 @@ export class CreateApprovalLevelDto {
   @IsOptional()
   @IsString()
   subDepartmentId?: string | null;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  minDays?: number | null;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Type(() => Number)
+  maxDays?: number | null;
 }
 
 export class CreateRequestForwardingDto {
@@ -74,11 +92,11 @@ export class CreateRequestForwardingDto {
 
   @ApiProperty({
     example: 'multi-level',
-    enum: ['auto-approved', 'multi-level'],
+    enum: ['auto-approved', 'multi-level', 'duration-based'],
   })
   @IsNotEmpty()
   @IsString()
-  @IsIn(['auto-approved', 'multi-level'])
+  @IsIn(['auto-approved', 'multi-level', 'duration-based'])
   approvalFlow: string;
 
   @ApiPropertyOptional({ type: [CreateApprovalLevelDto] })

@@ -13,6 +13,7 @@ export interface WorkingHoursPolicy {
   lateDeductionType?: string | null;
   applyDeductionAfterLates?: number | null;
   lateDeductionPercent?: number | null;
+  monthlyRequiredHours?: number | null;
   halfDayDeductionType?: string | null;
   applyDeductionAfterHalfDays?: number | null;
   halfDayDeductionAmount?: number | null;
@@ -21,6 +22,7 @@ export interface WorkingHoursPolicy {
   shortDayDeductionAmount?: number | null;
   overtimeRate?: number | null;
   gazzetedOvertimeRate?: number | null;
+  otStartsAt?: string | null;
   dayOverrides?:
   | Array<{
     days: string[];
@@ -101,6 +103,7 @@ export async function createWorkingHoursPolicy(data: {
   lateDeductionType?: string | null;
   applyDeductionAfterLates?: number | null;
   lateDeductionPercent?: number | null;
+  monthlyRequiredHours?: number | null;
   halfDayDeductionType?: string | null;
   applyDeductionAfterHalfDays?: number | null;
   halfDayDeductionAmount?: number | null;
@@ -109,6 +112,7 @@ export async function createWorkingHoursPolicy(data: {
   shortDayDeductionAmount?: number | null;
   overtimeRate?: number | null;
   gazzetedOvertimeRate?: number | null;
+  otStartsAt?: string | null;
   status?: string;
   dayOverrides?:
   | Array<{
@@ -164,6 +168,7 @@ export async function updateWorkingHoursPolicy(id: string, data: {
   lateDeductionType?: string | null;
   applyDeductionAfterLates?: number | null;
   lateDeductionPercent?: number | null;
+  monthlyRequiredHours?: number | null;
   halfDayDeductionType?: string | null;
   applyDeductionAfterHalfDays?: number | null;
   halfDayDeductionAmount?: number | null;
@@ -172,6 +177,7 @@ export async function updateWorkingHoursPolicy(id: string, data: {
   shortDayDeductionAmount?: number | null;
   overtimeRate?: number | null;
   gazzetedOvertimeRate?: number | null;
+  otStartsAt?: string | null;
   status?: string;
   dayOverrides?:
   | Array<{

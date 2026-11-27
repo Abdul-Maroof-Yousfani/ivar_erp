@@ -77,7 +77,7 @@ export function RequestForwardingClient({
     }
 
     return {
-      approvalFlow: config.approvalFlow as "auto-approved" | "multi-level",
+      approvalFlow: config.approvalFlow as "auto-approved" | "multi-level" | "duration-based",
       levels: config.approvalLevels.map((level) => ({
         level: level.level,
         approverType: level.approverType as RequestForwardingFormData["levels"][number]["approverType"],
@@ -85,6 +85,8 @@ export function RequestForwardingClient({
         specificEmployeeId: level.specificEmployeeId || undefined,
         departmentId: level.departmentId || undefined,
         subDepartmentId: level.subDepartmentId || undefined,
+        minDays: level.minDays ?? undefined,
+        maxDays: level.maxDays ?? undefined,
       })),
     };
   };

@@ -1,12 +1,19 @@
 "use server";
 import { authFetch } from "@/lib/auth";
 
+export interface AllowanceSlab {
+  minSalary: number;
+  maxSalary?: number | null;
+  amount: number;
+}
+
 export interface AllowanceHead {
   id: string;
   name: string;
-  calculationType: string; // "Amount" | "Percentage"
+  calculationType: string; // "Amount" | "Percentage" | "Slab"
   amount?: number | null;
   percentage?: number | null;
+  slabs?: AllowanceSlab[] | null;
   status: string;
   createdBy?: string;
   createdAt: string;
@@ -55,6 +62,7 @@ export async function createAllowanceHead(data: {
   calculationType?: string;
   amount?: number;
   percentage?: number;
+  slabs?: AllowanceSlab[];
   status?: string;
 }): Promise<{ status: boolean; data?: AllowanceHead; message?: string }> {
   try {
@@ -79,6 +87,7 @@ export async function createAllowanceHeadsBulk(items: {
   calculationType?: string;
   amount?: number;
   percentage?: number;
+  slabs?: AllowanceSlab[];
   status?: string;
 }[]): Promise<{ status: boolean; message?: string }> {
   try {
@@ -105,6 +114,7 @@ export async function updateAllowanceHead(
     calculationType?: string;
     amount?: number;
     percentage?: number;
+    slabs?: AllowanceSlab[];
     status?: string;
   }
 ): Promise<{ status: boolean; data?: AllowanceHead; message?: string }> {
@@ -149,6 +159,7 @@ export async function updateAllowanceHeads(
     calculationType?: string;
     amount?: number;
     percentage?: number;
+    slabs?: AllowanceSlab[];
     status?: string;
   }[]
 ): Promise<{ status: boolean; message?: string }> {

@@ -1,12 +1,19 @@
 "use server";
 import { authFetch } from "@/lib/auth";
 
+export interface AllowanceSlab {
+  minSalary: number;
+  maxSalary?: number | null;
+  amount: number;
+}
+
 export interface AllowanceHead {
   id: string;
   name: string;
-  calculationType?: string; // "Amount" | "Percentage"
+  calculationType?: string; // "Amount" | "Percentage" | "Slab"
   amount?: number | null;
   percentage?: number | null;
+  slabs?: AllowanceSlab[] | null;
   status: string;
   createdAt: string;
   updatedAt: string;

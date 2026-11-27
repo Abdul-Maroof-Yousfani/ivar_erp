@@ -56,6 +56,7 @@ export class WorkingHoursPolicyService {
           lateDeductionType: body.lateDeductionType ?? null,
           applyDeductionAfterLates: body.applyDeductionAfterLates ?? null,
           lateDeductionPercent: body.lateDeductionPercent ?? null,
+          monthlyRequiredHours: body.monthlyRequiredHours ?? null,
           halfDayDeductionType: body.halfDayDeductionType ?? null,
           applyDeductionAfterHalfDays: body.applyDeductionAfterHalfDays ?? null,
           halfDayDeductionAmount: body.halfDayDeductionAmount ?? null,
@@ -65,6 +66,7 @@ export class WorkingHoursPolicyService {
           shortDayDeductionAmount: body.shortDayDeductionAmount ?? null,
           overtimeRate: body.overtimeRate ?? null,
           gazzetedOvertimeRate: body.gazzetedOvertimeRate ?? null,
+          otStartsAt: body.otStartsAt ?? null,
           dayOverrides: body.dayOverrides ?? null,
           status: body.status ?? 'active',
           isDefault: body.isDefault ?? false,
@@ -172,6 +174,10 @@ export class WorkingHoursPolicyService {
             body.lateDeductionPercent !== undefined
               ? body.lateDeductionPercent
               : existing.lateDeductionPercent,
+          monthlyRequiredHours:
+            body.monthlyRequiredHours !== undefined
+              ? body.monthlyRequiredHours
+              : existing.monthlyRequiredHours,
           halfDayDeductionType:
             body.halfDayDeductionType !== undefined
               ? body.halfDayDeductionType
@@ -204,6 +210,10 @@ export class WorkingHoursPolicyService {
             body.gazzetedOvertimeRate !== undefined
               ? body.gazzetedOvertimeRate
               : existing.gazzetedOvertimeRate,
+          otStartsAt:
+            body.otStartsAt !== undefined
+              ? body.otStartsAt
+              : existing.otStartsAt,
           dayOverrides:
             body.dayOverrides !== undefined
               ? body.dayOverrides

@@ -179,6 +179,100 @@ export class RequestForwardingService {
     return { status: true, data: mapped };
   }
 
+  private validateLevels(approvalFlow: string, levels: any[], requestType: string) {
+    if (approvalFlow === 'duration-based' && requestType !== 'leave-application') {
+      throw new BadRequestException(
+        'Duration-based approval flow is only supported for leave-application',
+      );
+    }
+
+    if (!levels || levels.length === 0) {
+      throw new BadRequestException(
+        approvalFlow === 'duration-based'
+          ? 'At least one leave duration rule is required'
+          : 'At least one approval level is required for multi-level flow',
+      );
+    }
+
+    for (let i = 0; i < levels.length; i++) {
+      const level = levels[i];
+      const prefix =
+        approvalFlow === 'duration-based'
+          ? `Rule ${i + 1}`
+          : `Level ${level.level}`;
+
+      if (
+        level.approverType === 'specific-employee' &&
+        !level.specificEmployeeId
+      ) {
+        throw new BadRequestException(`${prefix}: Specific employee is required`);
+      }
+
+      if (
+        level.approverType === 'department-head' ||
+        level.approverType === 'sub-department-head'
+      ) {
+        if (!level.departmentHeadMode) {
+          throw new BadRequestException(
+            `${prefix}: Department head mode is required`,
+          );
+        }
+
+        if (level.departmentHeadMode === 'specific') {
+          if (!level.departmentId) {
+            throw new BadRequestException(
+              `${prefix}: Department is required when mode is specific`,
+            );
+          }
+
+          if (
+            level.approverType === 'sub-department-head' &&
+            !level.subDepartmentId
+          ) {
+            throw new BadRequestException(
+              `${prefix}: Sub-department is required when mode is specific`,
+            );
+          }
+        }
+      }
+
+      if (approvalFlow === 'duration-based') {
+        if (!level.minDays || Number(level.minDays) < 1) {
+          throw new BadRequestException(
+            `${prefix}: Minimum days must be at least 1`,
+          );
+        }
+        if (
+          level.maxDays !== null &&
+          level.maxDays !== undefined &&
+          Number(level.maxDays) < Number(level.minDays)
+        ) {
+          throw new BadRequestException(
+            `${prefix}: Max days must be greater than or equal to Min days`,
+          );
+        }
+      }
+    }
+
+    if (approvalFlow === 'duration-based') {
+      const sorted = [...levels].sort(
+        (a, b) => Number(a.minDays) - Number(b.minDays),
+      );
+      for (let i = 0; i < sorted.length - 1; i++) {
+        const currentMax =
+          sorted[i].maxDays !== null && sorted[i].maxDays !== undefined
+            ? Number(sorted[i].maxDays)
+            : Infinity;
+        const nextMin = Number(sorted[i + 1].minDays);
+        if (currentMax >= nextMin) {
+          throw new BadRequestException(
+            `Leave duration rules overlap (${sorted[i].minDays}-${sorted[i].maxDays ?? '∞'} days and ${sorted[i + 1].minDays}-${sorted[i + 1].maxDays ?? '∞'} days)`,
+          );
+        }
+      }
+    }
+  }
+
   async create(
     body: CreateRequestForwardingDto,
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
@@ -201,9 +295,13 @@ export class RequestForwardingService {
     }
 
     // Validate approval flow
-    if (!['auto-approved', 'multi-level'].includes(body.approvalFlow)) {
+    if (
+      !['auto-approved', 'multi-level', 'duration-based'].includes(
+        body.approvalFlow,
+      )
+    ) {
       throw new BadRequestException(
-        'Invalid approval flow. Must be "auto-approved" or "multi-level"',
+        'Invalid approval flow. Must be "auto-approved", "multi-level", or "duration-based"',
       );
     }
 
@@ -219,55 +317,16 @@ export class RequestForwardingService {
       );
     }
 
-    // Validate levels if multi-level
-    if (body.approvalFlow === 'multi-level') {
-      if (!body.levels || body.levels.length === 0) {
-        throw new BadRequestException(
-          'At least one approval level is required for multi-level flow',
-        );
-      }
-
-      // Validate each level
-      for (let i = 0; i < body.levels.length; i++) {
-        const level = body.levels[i];
-
-        if (
-          level.approverType === 'specific-employee' &&
-          !level.specificEmployeeId
-        ) {
-          throw new BadRequestException(
-            `Level ${level.level}: Specific employee is required`,
-          );
-        }
-
-        if (
-          level.approverType === 'department-head' ||
-          level.approverType === 'sub-department-head'
-        ) {
-          if (!level.departmentHeadMode) {
-            throw new BadRequestException(
-              `Level ${level.level}: Department head mode is required`,
-            );
-          }
-
-          if (level.departmentHeadMode === 'specific') {
-            if (!level.departmentId) {
-              throw new BadRequestException(
-                `Level ${level.level}: Department is required when mode is specific`,
-              );
-            }
-
-            if (
-              level.approverType === 'sub-department-head' &&
-              !level.subDepartmentId
-            ) {
-              throw new BadRequestException(
-                `Level ${level.level}: Sub-department is required when mode is specific`,
-              );
-            }
-          }
-        }
-      }
+    // Validate levels if multi-level or duration-based
+    if (
+      body.approvalFlow === 'multi-level' ||
+      body.approvalFlow === 'duration-based'
+    ) {
+      this.validateLevels(
+        body.approvalFlow,
+        body.levels || [],
+        body.requestType,
+      );
     }
 
     // Create configuration with levels in a transaction
@@ -282,8 +341,12 @@ export class RequestForwardingService {
         },
       });
 
-      // Create approval levels if multi-level
-      if (body.approvalFlow === 'multi-level' && body.levels) {
+      // Create approval levels if multi-level or duration-based
+      if (
+        (body.approvalFlow === 'multi-level' ||
+          body.approvalFlow === 'duration-based') &&
+        body.levels
+      ) {
         await tx.requestForwardingApprovalLevel.createMany({
           data: body.levels.map((level) => ({
             configurationId: configuration.id,
@@ -293,6 +356,14 @@ export class RequestForwardingService {
             specificEmployeeId: level.specificEmployeeId || null,
             departmentId: level.departmentId || null,
             subDepartmentId: level.subDepartmentId || null,
+            minDays:
+              body.approvalFlow === 'duration-based'
+                ? (level.minDays ?? null)
+                : null,
+            maxDays:
+              body.approvalFlow === 'duration-based'
+                ? (level.maxDays ?? null)
+                : null,
           })),
         });
       }
@@ -413,63 +484,21 @@ export class RequestForwardingService {
       body.approvalFlow || existing?.approvalFlow || 'auto-approved';
 
     // Validate approval flow
-    if (!['auto-approved', 'multi-level'].includes(approvalFlow)) {
+    if (
+      !['auto-approved', 'multi-level', 'duration-based'].includes(approvalFlow)
+    ) {
       throw new BadRequestException(
-        'Invalid approval flow. Must be "auto-approved" or "multi-level"',
+        'Invalid approval flow. Must be "auto-approved", "multi-level", or "duration-based"',
       );
     }
 
-    // Validate levels if multi-level
-    if (approvalFlow === 'multi-level') {
+    // Validate levels if multi-level or duration-based
+    if (
+      approvalFlow === 'multi-level' ||
+      approvalFlow === 'duration-based'
+    ) {
       const levelsToValidate = body.levels || existing?.approvalLevels || [];
-
-      if (levelsToValidate.length === 0) {
-        throw new BadRequestException(
-          'At least one approval level is required for multi-level flow',
-        );
-      }
-
-      // Validate each level
-      for (let i = 0; i < levelsToValidate.length; i++) {
-        const level = levelsToValidate[i];
-
-        if (
-          level.approverType === 'specific-employee' &&
-          !level.specificEmployeeId
-        ) {
-          throw new BadRequestException(
-            `Level ${level.level}: Specific employee is required`,
-          );
-        }
-
-        if (
-          level.approverType === 'department-head' ||
-          level.approverType === 'sub-department-head'
-        ) {
-          if (!level.departmentHeadMode) {
-            throw new BadRequestException(
-              `Level ${level.level}: Department head mode is required`,
-            );
-          }
-
-          if (level.departmentHeadMode === 'specific') {
-            if (!level.departmentId) {
-              throw new BadRequestException(
-                `Level ${level.level}: Department is required when mode is specific`,
-              );
-            }
-
-            if (
-              level.approverType === 'sub-department-head' &&
-              !level.subDepartmentId
-            ) {
-              throw new BadRequestException(
-                `Level ${level.level}: Sub-department is required when mode is specific`,
-              );
-            }
-          }
-        }
-      }
+      this.validateLevels(approvalFlow, levelsToValidate, requestType);
     }
 
     // Upsert configuration with levels in a transaction
@@ -506,8 +535,12 @@ export class RequestForwardingService {
           where: { configurationId: configuration?.id },
         });
 
-        // Create new levels if multi-level
-        if (approvalFlow === 'multi-level' && body.levels.length > 0) {
+        // Create new levels if multi-level or duration-based
+        if (
+          (approvalFlow === 'multi-level' ||
+            approvalFlow === 'duration-based') &&
+          body.levels.length > 0
+        ) {
           await tx.requestForwardingApprovalLevel.createMany({
             data: body.levels.map((level) => ({
               configurationId: configuration?.id,
@@ -517,6 +550,14 @@ export class RequestForwardingService {
               specificEmployeeId: level.specificEmployeeId || null,
               departmentId: level.departmentId || null,
               subDepartmentId: level.subDepartmentId || null,
+              minDays:
+                approvalFlow === 'duration-based'
+                  ? (level.minDays ?? null)
+                  : null,
+              maxDays:
+                approvalFlow === 'duration-based'
+                  ? (level.maxDays ?? null)
+                  : null,
             })),
           });
         }

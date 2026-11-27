@@ -68,6 +68,12 @@ export class CreateWorkingHoursPolicyDto {
   @Type(() => Number)
   lateDeductionPercent?: number;
 
+  @ApiPropertyOptional({ example: 234 })
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  monthlyRequiredHours?: number;
+
   @ApiPropertyOptional({ example: 'Amount' })
   @IsOptional()
   @IsString()
@@ -113,6 +119,11 @@ export class CreateWorkingHoursPolicyDto {
   @IsNumber()
   @Type(() => Number)
   gazzetedOvertimeRate?: number;
+
+  @ApiPropertyOptional({ example: '18:00' })
+  @IsOptional()
+  @IsString()
+  otStartsAt?: string;
 
   @ApiPropertyOptional()
   @IsOptional()
@@ -193,6 +204,12 @@ export class UpdateWorkingHoursPolicyDto {
   @Type(() => Number)
   lateDeductionPercent?: number;
 
+  @ApiPropertyOptional({ example: 234 })
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  monthlyRequiredHours?: number;
+
   @ApiPropertyOptional({ example: 'Amount' })
   @IsOptional()
   @IsString()
@@ -238,6 +255,11 @@ export class UpdateWorkingHoursPolicyDto {
   @IsNumber()
   @Type(() => Number)
   gazzetedOvertimeRate?: number;
+
+  @ApiPropertyOptional({ example: '18:00' })
+  @IsOptional()
+  @IsString()
+  otStartsAt?: string;
 
   @ApiPropertyOptional()
   @IsOptional()

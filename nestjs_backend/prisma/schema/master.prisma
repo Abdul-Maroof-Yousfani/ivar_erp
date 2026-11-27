@@ -158,6 +158,7 @@ model AllowanceHead {
   calculationType String   @default("Amount")
   amount          Decimal? @db.Decimal(10, 2)
   percentage      Decimal? @db.Decimal(10, 2)
+  slabs           Json?
   status          String   @default("active")
   createdById     String?
   createdAt       DateTime @default(now())
@@ -403,6 +404,7 @@ model WorkingHoursPolicy {
   lateDeductionType            String?
   applyDeductionAfterLates     Int?
   lateDeductionPercent         Decimal?
+  monthlyRequiredHours         Decimal?
   halfDayDeductionType         String?
   applyDeductionAfterHalfDays  Int?
   halfDayDeductionAmount       Decimal?
@@ -411,6 +413,7 @@ model WorkingHoursPolicy {
   shortDayDeductionAmount      Decimal?
   overtimeRate                 Decimal?
   gazzetedOvertimeRate         Decimal?
+  otStartsAt                   String?
   dayOverrides                 Json?
   status                       String     @default("active")
   isDefault                    Boolean    @default(false)

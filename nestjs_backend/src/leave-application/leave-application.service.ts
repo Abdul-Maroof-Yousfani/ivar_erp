@@ -85,6 +85,23 @@ export class LeaveApplicationService {
       return head?.userId || null;
     }
 
+    if (level.approverType === 'admin') {
+      const adminUser = await this.prismaMaster.user.findFirst({
+        where: {
+          status: 'active',
+          role: {
+            OR: [
+              { name: { in: ['admin', 'Admin', 'ADMIN', 'super_admin'] } },
+              { isSystem: true },
+            ],
+          },
+        },
+        select: { id: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      return adminUser?.id || null;
+    }
+
     return null;
   }
 
@@ -344,6 +361,37 @@ export class LeaveApplicationService {
         status = 'approved';
         approval1Status = 'auto-approved';
         approval1Date = now;
+      } else if (activeForwarding?.approvalFlow === 'duration-based') {
+        const matchedRule = activeForwarding.approvalLevels.find((rule) => {
+          const minOk = rule.minDays == null || diffDays >= rule.minDays;
+          const maxOk = rule.maxDays == null || diffDays <= rule.maxDays;
+          return minOk && maxOk;
+        });
+
+        if (!matchedRule) {
+          return {
+            status: false,
+            message: `No approval rule configured for ${diffDays} day(s) leave duration`,
+          };
+        }
+
+        const approver1UserId = await this.resolveApproverUserId({
+          level: matchedRule,
+          employee: {
+            departmentId: employee.departmentId,
+            subDepartmentId: employee.subDepartmentId,
+            reportingManager: employee.reportingManager,
+          },
+        });
+        if (!approver1UserId) {
+          return {
+            status: false,
+            message: `Could not resolve approver (${matchedRule.approverType}) for ${diffDays} day(s) leave`,
+          };
+        }
+
+        approval1 = approver1UserId;
+        approval1Status = 'pending';
       } else if (activeForwarding?.approvalFlow === 'multi-level') {
         const level1 = activeForwarding.approvalLevels.find(
           (l) => l.level === 1,
@@ -736,7 +784,11 @@ export class LeaveApplicationService {
         },
       });
 
-      if (user?.role?.name === 'admin') {
+      if (
+        user?.role?.isSystem ||
+        user?.role?.name?.toLowerCase() === 'admin' ||
+        user?.role?.name?.toLowerCase() === 'super_admin'
+      ) {
         canOverride = true;
       }
 
@@ -1035,7 +1087,11 @@ export class LeaveApplicationService {
         },
       });
 
-      if (user?.role?.name === 'admin') {
+      if (
+        user?.role?.isSystem ||
+        user?.role?.name?.toLowerCase() === 'admin' ||
+        user?.role?.name?.toLowerCase() === 'super_admin'
+      ) {
         canOverride = true;
       }
 

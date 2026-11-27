@@ -241,6 +241,22 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
+  async hasNotificationForEntity(args: {
+    userId: string;
+    entityType: string;
+    entityId: string;
+  }): Promise<boolean> {
+    const existing = await this.prismaMaster.notification.findFirst({
+      where: {
+        userId: args.userId,
+        entityType: args.entityType,
+        entityId: args.entityId,
+      },
+      select: { id: true },
+    });
+    return !!existing;
+  }
+
   async create(input: CreateNotificationInput) {
     const category = (input.category || 'general').toLowerCase();
     const priority = input.priority || 'normal';

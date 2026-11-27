@@ -8,8 +8,9 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { createAllowanceHeadsBulk } from "@/lib/actions/allowance-head";
+import { createEmptySlabRow, type SlabFormRow, validateAndBuildSlabs } from "@/lib/allowance-slab";
 import { toast } from "sonner";
-import { ArrowLeft, Loader2, Trash2, DollarSign } from "lucide-react";
+import { ArrowLeft, Loader2, Trash2, DollarSign, Plus } from "lucide-react";
 import Link from "next/link";
 
 type AllowanceHeadItem = {
@@ -18,15 +19,21 @@ type AllowanceHeadItem = {
   calculationType: string;
   amount: string;
   percentage: string;
+  slabs: SlabFormRow[];
 };
 
 export default function AddAllowanceHeadPage() {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
-  const [items, setItems] = useState<AllowanceHeadItem[]>([{ id: 1, name: "", calculationType: "Amount", amount: "", percentage: "" }]);
+  const [items, setItems] = useState<AllowanceHeadItem[]>([
+    { id: 1, name: "", calculationType: "Amount", amount: "", percentage: "", slabs: [createEmptySlabRow("0")] },
+  ]);
 
   const addRow = () => {
-    setItems([...items, { id: Date.now(), name: "", calculationType: "Amount", amount: "", percentage: "" }]);
+    setItems([
+      ...items,
+      { id: Date.now(), name: "", calculationType: "Amount", amount: "", percentage: "", slabs: [createEmptySlabRow("0")] },
+    ]);
   };
 
   const removeRow = (id: number) => {
@@ -48,6 +55,7 @@ export default function AddAllowanceHeadPage() {
             calculationType: value,
             amount: value === "Amount" ? it.amount : "",
             percentage: value === "Percentage" ? it.percentage : "",
+            slabs: value === "Slab" ? (it.slabs.length ? it.slabs : [createEmptySlabRow("0")]) : it.slabs,
           };
         }
         return it;
@@ -55,38 +63,78 @@ export default function AddAllowanceHeadPage() {
     );
   };
 
+  const addSlabRow = (itemId: number) => {
+    setItems((prevItems) =>
+      prevItems.map((it) => {
+        if (it.id !== itemId) return it;
+        const lastSlab = it.slabs[it.slabs.length - 1];
+        const nextMin =
+          lastSlab?.maxSalary && !Number.isNaN(Number(lastSlab.maxSalary))
+            ? String(Number(lastSlab.maxSalary) + 1)
+            : "";
+        return { ...it, slabs: [...it.slabs, createEmptySlabRow(nextMin)] };
+      })
+    );
+  };
+
+  const removeSlabRow = (itemId: number, slabIndex: number) => {
+    setItems((prevItems) =>
+      prevItems.map((it) => {
+        if (it.id !== itemId || it.slabs.length <= 1) return it;
+        return { ...it, slabs: it.slabs.filter((_, idx) => idx !== slabIndex) };
+      })
+    );
+  };
+
+  const updateSlabField = (itemId: number, slabIndex: number, field: keyof SlabFormRow, value: string) => {
+    setItems((prevItems) =>
+      prevItems.map((it) => {
+        if (it.id !== itemId) return it;
+        return {
+          ...it,
+          slabs: it.slabs.map((slab, idx) => (idx === slabIndex ? { ...slab, [field]: value } : slab)),
+        };
+      })
+    );
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const payload = items
-      .map((it) => {
-        const item: any = {
-          name: it.name.trim(),
-          calculationType: it.calculationType || "Amount",
-        };
-        if (it.calculationType === "Amount" && it.amount) {
-          item.amount = parseFloat(it.amount);
-        } else if (it.calculationType === "Percentage" && it.percentage) {
-          item.percentage = parseFloat(it.percentage);
-        }
-        return item;
-      })
-      .filter((it) => it.name);
-    
-    if (!payload.length) {
+    const namedItems = items.filter((it) => it.name.trim());
+
+    if (!namedItems.length) {
       toast.error("Please enter at least one allowance head name");
       return;
     }
 
-    // Validate required fields
-    for (const item of payload) {
-      if (item.calculationType === "Amount" && !item.amount) {
-        toast.error(`Amount is required for "${item.name}" when calculation type is Amount`);
-        return;
+    const payload: any[] = [];
+    for (const it of namedItems) {
+      const name = it.name.trim();
+      const calculationType = it.calculationType || "Amount";
+      const entry: any = { name, calculationType };
+
+      if (calculationType === "Amount") {
+        if (!it.amount) {
+          toast.error(`Amount is required for "${name}" when calculation type is Amount`);
+          return;
+        }
+        entry.amount = parseFloat(it.amount);
+      } else if (calculationType === "Percentage") {
+        if (!it.percentage) {
+          toast.error(`Percentage is required for "${name}" when calculation type is Percentage`);
+          return;
+        }
+        entry.percentage = parseFloat(it.percentage);
+      } else if (calculationType === "Slab") {
+        const { slabs, error } = validateAndBuildSlabs(name, it.slabs);
+        if (error || !slabs) {
+          toast.error(error || `Invalid salary slabs for "${name}"`);
+          return;
+        }
+        entry.slabs = slabs;
       }
-      if (item.calculationType === "Percentage" && !item.percentage) {
-        toast.error(`Percentage is required for "${item.name}" when calculation type is Percentage`);
-        return;
-      }
+
+      payload.push(entry);
     }
 
     startTransition(async () => {
@@ -185,7 +233,7 @@ export default function AddAllowanceHeadPage() {
                             updateCalculationType(item.id, value);
                           }}
                           disabled={isPending}
-                          className="flex gap-6"
+                          className="flex gap-4 flex-wrap"
                         >
                           <div className="flex items-center space-x-2">
                             <RadioGroupItem value="Amount" id={`calc-amount-${item.id}`} />
@@ -199,11 +247,17 @@ export default function AddAllowanceHeadPage() {
                               Percent
                             </Label>
                           </div>
+                          <div className="flex items-center space-x-2">
+                            <RadioGroupItem value="Slab" id={`calc-slab-${item.id}`} />
+                            <Label htmlFor={`calc-slab-${item.id}`} className="cursor-pointer font-normal text-sm">
+                              Salary Slab
+                            </Label>
+                          </div>
                         </RadioGroup>
                       </div>
                     </div>
 
-                    {/* Amount or Percentage Input */}
+                    {/* Amount, Percentage or Salary Slab Summary */}
                     <div className="space-y-2">
                       {item.calculationType === "Amount" ? (
                         <>
@@ -223,7 +277,7 @@ export default function AddAllowanceHeadPage() {
                             className="h-10"
                           />
                         </>
-                      ) : (
+                      ) : item.calculationType === "Percentage" ? (
                         <>
                           <Label htmlFor={`percentage-${item.id}`} className="text-sm font-medium">
                             Percentage <span className="text-destructive">*</span>
@@ -242,9 +296,103 @@ export default function AddAllowanceHeadPage() {
                             className="h-10"
                           />
                         </>
+                      ) : (
+                        <>
+                          <Label className="text-sm font-medium">Salary Slabs</Label>
+                          <div className="h-10 flex items-center px-3 border rounded-md bg-background text-sm text-muted-foreground">
+                            {item.slabs.length} slab{item.slabs.length > 1 ? "s" : ""} configured below
+                          </div>
+                        </>
                       )}
                     </div>
                   </div>
+
+                  {item.calculationType === "Slab" && (
+                    <div className="mt-4 pt-4 border-t space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <Label className="text-sm font-medium">
+                            Salary Range Slabs <span className="text-destructive">*</span>
+                          </Label>
+                          <p className="text-xs text-muted-foreground">
+                            Example: 0 – 30,000 → 1,500 | 30,001 – 50,000 → 2,500 | 50,001+ (leave Max empty) → 3,000
+                          </p>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          onClick={() => addSlabRow(item.id)}
+                          disabled={isPending}
+                        >
+                          <Plus className="h-3.5 w-3.5 mr-1" />
+                          Add Slab
+                        </Button>
+                      </div>
+
+                      <div className="space-y-2">
+                        {item.slabs.map((slab, slabIdx) => (
+                          <div key={slabIdx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end bg-background p-2.5 rounded-md border">
+                            <div className="sm:col-span-4 space-y-1">
+                              <Label className="text-xs">Min Salary *</Label>
+                              <Input
+                                type="number"
+                                min="0"
+                                step="1"
+                                placeholder="0"
+                                value={slab.minSalary}
+                                onChange={(e) => updateSlabField(item.id, slabIdx, "minSalary", e.target.value)}
+                                disabled={isPending}
+                                required
+                                className="h-9"
+                              />
+                            </div>
+                            <div className="sm:col-span-4 space-y-1">
+                              <Label className="text-xs">Max Salary (Empty = Above)</Label>
+                              <Input
+                                type="number"
+                                min="0"
+                                step="1"
+                                placeholder="No limit (above)"
+                                value={slab.maxSalary}
+                                onChange={(e) => updateSlabField(item.id, slabIdx, "maxSalary", e.target.value)}
+                                disabled={isPending}
+                                className="h-9"
+                              />
+                            </div>
+                            <div className="sm:col-span-3 space-y-1">
+                              <Label className="text-xs">Allowance Amount *</Label>
+                              <Input
+                                type="number"
+                                min="0"
+                                step="0.01"
+                                placeholder="0.00"
+                                value={slab.amount}
+                                onChange={(e) => updateSlabField(item.id, slabIdx, "amount", e.target.value)}
+                                disabled={isPending}
+                                required
+                                className="h-9"
+                              />
+                            </div>
+                            <div className="sm:col-span-1 flex justify-end">
+                              {item.slabs.length > 1 && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-9 w-9 text-destructive hover:text-destructive"
+                                  onClick={() => removeSlabRow(item.id, slabIdx)}
+                                  disabled={isPending}
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </Button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

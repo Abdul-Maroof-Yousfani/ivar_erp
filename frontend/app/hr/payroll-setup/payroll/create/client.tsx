@@ -214,9 +214,10 @@ export function GeneratePayrollClient({
             const lateAmount = row.attendanceBreakup.late.amount || 0;
             const halfDayAmount = row.attendanceBreakup.halfDay.amount || 0;
             const shortDayAmount = row.attendanceBreakup.shortDay.amount || 0;
+            const shortHoursAmount = row.attendanceBreakup.shortHours?.amount || 0;
             
             // Attendance deduction is handled in handleRecalculate or handleSandwichToggle
-            row.attendanceDeduction = regularAmount + sandwichAmount + lateAmount + halfDayAmount + shortDayAmount;
+            row.attendanceDeduction = regularAmount + sandwichAmount + lateAmount + halfDayAmount + shortDayAmount + shortHoursAmount;
             
             // Recalculate gross salary
             const salaryBreakupTotal = row.salaryBreakup && row.salaryBreakup.length > 0
@@ -529,7 +530,10 @@ export function GeneratePayrollClient({
                                                             {row.allowanceBreakup?.map((a: any) => (
                                                                 <div key={a.id} className="flex justify-between items-center gap-2">
                                                                     <span className="font-bold shrink-0">{a.name}:</span>
-                                                                    <span className="text-right">{Math.round(Number(a.amount || 0)).toLocaleString()}</span>
+                                                                    <span className={`text-right ${a.isForfeited ? "text-destructive" : ""}`}>
+                                                                        {Math.round(Number(a.amount || 0)).toLocaleString()}
+                                                                        {a.isForfeited && " (Forfeited)"}
+                                                                    </span>
                                                                 </div>
                                                             ))}
                                                             {row.overtimeAmount > 0 && (
@@ -615,6 +619,12 @@ export function GeneratePayrollClient({
                                                                     <span className="font-bold shrink-0">Attendance <span className="text-[8px] text-gray-500 font-normal">(cut from Gross)</span>:</span>
                                                                     <span className="text-right">{Math.round(Number(row.attendanceDeduction || 0)).toLocaleString()}</span>
                                                                 </div>
+                                                                {row.attendanceBreakup?.shortHours?.shortHours > 0 && (
+                                                                    <div className="flex justify-between items-center gap-2 text-[9px] text-amber-700 pl-2">
+                                                                        <span>Short Hours ({row.attendanceBreakup.shortHours.workedHours}/{row.attendanceBreakup.shortHours.expectedHours}h, -{row.attendanceBreakup.shortHours.shortHours}h):</span>
+                                                                        <span>{Math.round(Number(row.attendanceBreakup.shortHours.amount || 0)).toLocaleString()}</span>
+                                                                    </div>
+                                                                )}
                                                                 
                                                                 {/* Show sandwich breakdown if exists */}
                                                                 {row.attendanceBreakup?.sandwichAbsent?.count > 0 && (
