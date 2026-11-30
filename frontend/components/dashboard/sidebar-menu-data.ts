@@ -1250,51 +1250,68 @@ export const menuData: MenuItem[] = [
   //     },
   //   ],
   // },
-  // {
-  //   title: "Request Forwarding",
-  //   icon: Shield,
-  //   environment: "HR",
-  //   permissions: ["hr.request-forwarding.view", "request-forwarding.read"],
-  //   children: [
-  //     {
-  //       title: "Attendance",
-  //       href: "/hr/request-forwarding?type=attendance",
-  //       permissions: [
-  //         "hr.request-forwarding.attendance",
-  //         "request-forwarding.read",
-  //       ],
-  //     },
-  //     {
-  //       title: "Advance Salary",
-  //       href: "/hr/request-forwarding?type=advance-salary",
-  //       permissions: [
-  //         "hr.request-forwarding.advance-salary",
-  //         "request-forwarding.read",
-  //       ],
-  //     },
-  //     {
-  //       title: "Loan",
-  //       href: "/hr/request-forwarding?type=loan",
-  //       permissions: ["hr.request-forwarding.loan", "request-forwarding.read"],
-  //     },
-  //     {
-  //       title: "Leave Application",
-  //       href: "/hr/request-forwarding?type=leave-application",
-  //       permissions: [
-  //         "hr.request-forwarding.leave-application",
-  //         "request-forwarding.read",
-  //       ],
-  //     },
-  //     {
-  //       title: "Leave Encashment",
-  //       href: "/hr/request-forwarding?type=leave-encashment",
-  //       permissions: [
-  //         "hr.request-forwarding.leave-encashment",
-  //         "request-forwarding.read",
-  //       ],
-  //     },
-  //   ],
-  // },
+  {
+    title: "Request Forwarding",
+    icon: Shield,
+    environment: "HR",
+    permissions: [
+      "hr.request-forwarding.view",
+      "hr.request-forwarding.manage",
+      "request-forwarding.read",
+    ],
+    children: [
+      {
+        title: "Attendance",
+        href: "/hr/request-forwarding?type=attendance",
+        permissions: [
+          "hr.request-forwarding.attendance",
+          "hr.request-forwarding.view",
+          "hr.request-forwarding.manage",
+          "request-forwarding.read",
+        ],
+      },
+      {
+        title: "Advance Salary",
+        href: "/hr/request-forwarding?type=advance-salary",
+        permissions: [
+          "hr.request-forwarding.advance-salary",
+          "hr.request-forwarding.view",
+          "hr.request-forwarding.manage",
+          "request-forwarding.read",
+        ],
+      },
+      {
+        title: "Loan",
+        href: "/hr/request-forwarding?type=loan",
+        permissions: [
+          "hr.request-forwarding.loan",
+          "hr.request-forwarding.view",
+          "hr.request-forwarding.manage",
+          "request-forwarding.read",
+        ],
+      },
+      {
+        title: "Leave Application",
+        href: "/hr/request-forwarding?type=leave-application",
+        permissions: [
+          "hr.request-forwarding.leave-application",
+          "hr.request-forwarding.view",
+          "hr.request-forwarding.manage",
+          "request-forwarding.read",
+        ],
+      },
+      {
+        title: "Leave Encashment",
+        href: "/hr/request-forwarding?type=leave-encashment",
+        permissions: [
+          "hr.request-forwarding.leave-encashment",
+          "hr.request-forwarding.view",
+          "hr.request-forwarding.manage",
+          "request-forwarding.read",
+        ],
+      },
+    ],
+  },
 
   {
     title: "Payroll Setup",
