@@ -1995,6 +1995,11 @@ export const PERMISSIONS = [
   { name: 'erp.sales.dc.deliver', description: 'Mark Delivery Challan as Delivered' },
   { name: 'erp.sales.dc.cancel', description: 'Cancel Delivery Challan' },
 
+  // ── ERP Sales — Reports ──────────────────────────────────────────
+  { name: 'erp.sales.report.out-of-stock', description: 'View Out of Stock Report' },
+  { name: 'erp.sales.report.sales-activity', description: 'View Sales Activity' },
+
+
    // ── POS Inventory ──────────────────────────────────────────────────────────
   { name: 'pos.inventory.view', description: 'View POS Inventory Stock' },
   { name: 'pos.inventory.receiving.view', description: 'View POS Stock Receiving (Warehouse → Outlet)' },
@@ -2067,6 +2072,7 @@ export const PERMISSIONS = [
   // ── ERP Reports ─────────────────────────────────────────────────────────────
   { name: 'erp.report.view', module: 'erp.report', action: 'view', description: 'View All ERP Reports' },
   { name: 'erp.report.available-stock-summary', module: 'erp.report', action: 'available-stock-summary', description: 'View Available Stock Summary Report' },
+  { name: 'erp.report.pos-available-stock-summary', module: 'erp.report', action: 'pos-available-stock-summary', description: 'View Outlet Available Stock Summary (All Outlets, Excludes Warehouses)' },
   { name: 'erp.report.stock-activity', module: 'erp.report', action: 'stock-activity', description: 'View Stock Activity Report' },
 
 
