@@ -285,107 +285,207 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
 
             const exportData = result.data as PayrollReportRow[];
 
-            // 1. Identify all dynamic columns
-            const salaryHeads = new Set<string>();
-            const allowanceHeads = new Set<string>();
-            const bonusHeads = new Set<string>();
-            const deductionHeads = new Set<string>();
+            const monthNamesUpper = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+            const monthIndex = parseInt(month, 10) - 1;
+            const monthAbbr = monthNamesUpper[monthIndex] || month;
+            const shortYear = (year || "").slice(-2);
+            const sheetTitle = `Salary Sheet M/O ${monthAbbr}-${shortYear}`;
+            const daysInMonth = new Date(Number(year), Number(month), 0).getDate() || 30;
 
-            exportData.forEach(row => {
-                (row.salaryBreakup || []).forEach(b => salaryHeads.add(b.name));
-                (row.allowanceBreakup || []).forEach(a => allowanceHeads.add(a.name));
-                (row.bonusBreakup || []).forEach(b => bonusHeads.add(b.name));
-                (row.deductionBreakup || []).forEach(d => deductionHeads.add(d.name));
-            });
-
-            const sortedSalaryHeads = Array.from(salaryHeads).sort();
-            const sortedAllowanceHeads = Array.from(allowanceHeads).sort();
-            const sortedBonusHeads = Array.from(bonusHeads).sort();
-            const sortedDeductionHeads = Array.from(deductionHeads).sort();
-
-            // 2. Generate Headers
-            const staticHeadersPre = [
-                "S.No", "Employee ID", "Employee Name", "Month", "Year", "Department", "Sub-Department", "Designation",
-                "Country", "Province", "City", "Station"
-            ];
-
-            const staticHeadersPost = [
-                "Leave Encashment",
-                "Gross Salary",
-                "Taxable Income",
-                "Tax Deduction",
-                "PF Deduction",
-                "Loan Deduction",
-                "Advance Salary Deduction",
-                "Attendance Deduction",
-                "Net Salary",
-                "Bank Name",
-                "Account No",
-                "Payment Mode"
-            ];
-
+            const emptyRow = Array(20).fill("");
+            const titleRow = ["", sheetTitle, ...Array(18).fill("")];
             const headers = [
-                ...staticHeadersPre,
-                ...sortedSalaryHeads.map(h => `Salary: ${h}`),
-                ...sortedAllowanceHeads.map(h => `Allowance: ${h}`),
-                ...sortedBonusHeads.map(h => `Bonus: ${h}`),
-                ...sortedDeductionHeads.map(h => `Deduction: ${h}`),
-                ...staticHeadersPost
+                "",
+                "S.no",
+                "Name",
+                "DEPARTMENT",
+                "NET SALARY",
+                "FUEL ALLOWANCE",
+                "FUEL ADJUSTMENT",
+                "Per Day Amount",
+                " Number\nOf Leaves",
+                "Leaves Deduction",
+                "Loan Installment",
+                "DIVIDE \nHOURS",
+                "Overtime\nhours",
+                "Overtime\nAmount",
+                "ALLOWANCE",
+                "TOTAL\nSALARY",
+                "NET PAYABLES",
+                "ADVANCE",
+                "PETTY BUYER",
+                "NET SALARY",
             ];
 
-            // 3. Generate Rows
+            const sumTotals = {
+                baseSalary: 0,
+                fuelAllowance: 0,
+                fuelAdjustment: 0,
+                perDayAmount: 0,
+                numberOfLeaves: 0,
+                leavesDeduction: 0,
+                loanInstallment: 0,
+                divideHours: 0,
+                overtimeHours: 0,
+                overtimeAmount: 0,
+                otherAllowances: 0,
+                totalSalary: 0,
+                netPayables: 0,
+                advanceDeduction: 0,
+                pettyBuyer: 0,
+                finalNetSalary: 0,
+            };
+
             const rows = exportData.map((row, i) => {
                 const emp = row.employee;
+                const salaryBreakup = row.salaryBreakup || [];
+                const allowanceBreakup = row.allowanceBreakup || [];
+                const overtimeBreakup = row.overtimeBreakup || [];
+                const deductionBreakup = row.deductionBreakup || [];
+                const attBreakup = row.attendanceBreakup || {};
 
-                // Helper to get component amount
-                const getAmount = (list: any[], name: string) => {
-                    const found = list.find(item => item.name === name);
-                    return found ? Number(found.amount || 0) : 0;
-                };
+                const baseSalary = salaryBreakup.length > 0
+                    ? salaryBreakup.reduce((sum: number, b: any) => sum + Number(b.amount || 0), 0)
+                    : Number(row.basicSalary || 0);
 
-                const dynamicValues = [
-                    ...sortedSalaryHeads.map(h => getAmount(row.salaryBreakup || [], h)),
-                    ...sortedAllowanceHeads.map(h => getAmount(row.allowanceBreakup || [], h)),
-                    ...sortedBonusHeads.map(h => getAmount(row.bonusBreakup || [], h)),
-                    ...sortedDeductionHeads.map(h => getAmount(row.deductionBreakup || [], h))
-                ];
+                const fuelAllowance = allowanceBreakup
+                    .filter((a: any) => /fuel/i.test(a.name || "") && !/adjust/i.test(a.name || ""))
+                    .reduce((sum: number, a: any) => sum + Number(a.amount || 0), 0);
+
+                const fuelAdjustment = allowanceBreakup
+                    .filter((a: any) => /fuel/i.test(a.name || "") && /adjust/i.test(a.name || ""))
+                    .reduce((sum: number, a: any) => sum + Number(a.amount || 0), 0);
+
+                const otherAllowances = allowanceBreakup
+                    .filter((a: any) => !/fuel/i.test(a.name || ""))
+                    .reduce((sum: number, a: any) => sum + Number(a.amount || 0), 0)
+                    + Number(row.bonusAmount || 0)
+                    + Number(row.leaveEncashmentAmount || 0);
+
+                const perDayAmount = daysInMonth > 0 ? baseSalary / daysInMonth : 0;
+
+                const numberOfLeaves =
+                    Number(attBreakup.absent?.count || 0) +
+                    Number(attBreakup.sandwichAbsent?.count || 0) +
+                    Number(attBreakup.halfDay?.count || 0) * 0.5 +
+                    Number(attBreakup.shortDay?.count || 0) * 0.5 +
+                    Math.floor(Number(attBreakup.late?.chargeableCount || 0) / 3);
+
+                const leavesDeduction = Number(row.attendanceDeduction || 0);
+                const loanInstallment = Number(row.loanDeduction || 0);
+                const divideHours = Number(attBreakup.shortHours?.shortHours || 0);
+
+                const overtimeHours = overtimeBreakup.reduce(
+                    (sum: number, ot: any) => sum + Number(ot.weekdayHours || 0) + Number(ot.holidayHours || 0),
+                    0
+                );
+                const overtimeAmount = Number(row.overtimeAmount || 0);
+
+                const advanceDeduction = Number(row.advanceSalaryDeduction || 0);
+                const pettyBuyer = deductionBreakup
+                    .filter((d: any) => /petty/i.test(d.name || ""))
+                    .reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
+
+                const otherDeductions =
+                    deductionBreakup
+                        .filter((d: any) => !/petty/i.test(d.name || ""))
+                        .reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0) +
+                    Number(row.taxDeduction || 0) +
+                    Number(row.providentFundDeduction || 0);
+
+                const totalSalary =
+                    baseSalary +
+                    fuelAllowance +
+                    fuelAdjustment +
+                    otherAllowances +
+                    overtimeAmount -
+                    leavesDeduction -
+                    loanInstallment -
+                    otherDeductions;
+
+                const finalNetSalary = Math.round(Number(row.netSalary || 0));
+                const netPayables = Math.round(Number(row.netSalary || 0) + advanceDeduction + pettyBuyer);
+
+                sumTotals.baseSalary += baseSalary;
+                sumTotals.fuelAllowance += fuelAllowance;
+                sumTotals.fuelAdjustment += fuelAdjustment;
+                sumTotals.perDayAmount += perDayAmount;
+                sumTotals.numberOfLeaves += numberOfLeaves;
+                sumTotals.leavesDeduction += leavesDeduction;
+                sumTotals.loanInstallment += loanInstallment;
+                sumTotals.divideHours += divideHours;
+                sumTotals.overtimeHours += overtimeHours;
+                sumTotals.overtimeAmount += overtimeAmount;
+                sumTotals.otherAllowances += otherAllowances;
+                sumTotals.totalSalary += totalSalary;
+                sumTotals.netPayables += netPayables;
+                sumTotals.advanceDeduction += advanceDeduction;
+                sumTotals.pettyBuyer += pettyBuyer;
+                sumTotals.finalNetSalary += finalNetSalary;
+
+                const blankIfZero = (v: number) => (v !== 0 ? v : "");
 
                 return [
+                    "",
                     i + 1,
-                    `"${emp.employeeId}"`,
-                    `"${emp.employeeName}"`,
-                    `"${row.payroll?.month || ""}"`,
-                    `"${row.payroll?.year || ""}"`,
-                    `"${emp.department?.name || ""}"`,
-                    `"${emp.subDepartment?.name || ""}"`,
-                    `"${emp.designation?.name || ""}"`,
-                    `"${emp.country?.name || ""}"`,
-                    `"${emp.state?.name || ""}"`,
-                    `"${emp.city?.name || ""}"`,
-                    `"${emp.branch?.name || ""}"`,
-                    ...dynamicValues,
-                    Number(row.leaveEncashmentAmount || 0),
-                    Number(row.grossSalary || 0),
-                    Number(row.taxBreakup?.taxableIncome || 0),
-                    Number(row.taxDeduction || 0),
-                    Number(row.providentFundDeduction || 0),
-                    Number(row.loanDeduction || 0),
-                    Number(row.advanceSalaryDeduction || 0),
-                    Number(row.attendanceDeduction || 0),
-                    Number(row.netSalary || 0),
-                    `"${row.bankName || ""}"`,
-                    `"${row.accountNumber || ""}"`,
-                    `"${row.paymentMode || "Bank Transfer"}"`
+                    emp?.employeeName || "",
+                    emp?.department?.name || "",
+                    baseSalary,
+                    blankIfZero(fuelAllowance),
+                    blankIfZero(fuelAdjustment),
+                    perDayAmount,
+                    blankIfZero(numberOfLeaves),
+                    leavesDeduction,
+                    blankIfZero(loanInstallment),
+                    blankIfZero(divideHours),
+                    blankIfZero(overtimeHours),
+                    blankIfZero(overtimeAmount),
+                    blankIfZero(otherAllowances),
+                    totalSalary,
+                    netPayables,
+                    blankIfZero(advanceDeduction),
+                    blankIfZero(pettyBuyer),
+                    finalNetSalary,
                 ];
             });
 
-            const csvContent = [headers, ...rows].map(e => e.join(",")).join("\n");
+            const totalsRow = [
+                "",
+                "",
+                "",
+                "",
+                sumTotals.baseSalary,
+                sumTotals.fuelAllowance,
+                sumTotals.fuelAdjustment,
+                sumTotals.perDayAmount,
+                sumTotals.numberOfLeaves,
+                sumTotals.leavesDeduction,
+                sumTotals.loanInstallment,
+                sumTotals.divideHours,
+                sumTotals.overtimeHours,
+                sumTotals.overtimeAmount,
+                sumTotals.otherAllowances,
+                sumTotals.totalSalary,
+                sumTotals.netPayables,
+                sumTotals.advanceDeduction,
+                sumTotals.pettyBuyer,
+                sumTotals.finalNetSalary,
+            ];
+
+            const escapeCsvCell = (value: string | number) => {
+                const str = String(value ?? "");
+                if (str.includes(",") || str.includes('"') || str.includes("\n")) {
+                    return `"${str.replace(/"/g, '""')}"`;
+                }
+                return str;
+            };
+
+            const csvRows = [emptyRow, titleRow, emptyRow, headers, ...rows, emptyRow, totalsRow];
+            const csvContent = csvRows.map(r => r.map(escapeCsvCell).join(",")).join("\n");
             const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
             const link = document.createElement("a");
             link.href = URL.createObjectURL(blob);
-            
-            // Generate filename based on selected month
-            link.download = `payroll-report-${filters.monthYear}-detailed.csv`;
+            link.download = `salary-sheet-${monthAbbr}-${shortYear}.csv`;
             link.click();
 
             toast.success(`Exported ${exportData.length} records successfully`);
