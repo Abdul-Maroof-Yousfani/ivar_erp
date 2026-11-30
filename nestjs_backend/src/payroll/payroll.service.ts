@@ -2975,20 +2975,22 @@ export class PayrollService {
       ];
       const dayName = dayNames[date.getDay()];
 
-      // If policy has dayOverrides, check if this day is marked as off
-      if (
-        policy &&
-        policy.dayOverrides &&
-        typeof policy.dayOverrides === 'object'
-      ) {
-        const overrides = policy.dayOverrides as Record<string, any>;
-        const dayConfig = overrides[dayName];
-        if (dayConfig && dayConfig.dayType === 'off') {
-          return true;
-        }
-        // If day is explicitly enabled/working, it's not an off day
-        if (dayConfig && dayConfig.enabled && dayConfig.dayType !== 'off') {
-          return false;
+      // If policy has dayOverrides (array-grouped or object-mapped), check whether day is off or enabled
+      if (policy?.dayOverrides) {
+        const dayConfig = Array.isArray(policy.dayOverrides)
+          ? policy.dayOverrides.find(
+              (g: any) => Array.isArray(g?.days) && g.days.includes(dayName),
+            )
+          : typeof policy.dayOverrides === 'object'
+            ? (policy.dayOverrides as Record<string, any>)[dayName]
+            : null;
+        if (dayConfig) {
+          if (dayConfig.enabled === false || dayConfig.dayType === 'off') {
+            return true;
+          }
+          if (dayConfig.enabled && dayConfig.dayType !== 'off') {
+            return false;
+          }
         }
       }
 

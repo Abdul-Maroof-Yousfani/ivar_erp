@@ -1818,7 +1818,9 @@ function RowActions({ row }: RowActionsProps) {
                       <div>
                         <Label className="text-xs text-muted-foreground">Apply After</Label>
                         <p className="font-medium">
-                          {viewPolicy.applyDeductionAfterHalfDays} Half-Day{viewPolicy.applyDeductionAfterHalfDays !== 1 ? "s" : ""}
+                          {viewPolicy.applyDeductionAfterHalfDays && viewPolicy.applyDeductionAfterHalfDays > 0
+                            ? `${viewPolicy.applyDeductionAfterHalfDays} Half-Day${viewPolicy.applyDeductionAfterHalfDays !== 1 ? "s" : ""}`
+                            : "None (From 1st Half-Day)"}
                         </p>
                       </div>
                       <div>

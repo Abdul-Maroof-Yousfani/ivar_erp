@@ -128,17 +128,13 @@ export class AttendanceService {
 
           let isOff = date.getDay() === 0 || date.getDay() === 6; // default Sat/Sun
           if (policy) {
-            isOff = policy.isDefault
-              ? dayName === 'saturday' || dayName === 'sunday'
-              : false;
-            if (
-              policy.dayOverrides &&
-              typeof policy.dayOverrides === 'object'
-            ) {
-              const overrides = policy.dayOverrides as any;
-              if (overrides[dayName]?.enabled) {
-                isOff = false; // It is overrides to a working day
-              }
+            const dayOverride = this.getDayOverrideConfig(policy, dayName);
+            if (dayOverride) {
+              isOff = dayOverride.enabled === false || dayOverride.dayType === 'off';
+            } else {
+              isOff = policy.isDefault
+                ? dayName === 'saturday' || dayName === 'sunday'
+                : false;
             }
           }
           return isOff;
@@ -468,6 +464,24 @@ export class AttendanceService {
   }
 
   /**
+   * Resolve a day-level override entry from either array-grouped or object-mapped dayOverrides
+   */
+  private getDayOverrideConfig(policy: any, dayName: string): any | null {
+    if (!policy?.dayOverrides) return null;
+    if (Array.isArray(policy.dayOverrides)) {
+      return (
+        policy.dayOverrides.find(
+          (g: any) => Array.isArray(g?.days) && g.days.includes(dayName),
+        ) || null
+      );
+    }
+    if (typeof policy.dayOverrides === 'object') {
+      return (policy.dayOverrides as any)[dayName] || null;
+    }
+    return null;
+  }
+
+  /**
    * Evaluate check-in arrival against policy (late minutes & half-day cutoff)
    */
   private evaluateCheckInPolicy(
@@ -502,16 +516,14 @@ export class AttendanceService {
     let expectedHours =
       this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
     let isDayOff = dayName === 'saturday' || dayName === 'sunday';
-    if (isDayOff) {
-      expectedHours = 0;
-    }
 
     let hasHoursOverride = false;
-    if (policy.dayOverrides && typeof policy.dayOverrides === 'object') {
-      const overrides = policy.dayOverrides as any;
-      if (overrides[dayName]?.enabled) {
+    const override = this.getDayOverrideConfig(policy, dayName);
+    if (override) {
+      if (override.enabled === false || override.dayType === 'off') {
+        isDayOff = true;
+      } else if (override.enabled) {
         isDayOff = false;
-        const override = overrides[dayName];
         if (override.overrideHours) {
           hasHoursOverride = true;
           startTime = override.startTime || startTime;
@@ -528,6 +540,9 @@ export class AttendanceService {
           endBreak = override.endBreakTime;
         }
       }
+    }
+    if (isDayOff) {
+      expectedHours = 0;
     }
 
     const checkInHours = this.parseTimeToHours(this.formatTime(checkIn));
@@ -2265,26 +2280,20 @@ export class AttendanceService {
 
           let isWeeklyOff = false;
           if (policy) {
-            // Check dayOverrides for weekly off days (dayType === 'off')
-            if (
-              policy.dayOverrides &&
-              typeof policy.dayOverrides === 'object'
-            ) {
-              const dayNames = [
-                'sunday',
-                'monday',
-                'tuesday',
-                'wednesday',
-                'thursday',
-                'friday',
-                'saturday',
-              ];
-              const dayName = dayNames[date.getDay()];
-              const overrides = policy.dayOverrides as Record<string, any>;
-              const dayConfig = overrides[dayName];
-              if (dayConfig && dayConfig.dayType === 'off') {
-                isWeeklyOff = true;
-              }
+            const dayNames = [
+              'sunday',
+              'monday',
+              'tuesday',
+              'wednesday',
+              'thursday',
+              'friday',
+              'saturday',
+            ];
+            const dayName = dayNames[date.getDay()];
+            const dayConfig = this.getDayOverrideConfig(policy, dayName);
+            if (dayConfig) {
+              isWeeklyOff =
+                dayConfig.enabled === false || dayConfig.dayType === 'off';
             }
           }
 
