@@ -585,12 +585,27 @@ export class PayrollService {
       // ── ZERO ATTENDANCE CHECK ──────────────────────────────────────────
       // If employee has NO attendance records at all in the month, set everything to zero
       // This prevents negative amounts and ensures clean zero payroll
+      const attendanceQueryStart = new Date(
+        Date.UTC(Number(normalizedYear), Number(normalizedMonth) - 1, 1) -
+          12 * 60 * 60 * 1000,
+      );
+      const attendanceQueryEnd = new Date(
+        Date.UTC(
+          Number(normalizedYear),
+          Number(normalizedMonth),
+          0,
+          23,
+          59,
+          59,
+          999,
+        ),
+      );
       const hasAnyAttendance = await this.prisma.attendance.count({
         where: {
           employeeId: employee.id,
           date: {
-            gte: monthStartDate,
-            lte: monthEndDate,
+            gte: attendanceQueryStart,
+            lte: attendanceQueryEnd,
           },
         },
       });
@@ -633,6 +648,12 @@ export class PayrollService {
             late: { count: 0, chargeableCount: 0, amount: 0 },
             halfDay: { count: 0, amount: 0 },
             shortDay: { count: 0, amount: 0 },
+            shortHours: {
+              expectedHours: 0,
+              workedHours: 0,
+              shortHours: 0,
+              amount: 0,
+            },
             leave: { count: 0, amount: 0 },
           },
           attendanceDeduction: 0,
@@ -2288,6 +2309,31 @@ export class PayrollService {
     return { effectivePackage, incrementBreakup };
   }
 
+  private toUtcDateKey(date: Date | string): string {
+    const shifted = new Date(new Date(date).getTime() + 12 * 60 * 60 * 1000);
+    return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+  }
+
+  private isHolidayDateMatch(allHolidays: any[], utcDate: Date): boolean {
+    if (!allHolidays || allHolidays.length === 0) return false;
+    const targetMD = (utcDate.getUTCMonth() + 1) * 100 + utcDate.getUTCDate();
+    return allHolidays.some((holiday) => {
+      if (holiday?.isDeleted) return false;
+      const from = new Date(
+        new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
+      );
+      const to = new Date(
+        new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
+      );
+      const fromMD = (from.getUTCMonth() + 1) * 100 + from.getUTCDate();
+      const toMD = (to.getUTCMonth() + 1) * 100 + to.getUTCDate();
+      if (fromMD <= toMD) {
+        return targetMD >= fromMD && targetMD <= toMD;
+      }
+      return targetMD >= fromMD || targetMD <= toMD;
+    });
+  }
+
   private async calculateAttendanceDeductions(
     employee: any,
     month: string,
@@ -2300,9 +2346,17 @@ export class PayrollService {
     effectiveEnd: Date,
     workedDays: number,
   ): Promise<{ attendanceDeduction: Decimal; attendanceBreakup: any }> {
-    const startDate = new Date(`${year}-${month}-01`);
-    const endDate = new Date(Number(year), Number(month), 0);
-    const totalDaysInMonth = endDate.getDate();
+    const startDate = new Date(
+      Date.UTC(Number(year), Number(month) - 1, 1) - 12 * 60 * 60 * 1000,
+    );
+    const endDate = new Date(
+      Date.UTC(Number(year), Number(month), 0, 23, 59, 59, 999),
+    );
+    const totalDaysInMonth = new Date(
+      Number(year),
+      Number(month),
+      0,
+    ).getDate();
 
     const attendances = await this.prisma.attendance.findMany({
       where: {
@@ -2315,7 +2369,7 @@ export class PayrollService {
     });
 
     const attendanceMap = new Map<string, any>(
-      attendances.map((att) => [new Date(att.date).toDateString(), att]),
+      attendances.map((att) => [this.toUtcDateKey(att.date), att]),
     );
 
     let totalDeduction = new Decimal(0);
@@ -2451,6 +2505,7 @@ export class PayrollService {
           halfDay: number;
           shortDay: number;
           leaveDays: number;
+          bucketDays: number;
           expectedHours: number;
           workedHours: number;
           attendedWorkingDays: number;
@@ -2469,6 +2524,7 @@ export class PayrollService {
             halfDay: 0,
             shortDay: 0,
             leaveDays: 0,
+            bucketDays: 0,
             expectedHours: 0,
             workedHours: 0,
             attendedWorkingDays: 0,
@@ -2496,35 +2552,36 @@ export class PayrollService {
     
     for (let day = 1; day <= totalDaysInMonth; day++) {
       const checkDate = new Date(Number(year), Number(month) - 1, day);
+      const checkDateUtc = new Date(
+        Date.UTC(Number(year), Number(month) - 1, day),
+      );
 
       // Skip days outside employment window — NOT absent, NOT paid
       if (checkDate < effectiveStart || checkDate > effectiveEnd) {
         continue;
       }
 
-      const dateStr = checkDate.toDateString();
-      const att = attendanceMap.get(dateStr);
+      const dateKey = `${year}-${String(Number(month)).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const att = attendanceMap.get(dateKey);
       const hasLeave = hasApprovedLeave(checkDate);
       const policy = getPolicyForDate(checkDate);
       const bucket = getBucket(policy);
+      if (bucket) {
+        bucket.stats.bucketDays++;
+      }
 
-      const dayName = dayNames[checkDate.getDay()];
+      const dayName = dayNames[checkDateUtc.getUTCDay()];
 
       // Check if it's a weekend or day-off based on policy (supports both array and object dayOverrides)
       let isDayOff = dayName === 'saturday' || dayName === 'sunday';
       const dayOverride = getDayOverride(policy, dayName);
       if (dayOverride) {
-        isDayOff = !dayOverride.enabled;
+        isDayOff =
+          dayOverride.enabled === false || dayOverride.dayType === 'off';
       }
 
-      // Check if it's a holiday
-      const isHoliday = allHolidays?.some((holiday) => {
-        const holidayStart = new Date(holiday.dateFrom);
-        const holidayEnd = new Date(holiday.dateTo);
-        holidayStart.setHours(0, 0, 0, 0);
-        holidayEnd.setHours(23, 59, 59, 999);
-        return checkDate >= holidayStart && checkDate <= holidayEnd;
-      });
+      // Check if it's a holiday (matched by month-day because holidays are stored with base year 2000)
+      const isHoliday = this.isHolidayDateMatch(allHolidays, checkDateUtc);
 
       if (hasLeave) {
         leaveDaysCount++;
@@ -2595,6 +2652,7 @@ export class PayrollService {
               actualDayHours = Math.max(0, rawHours - breakH);
             }
             if (
+              employee.overtimeApplicable &&
               policy.overtimeRate &&
               Number(policy.overtimeRate) > 0 &&
               policy.otStartsAt &&
@@ -2714,8 +2772,10 @@ export class PayrollService {
           policy.monthlyRequiredHours &&
           Number(policy.monthlyRequiredHours) > 0
         ) {
+          const activeDaysForBucket =
+            stats.bucketDays > 0 ? stats.bucketDays : workedDays;
           const proratedTarget =
-            (Number(policy.monthlyRequiredHours) * workedDays) /
+            (Number(policy.monthlyRequiredHours) * activeDaysForBucket) /
             totalDaysInMonth;
           const excusedOrDeductedDays =
             stats.leaveDays +
@@ -2833,8 +2893,12 @@ export class PayrollService {
     allHolidays: any[],
   ): Promise<{ overtimeAmount: Decimal; overtimeBreakup: any[] }> {
     // Fetch approved OvertimeRequests for this month
-    const startDate = new Date(`${year}-${month}-01`);
-    const endDate = new Date(Number(year), Number(month), 0);
+    const startDate = new Date(
+      Date.UTC(Number(year), Number(month) - 1, 1) - 12 * 60 * 60 * 1000,
+    );
+    const endDate = new Date(
+      Date.UTC(Number(year), Number(month), 0, 23, 59, 59, 999),
+    );
 
     const overtimes = await this.prisma.overtimeRequest.findMany({
       where: {
@@ -2927,43 +2991,18 @@ export class PayrollService {
       orderBy: { date: 'asc' },
     });
 
-    // Helper to check if a date is a holiday
-    const isHoliday = (date: Date): boolean => {
-      const month = date.getMonth() + 1;
-      const day = date.getDate();
-      return allHolidays.some((holiday) => {
-        const holidayFrom = new Date(holiday.dateFrom);
-        const holidayTo = new Date(holiday.dateTo);
-        const holidayMonthFrom = holidayFrom.getMonth() + 1;
-        const holidayDayFrom = holidayFrom.getDate();
-        const holidayMonthTo = holidayTo.getMonth() + 1;
-        const holidayDayTo = holidayTo.getDate();
-
-        // Check if date falls within holiday range
-        if (holidayMonthFrom === holidayMonthTo) {
-          return (
-            month === holidayMonthFrom &&
-            day >= holidayDayFrom &&
-            day <= holidayDayTo
-          );
-        } else {
-          // Holiday spans across months
-          return (
-            (month === holidayMonthFrom && day >= holidayDayFrom) ||
-            (month === holidayMonthTo && day <= holidayDayTo)
-          );
-        }
-      });
-    };
+    // Helper to check if a date is a holiday (UTC month-day match)
+    const isHoliday = (utcDate: Date): boolean =>
+      this.isHolidayDateMatch(allHolidays, utcDate);
 
     // Helper to check if a date is a weekend
-    const isWeekend = (date: Date): boolean => {
-      const day = date.getDay();
+    const isWeekend = (utcDate: Date): boolean => {
+      const day = utcDate.getUTCDay();
       return day === 0 || day === 6; // Sunday or Saturday
     };
 
     // Helper to check if a date is a weekly off day based on policy
-    const isWeeklyOff = (date: Date, policy: any): boolean => {
+    const isWeeklyOff = (utcDate: Date, policy: any): boolean => {
       const dayNames = [
         'sunday',
         'monday',
@@ -2973,7 +3012,7 @@ export class PayrollService {
         'friday',
         'saturday',
       ];
-      const dayName = dayNames[date.getDay()];
+      const dayName = dayNames[utcDate.getUTCDay()];
 
       // If policy has dayOverrides (array-grouped or object-mapped), check whether day is off or enabled
       if (policy?.dayOverrides) {
@@ -2995,19 +3034,19 @@ export class PayrollService {
       }
 
       // Default: Weekends (Saturday=6, Sunday=0) are off days if no policy override
-      const dayOfWeek = date.getDay();
+      const dayOfWeek = utcDate.getUTCDay();
       return dayOfWeek === 0 || dayOfWeek === 6; // Sunday or Saturday
     };
 
     // Process attendance records for overtime
     // Track dates already covered by overtime requests to avoid double counting
     const overtimeRequestDates = new Set(
-      overtimes.map((ot) => new Date(ot.date).toDateString()),
+      overtimes.map((ot) => this.toUtcDateKey(ot.date)),
     );
 
     for (const attendance of attendances) {
-      const attDate = new Date(attendance.date);
-      const attDateString = attDate.toDateString();
+      const attDateKey = this.toUtcDateKey(attendance.date);
+      const attDate = new Date(`${attDateKey}T00:00:00.000Z`);
       const policy = getPolicyForDate(attDate);
 
       const isHolidayDate = isHoliday(attDate);
@@ -3016,7 +3055,7 @@ export class PayrollService {
       const isOnHolidayOrOff = isHolidayDate || isOffDay;
 
       // Skip if already covered by overtime request (unless it's a holiday/off day - those always count)
-      if (overtimeRequestDates.has(attDateString) && !isOnHolidayOrOff) {
+      if (overtimeRequestDates.has(attDateKey) && !isOnHolidayOrOff) {
         continue;
       }
 
@@ -3074,7 +3113,7 @@ export class PayrollService {
       ) {
         // Regular overtime (only when both overtimeRate and otStartsAt are configured)
         // Only add if not already covered by overtime request
-        if (!overtimeRequestDates.has(attDateString)) {
+        if (!overtimeRequestDates.has(attDateKey)) {
           const overtimeAmt = hourlyRate.mul(rateMultiplier).mul(otHours);
 
           if (overtimeAmt.gt(0)) {

@@ -298,6 +298,11 @@ export async function getPolicyAssignments(filters?: { employeeId?: string; poli
     };
   }
 }
+const formatLocalDate = (d: string | Date): string => {
+  if (!(d instanceof Date)) return d;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
 // Create policy assignment
 export async function createPolicyAssignment(data: {
   employeeId: string;
@@ -309,8 +314,8 @@ export async function createPolicyAssignment(data: {
   try {
     const payload = {
       ...data,
-      startDate: data.startDate instanceof Date ? data.startDate.toISOString() : data.startDate,
-      endDate: data.endDate instanceof Date ? data.endDate.toISOString() : data.endDate,
+      startDate: formatLocalDate(data.startDate),
+      endDate: formatLocalDate(data.endDate),
     };
     const res = await authFetch(`/working-hours-policy-assignments`, {
       method: 'POST',
@@ -338,10 +343,10 @@ export async function updatePolicyAssignment(
   try {
     const payload: any = { ...data };
     if (data.startDate) {
-      payload.startDate = data.startDate instanceof Date ? data.startDate.toISOString() : data.startDate;
+      payload.startDate = formatLocalDate(data.startDate);
     }
     if (data.endDate) {
-      payload.endDate = data.endDate instanceof Date ? data.endDate.toISOString() : data.endDate;
+      payload.endDate = formatLocalDate(data.endDate);
     }
     const res = await authFetch(`/working-hours-policy-assignments/${id}`, {
       method: 'PUT',

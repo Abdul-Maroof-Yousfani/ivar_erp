@@ -275,7 +275,7 @@ export default function AssignWorkingHoursPage() {
     <div className="max-w-5xl mx-auto pb-10">
       {/* Header */}
       <div className="mb-6 flex items-center justify-between">
-        <Link href="/hr/working-hours">
+        <Link href="/hr/working-hours/view">
           <Button variant="ghost" size="sm">
             <ArrowLeft className="h-4 w-4 mr-2" />
             Back

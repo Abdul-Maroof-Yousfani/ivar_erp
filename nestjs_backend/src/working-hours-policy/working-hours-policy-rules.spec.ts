@@ -1,0 +1,358 @@
+import { Decimal } from '@prisma/client/runtime/client';
+import { AttendanceService } from '../attendance/attendance.service';
+import { PayrollService } from '../payroll/payroll.service';
+
+describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
+  const createOfficePolicy = (overrides: Record<string, any> = {}) => ({
+    id: 'policy-office-1',
+    name: 'Office Shift 1 (9:00 AM - 5:00 PM)',
+    startWorkingHours: '09:00',
+    endWorkingHours: '17:00',
+    startBreakTime: null,
+    endBreakTime: null,
+    halfDayStartTime: '12:00',
+    lateStartTime: '09:15',
+    lateDeductionType: 'every-3-lates',
+    applyDeductionAfterLates: 1,
+    lateDeductionPercent: 100,
+    monthlyRequiredHours: null,
+    halfDayDeductionType: 'percentage',
+    applyDeductionAfterHalfDays: 0,
+    halfDayDeductionAmount: 50,
+    shortDayDeductionType: null,
+    applyDeductionAfterShortDays: null,
+    shortDayDeductionAmount: null,
+    overtimeRate: 1.5,
+    gazzetedOvertimeRate: 2,
+    otStartsAt: '18:00',
+    dayOverrides: [
+      {
+        days: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'],
+        enabled: true,
+        overrideHours: false,
+        startTime: '',
+        endTime: '',
+        overrideBreak: false,
+        startBreakTime: '',
+        endBreakTime: '',
+        dayType: 'full',
+      },
+      {
+        days: ['saturday'],
+        enabled: true,
+        overrideHours: true,
+        startTime: '10:00',
+        endTime: '14:00',
+        overrideBreak: false,
+        startBreakTime: '',
+        endBreakTime: '',
+        dayType: 'half',
+      },
+      {
+        days: ['sunday'],
+        enabled: false,
+        overrideHours: false,
+        startTime: '',
+        endTime: '',
+        overrideBreak: false,
+        startBreakTime: '',
+        endBreakTime: '',
+        dayType: 'off',
+      },
+    ],
+    status: 'active',
+    isDefault: false,
+    ...overrides,
+  });
+
+  const makeAttendanceService = (policy: any) => {
+    const prismaMock: any = {
+      employee: {
+        findUnique: jest.fn().mockResolvedValue({ workingHoursPolicyId: policy.id }),
+      },
+      workingHoursPolicyAssignment: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      workingHoursPolicy: {
+        findUnique: jest.fn().mockResolvedValue(policy),
+      },
+    };
+    const activityLogsMock: any = { log: jest.fn() };
+    const notificationsMock: any = {
+      hasNotificationForEntity: jest.fn(),
+      create: jest.fn(),
+    };
+    return new AttendanceService(prismaMock, activityLogsMock, notificationsMock);
+  };
+
+  const makePayrollService = (attendanceRows: any[], holidays: any[] = []) => {
+    const prismaMock: any = {
+      attendance: {
+        findMany: jest.fn().mockResolvedValue(attendanceRows),
+      },
+      overtimeRequest: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+    };
+    const dummy: any = {};
+    return new PayrollService(
+      prismaMock,
+      dummy,
+      dummy,
+      dummy,
+      dummy,
+      dummy,
+      dummy,
+    );
+  };
+
+  describe('AttendanceService policy evaluation', () => {
+    it('enforces grace cutoff (lateStartTime), halfDayStartTime, dayOverrides, and otStartsAt', async () => {
+      const policy = createOfficePolicy();
+      const service = makeAttendanceService(policy) as any;
+
+      // Monday 2026-11-30
+      const monday = new Date('2026-11-30T00:00:00.000Z');
+
+      // Within grace (09:10) -> 0 late minutes
+      const onTime = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date(2026, 10, 30, 9, 10),
+        new Date(2026, 10, 30, 17, 30),
+      );
+      expect(onTime.lateMinutes).toBe(0);
+      expect(onTime.isHalfDayArrival).toBe(false);
+      // 17:30 is before otStartsAt (18:00), so regular OT is 0
+      expect(Number(onTime.overtimeHours)).toBe(0);
+
+      // After grace (09:30) and checkout at 19:30 -> 15 late mins, 1.5h OT
+      const lateWithOt = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date(2026, 10, 30, 9, 30),
+        new Date(2026, 10, 30, 19, 30),
+      );
+      expect(lateWithOt.lateMinutes).toBe(15);
+      expect(lateWithOt.isHalfDayArrival).toBe(false);
+      expect(Number(lateWithOt.overtimeHours)).toBeCloseTo(1.5, 5);
+
+      // Arrival after halfDayStartTime (12:30 > 12:00) -> isHalfDayArrival = true
+      const halfDay = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date(2026, 10, 30, 12, 30),
+        new Date(2026, 10, 30, 17, 0),
+      );
+      expect(halfDay.isHalfDayArrival).toBe(true);
+
+      // Saturday 2026-11-28 (overrideHours 10:00 - 14:00)
+      const saturday = new Date('2026-11-28T00:00:00.000Z');
+      const satEval = service.evaluateCheckInPolicy(
+        policy,
+        saturday,
+        new Date(2026, 10, 28, 10, 10),
+      );
+      expect(satEval.isDayOff).toBe(false);
+      expect(satEval.expectedHours).toBe(4);
+      expect(satEval.lateMinutes).toBe(10);
+
+      // Sunday 2026-11-29 (disabled / off day)
+      const sunday = new Date('2026-11-29T00:00:00.000Z');
+      const sunOt = await service.calculateOvertime(
+        'emp-1',
+        sunday,
+        new Date(2026, 10, 29, 10, 0),
+        new Date(2026, 10, 29, 15, 0),
+      );
+      expect(sunOt.lateMinutes).toBe(0);
+      expect(Number(sunOt.workingHours)).toBe(5);
+      expect(Number(sunOt.overtimeHours)).toBe(5);
+    });
+
+    it('subtracts break duration only for overlapping break window', async () => {
+      const policy = createOfficePolicy({
+        startBreakTime: '13:00',
+        endBreakTime: '14:00',
+      });
+      const service = makeAttendanceService(policy) as any;
+      const monday = new Date('2026-11-30T00:00:00.000Z');
+
+      // Full shift spanning 13:00-14:00 break -> 8 - 1 = 7h
+      const fullDay = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date(2026, 10, 30, 9, 0),
+        new Date(2026, 10, 30, 17, 0),
+      );
+      expect(fullDay.breakDuration).toBe(60);
+      expect(Number(fullDay.workingHours)).toBe(7);
+
+      // Morning-only work before break (09:00-12:00) -> 3h, 0m break
+      const morningOnly = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date(2026, 10, 30, 9, 0),
+        new Date(2026, 10, 30, 12, 0),
+      );
+      expect(morningOnly.breakDuration).toBe(0);
+      expect(Number(morningOnly.workingHours)).toBe(3);
+    });
+
+    it('disables regular overtime when otStartsAt or overtimeRate is null', async () => {
+      const policy = createOfficePolicy({ otStartsAt: null });
+      const service = makeAttendanceService(policy) as any;
+      const monday = new Date('2026-11-30T00:00:00.000Z');
+
+      const result = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date(2026, 10, 30, 9, 0),
+        new Date(2026, 10, 30, 20, 0),
+      );
+      expect(Number(result.overtimeHours)).toBe(0);
+    });
+  });
+
+  describe('PayrollService deductions & overtime calculation', () => {
+    it('calculates every-3-lates after 1st late and half-day from 1st half-day', async () => {
+      const policy = createOfficePolicy();
+      const attendances = [
+        // 4 lates in Nov 2026 -> 1 exempted, 3 chargeable -> 1 day deduction
+        { date: new Date('2026-11-02T00:00:00.000Z'), status: 'present', lateMinutes: 10 },
+        { date: new Date('2026-11-03T00:00:00.000Z'), status: 'present', lateMinutes: 15 },
+        { date: new Date('2026-11-04T00:00:00.000Z'), status: 'late', lateMinutes: 20 },
+        { date: new Date('2026-11-05T00:00:00.000Z'), status: 'present', lateMinutes: 5 },
+        // 1 half-day -> 50% of 1 day salary
+        { date: new Date('2026-11-06T00:00:00.000Z'), status: 'half-day', lateMinutes: 190 },
+      ];
+      const service = makePayrollService(attendances) as any;
+      const effectiveStart = new Date(2026, 10, 1, 0, 0, 0, 0);
+      const effectiveEnd = new Date(2026, 10, 30, 23, 59, 59, 999);
+
+      const res = await service.calculateAttendanceDeductions(
+        { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
+        '11',
+        '2026',
+        policy,
+        [],
+        new Decimal(30000), // perDay = 1000
+        [],
+        effectiveStart,
+        effectiveEnd,
+        30,
+      );
+
+      expect(res.attendanceBreakup.late.count).toBe(4);
+      expect(res.attendanceBreakup.late.chargeableCount).toBe(3);
+      expect(res.attendanceBreakup.late.amount).toBe(1000);
+      expect(res.attendanceBreakup.halfDay.count).toBe(1);
+      expect(res.attendanceBreakup.halfDay.amount).toBe(500);
+      expect(res.attendanceDeduction.toNumber()).toBe(1500);
+    });
+
+    it('calculates monthly-hours shortfall and respects year-2000 recurring holidays', async () => {
+      const shopPolicy = createOfficePolicy({
+        id: 'policy-shop-1',
+        name: 'Shop Shift 1 (12:00 PM - 9:00 PM)',
+        startWorkingHours: '12:00',
+        endWorkingHours: '21:00',
+        halfDayStartTime: null,
+        lateStartTime: null,
+        lateDeductionType: 'monthly-hours',
+        applyDeductionAfterLates: null,
+        lateDeductionPercent: null,
+        monthlyRequiredHours: null,
+        halfDayDeductionType: null,
+        applyDeductionAfterHalfDays: null,
+        halfDayDeductionAmount: null,
+        otStartsAt: '21:00',
+        overtimeRate: 1.5,
+        gazzetedOvertimeRate: 2,
+      });
+
+      // Nov 9 is stored as year 2000 recurring holiday (Iqbal Day)
+      const holidays = [
+        {
+          id: 'hol-1',
+          name: 'Iqbal Day',
+          dateFrom: new Date('2000-11-09T00:00:00.000Z'),
+          dateTo: new Date('2000-11-09T00:00:00.000Z'),
+          isDeleted: false,
+        },
+      ];
+
+      const attendances = [
+        // Worked 8h on Nov 2 (Monday, 9h shift) -> 1h short
+        {
+          id: 'att-1',
+          date: new Date('2026-11-02T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(8),
+          overtimeHours: new Decimal(0),
+          checkIn: new Date(2026, 10, 2, 13, 0),
+          checkOut: new Date(2026, 10, 2, 21, 0),
+        },
+        // Worked 5h on Nov 9 (Public Holiday!) -> should NOT add short hours, should pay Gazzeted OT
+        {
+          id: 'att-2',
+          date: new Date('2026-11-09T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(5),
+          overtimeHours: new Decimal(5),
+          checkIn: new Date(2026, 10, 9, 12, 0),
+          checkOut: new Date(2026, 10, 9, 17, 0),
+        },
+        // Worked 9h on Nov 30 (last day of month) -> must be included in query
+        {
+          id: 'att-3',
+          date: new Date('2026-11-30T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(9),
+          overtimeHours: new Decimal(0),
+          checkIn: new Date(2026, 10, 30, 12, 0),
+          checkOut: new Date(2026, 10, 30, 21, 0),
+        },
+      ];
+
+      const service = makePayrollService(attendances, holidays) as any;
+      const effectiveStart = new Date(2026, 10, 1, 0, 0, 0, 0);
+      const effectiveEnd = new Date(2026, 10, 30, 23, 59, 59, 999);
+
+      const ded = await service.calculateAttendanceDeductions(
+        { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
+        '11',
+        '2026',
+        shopPolicy,
+        [],
+        new Decimal(27000), // perDay = 900 -> hourly = 100
+        holidays,
+        effectiveStart,
+        effectiveEnd,
+        30,
+      );
+
+      expect(ded.attendanceBreakup.shortHours.expectedHours).toBe(18);
+      expect(ded.attendanceBreakup.shortHours.workedHours).toBe(17);
+      expect(ded.attendanceBreakup.shortHours.shortHours).toBe(1);
+      expect(ded.attendanceBreakup.shortHours.amount).toBe(100);
+
+      const ot = await service.calculateOvertime(
+        { id: 'emp-1', overtimeApplicable: true },
+        '11',
+        '2026',
+        shopPolicy,
+        [],
+        new Decimal(24000), // hourlyRate = 24000 / 30 / 8 = 100
+        new Date(2026, 10, 1),
+        new Date(2026, 10, 30),
+        holidays,
+      );
+
+      // Nov 9 (5h * 100 * 2x = 1000)
+      expect(ot.overtimeAmount.toNumber()).toBe(1000);
+      expect(ot.overtimeBreakup).toHaveLength(1);
+      expect(ot.overtimeBreakup[0].type).toBe('holiday');
+    });
+  });
+});

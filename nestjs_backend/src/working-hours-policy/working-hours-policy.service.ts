@@ -109,7 +109,10 @@ export class WorkingHoursPolicyService {
       );
       return {
         status: false,
-        message: 'Failed to create working hours policy',
+        message:
+          error?.code === 'P2002'
+            ? 'A working hours policy with this name already exists'
+            : 'Failed to create working hours policy',
       };
     }
   }
@@ -261,7 +264,10 @@ export class WorkingHoursPolicyService {
       );
       return {
         status: false,
-        message: 'Failed to update working hours policy',
+        message:
+          error?.code === 'P2002'
+            ? 'A working hours policy with this name already exists'
+            : 'Failed to update working hours policy',
       };
     }
   }
@@ -504,10 +510,14 @@ export class WorkingHoursPolicyService {
         return { status: false, message: 'Working hours policy not found' };
       }
 
-      const startDate = new Date(body.startDate);
-      const endDate = new Date(body.endDate);
-      startDate.setHours(0, 0, 0, 0);
-      endDate.setHours(23, 59, 59, 999);
+      const startDate = new Date(
+        new Date(body.startDate).getTime() + 12 * 60 * 60 * 1000,
+      );
+      const endDate = new Date(
+        new Date(body.endDate).getTime() + 12 * 60 * 60 * 1000,
+      );
+      startDate.setUTCHours(0, 0, 0, 0);
+      endDate.setUTCHours(23, 59, 59, 999);
 
       // Check for overlapping assignments
       const overlapping =
@@ -623,12 +633,14 @@ export class WorkingHoursPolicyService {
       }
 
       const startDate = body.startDate
-        ? new Date(body.startDate)
-        : existing.startDate;
-      const endDate = body.endDate ? new Date(body.endDate) : existing.endDate;
+        ? new Date(new Date(body.startDate).getTime() + 12 * 60 * 60 * 1000)
+        : new Date(existing.startDate);
+      const endDate = body.endDate
+        ? new Date(new Date(body.endDate).getTime() + 12 * 60 * 60 * 1000)
+        : new Date(existing.endDate);
 
-      if (body.startDate) startDate.setHours(0, 0, 0, 0);
-      if (body.endDate) endDate.setHours(23, 59, 59, 999);
+      if (body.startDate) startDate.setUTCHours(0, 0, 0, 0);
+      if (body.endDate) endDate.setUTCHours(23, 59, 59, 999);
 
       // Check for overlapping assignments (excluding current)
       const overlapping =

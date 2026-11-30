@@ -511,7 +511,7 @@ export default function CreateWorkingHoursPolicyPage() {
       }
     }
 
-    const shortDayMins = calculateShortDayMins();
+    const shortDayMins = shortDayValue ? calculateShortDayMins() : null;
 
     const formData = {
       name: policyName.trim(),
@@ -1196,7 +1196,7 @@ export default function CreateWorkingHoursPolicyPage() {
                       <div className="space-y-2">
                         <Label>Apply Deduction After (Number of Lates)</Label>
                         <Select
-                          value={applyDeductionAfterLates}
+                          value={applyDeductionAfterLates || undefined}
                           onValueChange={setApplyDeductionAfterLates}
                           disabled={isPending}
                         >
@@ -1286,7 +1286,7 @@ export default function CreateWorkingHoursPolicyPage() {
                 <div className="space-y-2">
                   <Label>Apply Deduction After (Number of Half-Days)</Label>
                   <Select
-                    value={applyDeductionAfterHalfDays}
+                    value={applyDeductionAfterHalfDays || undefined}
                     onValueChange={setApplyDeductionAfterHalfDays}
                     disabled={isPending}
                   >
@@ -1351,7 +1351,7 @@ export default function CreateWorkingHoursPolicyPage() {
                 <div className="space-y-2">
                   <Label>Apply Deduction After (Number of Short-Days)</Label>
                   <Select
-                    value={applyDeductionAfterShortDays}
+                    value={applyDeductionAfterShortDays || undefined}
                     onValueChange={setApplyDeductionAfterShortDays}
                     disabled={isPending}
                   >
@@ -1359,6 +1359,9 @@ export default function CreateWorkingHoursPolicyPage() {
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="0">
+                        None (From 1st Short-Day)
+                      </SelectItem>
                       {[1, 2, 3, 4, 5].map((num) => (
                         <SelectItem key={num} value={num.toString()}>
                           After {num} Short-Day{num > 1 ? "s" : ""}

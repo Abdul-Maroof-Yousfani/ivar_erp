@@ -230,25 +230,7 @@ const convertGroupedToIndividual = (
     dayType: "full" | "half" | "custom";
   };
 } => {
-  if (!dayOverrides) {
-    return {
-      monday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      tuesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      wednesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      thursday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      friday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      saturday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      sunday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-    };
-  }
-
-  // If it's already in individual format (object), return as is
-  if (!Array.isArray(dayOverrides)) {
-    return dayOverrides;
-  }
-
-  // Convert grouped array to individual format
-  const result: {
+  const defaultDays: {
     [key: string]: {
       enabled: boolean;
       overrideHours: boolean;
@@ -259,7 +241,27 @@ const convertGroupedToIndividual = (
       endBreakTime: string;
       dayType: "full" | "half" | "custom";
     };
-  } = {};
+  } = {
+    monday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    tuesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    wednesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    thursday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    friday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    saturday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    sunday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+  };
+
+  if (!dayOverrides) {
+    return defaultDays;
+  }
+
+  // If it's already in individual format (object), merge over defaults
+  if (!Array.isArray(dayOverrides)) {
+    return { ...defaultDays, ...dayOverrides };
+  }
+
+  // Convert grouped array to individual format
+  const result = { ...defaultDays };
 
   dayOverrides.forEach((group) => {
     group.days.forEach((dayKey) => {
@@ -550,54 +552,46 @@ function RowActions({ row }: RowActionsProps) {
     { key: "sunday", label: "Sunday" },
   ];
 
-  const initializeDayOverrides = () => {
-    return convertGroupedToIndividual(policy.dayOverrides);
+  const buildInitialEditData = (p: WorkingHoursPolicyRow) => {
+    const hasShortDay = p.shortDayMins !== null && p.shortDayMins !== undefined && p.shortDayMins > 0;
+    const shortDayIsHours = hasShortDay && p.shortDayMins! % 60 === 0;
+    const formatRate = (rate?: number | null) => {
+      if (rate === null || rate === undefined) return "";
+      const num = Number(rate);
+      return !isNaN(num) && num > 0 ? num.toString() : "";
+    };
+
+    return {
+      name: p.name,
+      startWorkingHours: p.startWorkingHours,
+      endWorkingHours: p.endWorkingHours,
+      shortDayUnit: (shortDayIsHours ? "hours" : "mins") as "hours" | "mins",
+      shortDayValue: hasShortDay
+        ? (shortDayIsHours ? p.shortDayMins! / 60 : p.shortDayMins!).toString()
+        : "",
+      startBreakTime: p.startBreakTime || "",
+      endBreakTime: p.endBreakTime || "",
+      halfDayStartTime: p.halfDayStartTime || "",
+      lateStartTime: p.lateStartTime || "",
+      lateDeductionType: p.lateDeductionType || "",
+      applyDeductionAfterLates: p.applyDeductionAfterLates?.toString() || "",
+      lateDeductionPercent: p.lateDeductionPercent?.toString() || "",
+      monthlyRequiredHours: p.monthlyRequiredHours?.toString() || "",
+      halfDayDeductionType: p.halfDayDeductionType || "",
+      applyDeductionAfterHalfDays: p.applyDeductionAfterHalfDays?.toString() || "",
+      halfDayDeductionAmount: p.halfDayDeductionAmount?.toString() || "",
+      shortDayDeductionType: p.shortDayDeductionType || "",
+      applyDeductionAfterShortDays: p.applyDeductionAfterShortDays?.toString() || "",
+      shortDayDeductionAmount: p.shortDayDeductionAmount?.toString() || "",
+      overtimeRate: formatRate(p.overtimeRate),
+      gazzetedOvertimeRate: formatRate(p.gazzetedOvertimeRate),
+      otStartsAt: p.otStartsAt || "",
+      status: p.status,
+      dayOverrides: convertGroupedToIndividual(p.dayOverrides),
+    };
   };
 
-  const [editData, setEditData] = useState({
-    name: policy.name,
-    startWorkingHours: policy.startWorkingHours,
-    endWorkingHours: policy.endWorkingHours,
-    shortDayUnit: "mins" as "hours" | "mins",
-    shortDayValue: policy.shortDayMins ? policy.shortDayMins.toString() : "",
-    startBreakTime: policy.startBreakTime || "",
-    endBreakTime: policy.endBreakTime || "",
-    halfDayStartTime: policy.halfDayStartTime || "",
-    lateStartTime: policy.lateStartTime || "",
-    lateDeductionType: policy.lateDeductionType || "",
-    applyDeductionAfterLates: policy.applyDeductionAfterLates?.toString() || "",
-    lateDeductionPercent: policy.lateDeductionPercent?.toString() || "",
-    monthlyRequiredHours: policy.monthlyRequiredHours?.toString() || "",
-    halfDayDeductionType: policy.halfDayDeductionType || "",
-    applyDeductionAfterHalfDays: policy.applyDeductionAfterHalfDays?.toString() || "",
-    halfDayDeductionAmount: policy.halfDayDeductionAmount?.toString() || "",
-    shortDayDeductionType: policy.shortDayDeductionType || "",
-    applyDeductionAfterShortDays: policy.applyDeductionAfterShortDays?.toString() || "",
-    shortDayDeductionAmount: policy.shortDayDeductionAmount?.toString() || "",
-    overtimeRate: policy.overtimeRate?.toString() || "",
-    gazzetedOvertimeRate: policy.gazzetedOvertimeRate?.toString() || "",
-    otStartsAt: policy.otStartsAt || "",
-    status: policy.status,
-    dayOverrides: initializeDayOverrides(),
-  });
-
-  useEffect(() => {
-    if (policy.shortDayMins) {
-      if (policy.shortDayMins % 60 === 0) {
-        setEditData(prev => ({
-          ...prev,
-          shortDayUnit: "hours",
-          shortDayValue: (policy.shortDayMins! / 60).toString(),
-        }));
-      } else {
-        setEditData(prev => ({
-          ...prev,
-          shortDayUnit: "mins",
-          shortDayValue: policy.shortDayMins!.toString(),
-        }));
-      }
-    }
-  }, [policy.shortDayMins]);
+  const [editData, setEditData] = useState(() => buildInitialEditData(policy));
 
   const calculateShortDayMins = (): number | null => {
     if (!editData.shortDayValue) return null;
@@ -753,7 +747,12 @@ function RowActions({ row }: RowActionsProps) {
             View
           </DropdownMenuItem>
           {hasPermission("hr.working-hour-policy.update") && (
-            <DropdownMenuItem onClick={() => setEditDialog(true)}>
+            <DropdownMenuItem
+              onClick={() => {
+                setEditData(buildInitialEditData(policy));
+                setEditDialog(true);
+              }}
+            >
               <Pencil className="h-4 w-4 mr-2" />
               Edit
             </DropdownMenuItem>
@@ -877,26 +876,6 @@ function RowActions({ row }: RowActionsProps) {
                       </SelectContent>
                     </Select>
                   </div>
-                </div>
-                <div className="space-y-2">
-                  <Label>Start Break Time</Label>
-                  <TimePicker
-                    value={editData.startBreakTime}
-                    onChange={(value) =>
-                      setEditData({ ...editData, startBreakTime: value })
-                    }
-                    disabled={isPending}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>End Break Time</Label>
-                  <TimePicker
-                    value={editData.endBreakTime}
-                    onChange={(value) =>
-                      setEditData({ ...editData, endBreakTime: value })
-                    }
-                    disabled={isPending}
-                  />
                 </div>
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
@@ -1335,15 +1314,25 @@ function RowActions({ row }: RowActionsProps) {
                   <Label>Half-Day Deduction Type</Label>
                   <Select
                     value={editData.halfDayDeductionType || undefined}
-                    onValueChange={(value) =>
-                      setEditData({ ...editData, halfDayDeductionType: value })
-                    }
+                    onValueChange={(value) => {
+                      if (value === "__none__") {
+                        setEditData({
+                          ...editData,
+                          halfDayDeductionType: "",
+                          halfDayDeductionAmount: "",
+                          applyDeductionAfterHalfDays: "",
+                        });
+                      } else {
+                        setEditData({ ...editData, halfDayDeductionType: value });
+                      }
+                    }}
                     disabled={isPending}
                   >
                     <SelectTrigger>
                       <SelectValue placeholder="Select Deduction Type" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__none__">Select Deduction Type</SelectItem>
                       <SelectItem value="percentage">Deduct as Percentage</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1390,15 +1379,25 @@ function RowActions({ row }: RowActionsProps) {
                   <Label>Short-Day Deduction Type</Label>
                   <Select
                     value={editData.shortDayDeductionType || undefined}
-                    onValueChange={(value) =>
-                      setEditData({ ...editData, shortDayDeductionType: value })
-                    }
+                    onValueChange={(value) => {
+                      if (value === "__none__") {
+                        setEditData({
+                          ...editData,
+                          shortDayDeductionType: "",
+                          shortDayDeductionAmount: "",
+                          applyDeductionAfterShortDays: "",
+                        });
+                      } else {
+                        setEditData({ ...editData, shortDayDeductionType: value });
+                      }
+                    }}
                     disabled={isPending}
                   >
                     <SelectTrigger>
                       <SelectValue placeholder="Select Deduction Type" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__none__">Select Deduction Type</SelectItem>
                       <SelectItem value="percentage">Deduct as Percentage</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1416,6 +1415,7 @@ function RowActions({ row }: RowActionsProps) {
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="0">None (From 1st Short-Day)</SelectItem>
                       {[1, 2, 3, 4, 5].map((num) => (
                         <SelectItem key={num} value={num.toString()}>
                           After {num} Short-Day{num > 1 ? "s" : ""}
@@ -1841,7 +1841,9 @@ function RowActions({ row }: RowActionsProps) {
                       <div>
                         <Label className="text-xs text-muted-foreground">Apply After</Label>
                         <p className="font-medium">
-                          {viewPolicy.applyDeductionAfterShortDays} Short-Day{viewPolicy.applyDeductionAfterShortDays !== 1 ? "s" : ""}
+                          {viewPolicy.applyDeductionAfterShortDays && viewPolicy.applyDeductionAfterShortDays > 0
+                            ? `${viewPolicy.applyDeductionAfterShortDays} Short-Day${viewPolicy.applyDeductionAfterShortDays !== 1 ? "s" : ""}`
+                            : "None (From 1st Short-Day)"}
                         </p>
                       </div>
                       <div>
