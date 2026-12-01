@@ -1178,6 +1178,120 @@ export class AttendanceService {
     }
   }
 
+  private toRadians(value: number): number {
+    return (value * Math.PI) / 180;
+  }
+
+  /**
+   * Calculate distance between two GPS coordinates in meters (Haversine formula)
+   */
+  private calculateDistanceMeters(
+    lat1: number,
+    lon1: number,
+    lat2: number,
+    lon2: number,
+  ): number {
+    const earthRadiusMeters = 6371e3;
+    const dLat = this.toRadians(lat2 - lat1);
+    const dLon = this.toRadians(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(this.toRadians(lat1)) *
+        Math.cos(this.toRadians(lat2)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return earthRadiusMeters * c;
+  }
+
+  /**
+   * Validate employee GPS coordinates against assigned Location geofence when remote attendance is disabled
+   */
+  private async validateGeoFence(
+    employeeId: string,
+    latitude: unknown,
+    longitude: unknown,
+    action: 'check-in' | 'check-out',
+  ): Promise<{ valid: true } | { valid: false; message: string }> {
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        id: true,
+        allowRemoteAttendance: true,
+        location: {
+          select: {
+            id: true,
+            name: true,
+            latitude: true,
+            longitude: true,
+            geoFenceEnabled: true,
+            geoFenceRadius: true,
+          },
+        },
+      },
+    });
+
+    if (!employee) {
+      return { valid: false, message: 'Employee not found' };
+    }
+
+    if (employee.allowRemoteAttendance) {
+      return { valid: true };
+    }
+
+    const loc = employee.location;
+    if (!loc || !loc.geoFenceEnabled) {
+      return { valid: true };
+    }
+
+    if (
+      loc.latitude === null ||
+      loc.latitude === undefined ||
+      loc.longitude === null ||
+      loc.longitude === undefined
+    ) {
+      return {
+        valid: false,
+        message: `Geofence is enabled for ${loc.name}, but office coordinates are not configured.`,
+      };
+    }
+
+    const hasLat =
+      latitude !== undefined &&
+      latitude !== null &&
+      String(latitude).trim() !== '';
+    const hasLng =
+      longitude !== undefined &&
+      longitude !== null &&
+      String(longitude).trim() !== '';
+    const parsedLat = hasLat ? Number(latitude) : NaN;
+    const parsedLng = hasLng ? Number(longitude) : NaN;
+
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+      return {
+        valid: false,
+        message: `GPS location (latitude & longitude) is required to ${action}.`,
+      };
+    }
+
+    const distanceMeters = this.calculateDistanceMeters(
+      parsedLat,
+      parsedLng,
+      Number(loc.latitude),
+      Number(loc.longitude),
+    );
+    const allowedRadius = loc.geoFenceRadius ?? 100;
+
+    if (distanceMeters > allowedRadius) {
+      return {
+        valid: false,
+        message: `You are outside the allowed ${loc.name} radius for ${action} (${Math.round(distanceMeters)}m away, max ${allowedRadius}m).`,
+      };
+    }
+
+    return { valid: true };
+  }
+
   async checkIn(
     body: {
       employeeId: string;
@@ -1192,6 +1306,19 @@ export class AttendanceService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
+      const geoCheck = await this.validateGeoFence(
+        body.employeeId,
+        body.latitude,
+        body.longitude,
+        'check-in',
+      );
+      if (!geoCheck.valid) {
+        return {
+          status: false,
+          message: geoCheck.message,
+        };
+      }
+
       const checkInDate = body.date ? new Date(body.date) : new Date();
       const date = new Date(checkInDate.getTime() + 12 * 60 * 60 * 1000);
       date.setUTCHours(0, 0, 0, 0);
@@ -1288,6 +1415,19 @@ export class AttendanceService {
           status: false,
           message:
             'Check-in record not found for today. Please check in first.',
+        };
+      }
+
+      const geoCheck = await this.validateGeoFence(
+        body.employeeId,
+        body.latitude,
+        body.longitude,
+        'check-out',
+      );
+      if (!geoCheck.valid) {
+        return {
+          status: false,
+          message: geoCheck.message,
         };
       }
 
