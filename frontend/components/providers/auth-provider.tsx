@@ -248,71 +248,77 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
 
   // Fetch user data including preferences from backend /api/auth/me
-  const fetchUser = useCallback(async () => {
+  const fetchUser = useCallback(async (silent: boolean = false) => {
     try {
-      setLoadingMessage("Connecting to server...");
-      setLoadingProgress(10);
+      if (!silent) {
+        setLoadingMessage("Connecting to server...");
+        setLoadingProgress(10);
+      }
 
       // Try to get user from cookie first for immediate UI update
-      try {
-        const userCookie = document.cookie
-          .split('; ')
-          .find(row => row.startsWith('user='));
+      if (!silent) {
+        try {
+          const userCookie = document.cookie
+            .split('; ')
+            .find(row => row.startsWith('user='));
 
-        if (userCookie) {
-          const userData = JSON.parse(decodeURIComponent(userCookie.split('=')[1]));
-          // Transform simple permission array from cookie to the structure expected by User interface if needed
-          // The cookie usually has { ...user, permissions: string[] }
-          // But our User interface expects role.permissions to be populated for helper methods
+          if (userCookie) {
+            const userData = JSON.parse(decodeURIComponent(userCookie.split('=')[1]));
+            // Transform simple permission array from cookie to the structure expected by User interface if needed
+            // The cookie usually has { ...user, permissions: string[] }
+            // But our User interface expects role.permissions to be populated for helper methods
 
-          if (userData && userData.permissions && Array.isArray(userData.permissions)) {
-            // Ensure role structure exists
-            if (!userData.role) userData.role = { name: "", permissions: [] };
-            else if (typeof userData.role === 'string') userData.role = { name: userData.role, permissions: [] };
+            if (userData && userData.permissions && Array.isArray(userData.permissions)) {
+              // Ensure role structure exists
+              if (!userData.role) userData.role = { name: "", permissions: [] };
+              else if (typeof userData.role === 'string') userData.role = { name: userData.role, permissions: [] };
 
-            // Map flat permissions to object structure if not already done
-            if (!userData.role.permissions || userData.role.permissions.length === 0) {
-              userData.role.permissions = userData.permissions.map((p: string) => ({
-                permission: { name: p }
-              }));
+              // Map flat permissions to object structure if not already done
+              if (!userData.role.permissions || userData.role.permissions.length === 0) {
+                userData.role.permissions = userData.permissions.map((p: string) => ({
+                  permission: { name: p }
+                }));
+              }
             }
-          }
 
-          setUser(userData);
-          // NOTE: We intentionally do NOT call setLoading(false) here.
-          // Loading stays true until /auth/me completes with real data.
-          // Calling it early caused PermissionGuard to render with a stale
-          // cookie user that might have incomplete permission structures.
+            setUser(userData);
+            // NOTE: We intentionally do NOT call setLoading(false) here.
+            // Loading stays true until /auth/me completes with real data.
+            // Calling it early caused PermissionGuard to render with a stale
+            // cookie user that might have incomplete permission structures.
+          }
+        } catch (e) {
+          console.warn("Failed to parse user cookie", e);
         }
-      } catch (e) {
-        console.warn("Failed to parse user cookie", e);
       }
 
       const res = await authFetch(`${getApiBaseUrl()}/auth/me`);
 
-      setLoadingProgress(50);
+      if (!silent) setLoadingProgress(50);
 
       if (!res.ok) {
         if (res.status === 401) {
           setUser(null);
           setPreferences({});
-          setLoadingProgress(100);
+          if (!silent) setLoadingProgress(100);
           return;
         }
         // Do not throw here if it's a non-401 error. 
         // We already have user from the cookie, so we can gracefully allow the user to proceed.
         // We just log it and stop further loading.
         console.warn(`Non-401 error fetching user: ${res.status}`);
-        setLoadingProgress(100);
+        if (!silent) setLoadingProgress(100);
         return;
       }
 
-      setLoadingMessage("Loading user data...");
-      setLoadingProgress(70);
+      if (!silent) {
+        setLoadingMessage("Loading user data...");
+        setLoadingProgress(70);
+      }
 
       const data = await res.json();
 
-      setLoadingProgress(85);
+      if (!silent) setLoadingProgress(85);
 
       if (data.status && data.data) {
         const userData = data.data;
@@ -344,22 +350,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setPreferences(preferencesToObject(userData.preferences));
       }
 
-      setLoadingMessage("Almost done...");
-      setLoadingProgress(100);
+      if (!silent) {
+        setLoadingMessage("Almost done...");
+        setLoadingProgress(100);
 
-      // Small delay to show 100% before hiding
-      await new Promise(resolve => setTimeout(resolve, 300));
+        // Small delay to show 100% before hiding
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
     } catch (error) {
       console.error("Error fetching user:", error);
       // If we already have a user from the cookie, KEEP it instead of nullifying.
       // This prevents "AccessDenied" flashes on temporary network drops/500 errors.
-      setLoadingProgress(100);
+      if (!silent) setLoadingProgress(100);
     } finally {
-      if (process.env.NODE_ENV === 'development') {
-        console.log('[AuthProvider] fetchUser complete');
+      if (!silent) {
+        if (process.env.NODE_ENV === 'development') {
+          console.log('[AuthProvider] fetchUser complete');
+        }
+        setLoading(false);
+        completeAuthStep();
       }
-      setLoading(false);
-      completeAuthStep();
     }
   }, [preferencesToObject, authFetch, completeAuthStep]);
 
@@ -375,6 +385,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [mounted, fetchUser]);
 
+  const lastFocusSyncRef = useRef<number>(0);
+
   // Set up automatic token refresh interval
   useEffect(() => {
     if (!user) return;
@@ -385,9 +397,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       refreshToken();
     }, 6 * 60 * 60 * 1000); // 6 hours
 
-    // Also refresh on window focus (user returns to tab)
+    // Also refresh token & silently re-sync permissions on window focus (throttled to 15s)
     const handleFocus = () => {
       refreshToken();
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current > 15000) {
+        lastFocusSyncRef.current = now;
+        fetchUser(true);
+      }
     };
 
     // Add event listeners
@@ -398,7 +415,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       clearInterval(refreshInterval);
       window.removeEventListener('focus', handleFocus);
     };
-  }, [user, refreshToken]);
+  }, [user, refreshToken, fetchUser]);
 
   const pathname = usePathname();
 
@@ -500,7 +517,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshUser = useCallback(async () => {
     // We don't set global loading here to prevent "whole page reload" feel
     // Just fetch in background
-    await fetchUser();
+    await fetchUser(true);
   }, [fetchUser]);
 
   // Logout

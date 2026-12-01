@@ -41,7 +41,14 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { PermissionGuard } from "@/components/auth/permission-guard";
 
 export default function ERPAvailableStockSummaryReportPage() {
-    const { isAdmin, hasAnyPermission } = useAuth();
+    const { isAdmin, hasAnyPermission, loading: authLoading } = useAuth();
+    const canViewReport =
+        isAdmin() ||
+        hasAnyPermission([
+            "erp.report.pos-available-stock-summary",
+            "erp.report.available-stock-summary",
+            "erp.report.view",
+        ]);
     const canViewWarehouses =
         isAdmin() ||
         hasAnyPermission([
@@ -93,6 +100,7 @@ export default function ERPAvailableStockSummaryReportPage() {
 
     // Fetch Outlets/Locations on mount
     useEffect(() => {
+        if (authLoading || !canViewReport) return;
         async function fetchLocationsList() {
             setIsLoadingLocations(true);
             try {
@@ -108,11 +116,11 @@ export default function ERPAvailableStockSummaryReportPage() {
             }
         }
         fetchLocationsList();
-    }, []);
+    }, [authLoading, canViewReport]);
 
     // Fetch Warehouses on mount (only when user has warehouse-level report access)
     useEffect(() => {
-        if (!canViewWarehouses) {
+        if (authLoading || !canViewReport || !canViewWarehouses) {
             setWarehouses([]);
             setSelectedWarehouseIds([]);
             return;
@@ -128,7 +136,7 @@ export default function ERPAvailableStockSummaryReportPage() {
             }
         }
         fetchWarehousesList();
-    }, [canViewWarehouses]);
+    }, [authLoading, canViewReport, canViewWarehouses]);
 
     // Format location options for MultiSelect
     const locationOptions: MultiSelectOption[] = useMemo(() => {
@@ -158,6 +166,7 @@ export default function ERPAvailableStockSummaryReportPage() {
     }, [selectedWarehouseIds, canViewWarehouses]);
 
     const fetchReport = useCallback(() => {
+        if (authLoading || !canViewReport) return;
         startTransition(async () => {
             const result = await getAvailableStockSummaryReport({
                 locationId: locationParam,
@@ -184,11 +193,11 @@ export default function ERPAvailableStockSummaryReportPage() {
                 toast.error("Failed to load available stock summary report data");
             }
         });
-    }, [locationParam, warehouseParam, asOfDate, groupingLevels, summaryOnly]);
+    }, [authLoading, canViewReport, locationParam, warehouseParam, asOfDate, groupingLevels, summaryOnly]);
 
     useEffect(() => {
         fetchReport();
-    }, [locationParam, warehouseParam, asOfDate, groupingLevels]);
+    }, [fetchReport]);
 
     // Poll Excel Export Job Status
     useEffect(() => {

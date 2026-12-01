@@ -1827,7 +1827,7 @@ export const menuData: MenuItem[] = [
       },
       {
         title: "Overall Stock Matrix",
-        href: "/pos/reports/overall-stock-matrix",
+        href: "/erp/reports/pos/overall-stock-matrix",
         permissions: ["erp.report.available-stock-summary", "erp.report.view"],
       },
       // {
