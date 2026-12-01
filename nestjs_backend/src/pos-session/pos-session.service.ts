@@ -716,8 +716,25 @@ export class PosSessionService {
       amount: number;
       from: string;
       createdBranch?: string;
+      physicalBranch?: string;
       redeemedBranch?: string;
     }> = [];
+
+    // Pre-fetch source order locations for redeemed EXCHANGE/REFUND vouchers
+    const sessionRedeemedSourceIds = orders
+      .flatMap((o) => o.voucherRedemptions?.map((r) => r.voucher) ?? [])
+      .filter((v) => (v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND') && !!v.sourceOrderId)
+      .map((v) => v.sourceOrderId!);
+    const sessionSourceOrderLocMap = new Map<string, string>();
+    if (sessionRedeemedSourceIds.length > 0) {
+      const srcOrders = await this.prisma.salesOrder.findMany({
+        where: { id: { in: Array.from(new Set(sessionRedeemedSourceIds)) } },
+        select: { id: true, locationId: true },
+      });
+      for (const so of srcOrders) {
+        if (so.id && so.locationId) sessionSourceOrderLocMap.set(so.id, so.locationId);
+      }
+    }
 
     // Receivables On Credit
     let totalCreditAmount = 0;
@@ -870,10 +887,20 @@ export class PosSessionService {
 
           totalVouchersReceivedAmt += amountToUse;
 
+          const isExchOrRef = v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND';
+          const origLocId = isExchOrRef && v.sourceOrderId
+            ? (sessionSourceOrderLocMap.get(v.sourceOrderId) || v.issuedByLocationId)
+            : v.issuedByLocationId;
+          const origName = locationMap.get(origLocId || '') || '-';
+          const physName = locationMap.get(v.issuedByLocationId || '') || undefined;
+
           redeemedVouchersList.push({
             type,
             amount: amountToUse,
             from: v.code,
+            createdBranch: origName,
+            physicalBranch: (isExchOrRef && physName && physName !== origName) ? physName : undefined,
+            redeemedBranch: locationMap.get(order.locationId || '') || '-',
           });
         }
       }
@@ -1397,10 +1424,21 @@ export class PosSessionService {
       // ── Batch-fetch source order locations for EXCHANGE/REFUND vouchers (traceability) ──
       // When BC1-KHI (Bukhari) issues an exchange voucher for a Sharfabad order,
       // "Issue from" in the report should show SFD2-KHI (original sale outlet), not BC1-KHI.
-      const exchangeRefundSourceOrderIds = issuedVouchers
+      const redeemedExchangeRefundSourceOrderIds = orders
+        .flatMap((o) => o.voucherRedemptions?.map((r) => r.voucher) ?? [])
         .filter((v) => v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND')
         .map((v) => v.sourceOrderId)
         .filter((id): id is string => !!id);
+
+      const exchangeRefundSourceOrderIds = Array.from(
+        new Set([
+          ...issuedVouchers
+            .filter((v) => v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND')
+            .map((v) => v.sourceOrderId)
+            .filter((id): id is string => !!id),
+          ...redeemedExchangeRefundSourceOrderIds,
+        ]),
+      );
 
       const sourceOrderLocationMap = new Map<string, string>();
       if (exchangeRefundSourceOrderIds.length > 0) {
@@ -1496,6 +1534,7 @@ export class PosSessionService {
         amount: number;
         from: string;
         createdBranch?: string;
+        physicalBranch?: string;
         redeemedBranch?: string;
       }> = [];
 
@@ -1644,11 +1683,19 @@ export class PosSessionService {
 
             totalVouchersReceivedAmt += amountToUse;
 
+            const isExchOrRef = v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND';
+            const origLocId = (isExchOrRef && v.sourceOrderId)
+              ? (sourceOrderLocationMap.get(v.sourceOrderId) || v.issuedByLocationId)
+              : v.issuedByLocationId;
+            const origName = locationMap.get(origLocId || '') || '-';
+            const physName = locationMap.get(v.issuedByLocationId || '') || undefined;
+
             redeemedVouchersList.push({
               type,
               amount: amountToUse,
               from: v.code,
-              createdBranch: locationMap.get(v.issuedByLocationId || '') || '-',
+              createdBranch: origName,
+              physicalBranch: (isExchOrRef && physName && physName !== origName) ? physName : undefined,
               redeemedBranch: locationMap.get(order.locationId || '') || '-',
             });
           }
@@ -2219,12 +2266,17 @@ export class PosSessionService {
     });
     sheet.addRow([]);
 
+    const formatIssueFrom = (v: any) => {
+      if (!v.createdBranch || v.createdBranch === '-') return '-';
+      return v.physicalBranch ? `${v.createdBranch} (${v.physicalBranch})` : v.createdBranch;
+    };
+
     // 3. Received
     addSectionHeader('RECEIVED');
     addTableHeader(['Type', 'Amount', '', '', 'From', '', 'Issue from', 'Redeemed at']);
     let receivedSubtotal = 0;
     for (const v of data.receivedVouchers) {
-      sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', '', v.createdBranch || '-', v.redeemedBranch || '-']);
+      sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', '', formatIssueFrom(v), v.redeemedBranch || '-']);
       receivedSubtotal += v.amount;
     }
     const recSubRow = sheet.addRow(['RECEIVED SUBTOTAL', formatCurrencyCell(receivedSubtotal)]);

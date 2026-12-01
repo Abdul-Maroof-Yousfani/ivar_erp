@@ -619,8 +619,17 @@ export default function PosVouchersPage() {
 
         const rows: any[] = [];
         filtered.forEach(v => {
-            const issuedLocStr = v.issuedByLocation
+            const isCrossOutlet = !!(
+                v.originalLocation &&
+                v.issuedByLocation &&
+                v.originalLocation.id !== v.issuedByLocation.id
+            );
+            const issuedLocStr = isCrossOutlet
+                ? `${v.originalLocation!.name} (${v.originalLocation!.code}) [Returned at: ${v.issuedByLocation!.code}]`
+                : v.issuedByLocation
                 ? `${v.issuedByLocation.name} (${v.issuedByLocation.code})`
+                : v.originalLocation
+                ? `${v.originalLocation.name} (${v.originalLocation.code})`
                 : "Global / Head Office";
 
             const redeemedLocStr = v.isRedeemed
@@ -629,7 +638,10 @@ export default function PosVouchersPage() {
                     : "Redeemed")
                 : "-";
 
-            const invoiceStr = v.invoiceNumber && v.invoiceNumber !== "-" ? v.invoiceNumber : "-";
+            const baseInv = v.invoiceNumber && v.invoiceNumber !== "-" ? v.invoiceNumber : "-";
+            const invoiceStr = v.originalOrderNumber && v.originalOrderNumber !== baseInv
+                ? `${baseInv} (Orig: ${v.originalOrderNumber})`
+                : baseInv;
 
             const baseRow = [
                 v.code,
@@ -809,6 +821,11 @@ export default function PosVouchersPage() {
                                                             <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold bg-muted px-2 py-0.5 rounded border border-border">
                                                                 {v.invoiceNumber}
                                                             </span>
+                                                            {v.originalOrderNumber && v.originalOrderNumber !== v.invoiceNumber && (
+                                                                <div className="text-[10px] text-muted-foreground font-mono">
+                                                                    Orig: {v.originalOrderNumber}
+                                                                </div>
+                                                            )}
                                                             {v.voucherType === "SHOPIFY" && (
                                                                 <div className="text-[10px] text-muted-foreground">Shopify Order</div>
                                                             )}
@@ -818,10 +835,22 @@ export default function PosVouchersPage() {
                                                     )}
                                                 </TableCell>
                                                 <TableCell className="text-sm">
-                                                    {v.issuedByLocation ? (
+                                                    {v.originalLocation && v.issuedByLocation && v.originalLocation.id !== v.issuedByLocation.id ? (
+                                                        <div className="space-y-0.5">
+                                                            <div className="font-semibold text-foreground truncate max-w-44">{v.originalLocation.name}</div>
+                                                            <div className="text-[10px] text-muted-foreground font-mono">
+                                                                {v.originalLocation.code} <span className="text-amber-600 font-semibold">(Returned at: {v.issuedByLocation.code})</span>
+                                                            </div>
+                                                        </div>
+                                                    ) : v.issuedByLocation ? (
                                                         <div className="space-y-0.5">
                                                             <div className="font-semibold text-foreground truncate max-w-40">{v.issuedByLocation.name}</div>
                                                             <div className="text-[10px] text-muted-foreground font-mono">{v.issuedByLocation.code}</div>
+                                                        </div>
+                                                    ) : v.originalLocation ? (
+                                                        <div className="space-y-0.5">
+                                                            <div className="font-semibold text-foreground truncate max-w-40">{v.originalLocation.name}</div>
+                                                            <div className="text-[10px] text-muted-foreground font-mono">{v.originalLocation.code}</div>
                                                         </div>
                                                     ) : (
                                                         <span className="text-muted-foreground italic text-xs">Global / Head Office</span>

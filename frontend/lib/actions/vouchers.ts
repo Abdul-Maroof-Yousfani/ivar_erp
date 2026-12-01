@@ -25,6 +25,8 @@ export interface Voucher {
     createdAt: string;
     claims?: any[];
     issuedByLocation?: { id?: string; name: string; code: string } | null;
+    originalLocation?: { id?: string; name: string; code: string } | null;
+    originalOrderNumber?: string;
     redeemedLocation?: string;
     redeemedInvoice?: string;
     invoiceNumber?: string;

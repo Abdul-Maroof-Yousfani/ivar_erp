@@ -114,6 +114,29 @@ export class VoucherService {
 
             const sourceOrderMap = new Map(sourceOrders.map((o) => [o.id, o]));
 
+            // Fetch PosReturn records by voucherCode for accurate per-return invoice & original outlet traceability
+            const returnVoucherCodes = vouchers
+                .filter((v) => v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND')
+                .map((v) => v.code)
+                .filter(Boolean);
+
+            const posReturns = returnVoucherCodes.length > 0
+                ? await this.prisma.posReturn.findMany({
+                    where: { voucherCode: { in: returnVoucherCodes } },
+                    select: {
+                        voucherCode: true,
+                        returnNumber: true,
+                        orderNumber: true,
+                        locationId: true,
+                        originalLocationId: true,
+                    },
+                })
+                : [];
+
+            const posReturnByCode = new Map(
+                posReturns.filter((r) => !!r.voucherCode).map((r) => [r.voucherCode!, r]),
+            );
+
             // Collect all unique location IDs needed
             const locationIdsToFetch = new Set<string>();
             vouchers.forEach((v) => {
@@ -125,6 +148,9 @@ export class VoucherService {
                     const srcLoc = sourceOrderMap.get(v.sourceOrderId)?.locationId;
                     if (srcLoc) locationIdsToFetch.add(srcLoc);
                 }
+                const pr = posReturnByCode.get(v.code);
+                if (pr?.locationId) locationIdsToFetch.add(pr.locationId);
+                if (pr?.originalLocationId) locationIdsToFetch.add(pr.originalLocationId);
                 v.claims?.forEach((c) => {
                     if (c.salesOrder?.locationId) locationIdsToFetch.add(c.salesOrder.locationId);
                 });
@@ -140,26 +166,38 @@ export class VoucherService {
             const locationMap = new Map(fetchedLocations.map((l) => [l.id, l]));
 
             const enrichedVouchers = vouchers.map((v) => {
+                const posReturn = posReturnByCode.get(v.code);
+                const srcOrd = v.sourceOrderId ? sourceOrderMap.get(v.sourceOrderId) : undefined;
+
                 // 1. Resolve Invoice / Source (Shopify Order ID or Sale / Return Invoice # or Claim #)
                 let invoiceNumber = '-';
+                let originalOrderNumber: string | undefined;
                 if (v.voucherType === 'SHOPIFY') {
                     invoiceNumber = v.sourceOrderId || (v.shopifyItems && v.shopifyItems.length > 0 ? v.shopifyItems[0].orderId : '') || '-';
                 } else if (v.claims && v.claims.length > 0) {
                     invoiceNumber = v.claims.map((c) => c.claimNumber).join(', ');
-                } else if (v.sourceOrderId) {
-                    const srcOrd = sourceOrderMap.get(v.sourceOrderId);
-                    if (srcOrd) {
-                        invoiceNumber = srcOrd.returnNumber || srcOrd.refundNumber || srcOrd.orderNumber || v.sourceOrderId;
-                    } else {
-                        invoiceNumber = v.sourceOrderId;
+                    if (v.claims[0].salesOrder?.orderNumber) {
+                        originalOrderNumber = v.claims[0].salesOrder.orderNumber;
                     }
+                } else if (posReturn) {
+                    invoiceNumber = posReturn.returnNumber || posReturn.orderNumber || '-';
+                    originalOrderNumber = posReturn.orderNumber || srcOrd?.orderNumber;
+                } else if (srcOrd) {
+                    invoiceNumber = srcOrd.returnNumber || srcOrd.refundNumber || srcOrd.orderNumber || v.sourceOrderId!;
+                    if (srcOrd.returnNumber || srcOrd.refundNumber) {
+                        originalOrderNumber = srcOrd.orderNumber;
+                    }
+                } else if (v.sourceOrderId) {
+                    invoiceNumber = v.sourceOrderId;
                 }
 
-                // 2. Resolve Issued Location
+                // 2. Resolve Issued Location (physical outlet) and Original Sale Location (for cross-outlet returns)
                 let issuedLocation = v.issuedByLocationId ? locationMap.get(v.issuedByLocationId) || null : null;
-                if (!issuedLocation && v.sourceOrderId && sourceOrderMap.has(v.sourceOrderId)) {
-                    const srcLocId = sourceOrderMap.get(v.sourceOrderId)?.locationId;
-                    if (srcLocId) issuedLocation = locationMap.get(srcLocId) || null;
+                if (!issuedLocation && posReturn?.locationId) {
+                    issuedLocation = locationMap.get(posReturn.locationId) || null;
+                }
+                if (!issuedLocation && srcOrd?.locationId) {
+                    issuedLocation = locationMap.get(srcOrd.locationId) || null;
                 }
                 if (!issuedLocation && v.claims && v.claims.length > 0) {
                     const claimLocId = v.claims[0].salesOrder?.locationId;
@@ -169,8 +207,14 @@ export class VoucherService {
                     issuedLocation = v.locations[0].location;
                 }
 
+                const origLocId =
+                    posReturn?.originalLocationId ||
+                    srcOrd?.locationId ||
+                    (v.claims && v.claims.length > 0 ? v.claims[0].salesOrder?.locationId : undefined);
+                const originalLocation = origLocId ? locationMap.get(origLocId) || null : null;
+
                 // 3. Resolve Redeemed Location and Order
-                let redeemedLocation = null;
+                let redeemedLocation: string | null = null;
                 let redeemedInvoice = '-';
                 if (v.isRedeemed && v.redemptions && v.redemptions.length > 0) {
                     const redLocNames = new Set<string>();
@@ -195,6 +239,8 @@ export class VoucherService {
                 return {
                     ...v,
                     invoiceNumber,
+                    originalOrderNumber,
+                    originalLocation,
                     issuedByLocation: issuedLocation,
                     redeemedLocation: redeemedLocation || (v.isRedeemed ? 'Redeemed' : '—'),
                     redeemedInvoice,
