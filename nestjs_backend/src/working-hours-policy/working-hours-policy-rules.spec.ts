@@ -343,7 +343,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         '2026',
         shopPolicy,
         [],
-        new Decimal(24000), // hourlyRate = 24000 / 30 / 8 = 100
+        new Decimal(27000), // 9h shift -> hourlyRate = 27000 / 30 / 9 = 100
         new Date(2026, 10, 1),
         new Date(2026, 10, 30),
         holidays,
@@ -353,6 +353,156 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
       expect(ot.overtimeAmount.toNumber()).toBe(1000);
       expect(ot.overtimeBreakup).toHaveLength(1);
       expect(ot.overtimeBreakup[0].type).toBe('holiday');
+    });
+
+    it('nets daily hours and pays monthly surplus overtime for 6h and 9h shop policies', async () => {
+      const shopPolicy6h = createOfficePolicy({
+        id: 'policy-shop-6h',
+        name: 'Shop Shift (6 Hours)',
+        startWorkingHours: '12:00',
+        endWorkingHours: '18:00',
+        halfDayStartTime: null,
+        lateStartTime: null,
+        lateDeductionType: 'monthly-hours',
+        applyDeductionAfterLates: null,
+        lateDeductionPercent: null,
+        monthlyRequiredHours: null,
+        halfDayDeductionType: null,
+        applyDeductionAfterHalfDays: null,
+        halfDayDeductionAmount: null,
+        otStartsAt: '18:00',
+        overtimeRate: 1.5,
+        gazzetedOvertimeRate: 2,
+      });
+
+      const attendances = [
+        // Mon Nov 2: worked 5h (1h short)
+        {
+          id: 'att-1',
+          date: new Date('2026-11-02T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(5),
+          overtimeHours: new Decimal(0),
+          checkIn: new Date(2026, 10, 2, 13, 0),
+          checkOut: new Date(2026, 10, 2, 18, 0),
+        },
+        // Tue Nov 3: worked 10h (4h extra -> 1h covers Nov 2 short, 3h net surplus!)
+        {
+          id: 'att-2',
+          date: new Date('2026-11-03T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(10),
+          overtimeHours: new Decimal(4),
+          checkIn: new Date(2026, 10, 3, 12, 0),
+          checkOut: new Date(2026, 10, 3, 22, 0),
+        },
+      ];
+
+      const service = makePayrollService(attendances) as any;
+      const effectiveStart = new Date(2026, 10, 1, 0, 0, 0, 0);
+      const effectiveEnd = new Date(2026, 10, 30, 23, 59, 59, 999);
+
+      // Total expected = 2 * 6 = 12h, Total worked = 5 + 10 = 15h -> shortHours = 0, surplus = 3h
+      const ded = await service.calculateAttendanceDeductions(
+        { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
+        '11',
+        '2026',
+        shopPolicy6h,
+        [],
+        new Decimal(18000), // perDay = 600 -> 6h shift hourly = 100
+        [],
+        effectiveStart,
+        effectiveEnd,
+        30,
+      );
+
+      expect(ded.attendanceBreakup.shortHours.expectedHours).toBe(12);
+      expect(ded.attendanceBreakup.shortHours.workedHours).toBe(15);
+      expect(ded.attendanceBreakup.shortHours.shortHours).toBe(0);
+      expect(ded.attendanceBreakup.shortHours.amount).toBe(0);
+      expect(ded.attendanceDeduction.toNumber()).toBe(0);
+
+      const ot = await service.calculateOvertime(
+        { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
+        '11',
+        '2026',
+        shopPolicy6h,
+        [],
+        new Decimal(18000), // 6h shift -> hourlyRate = 18000 / 30 / 6 = 100
+        new Date(2026, 10, 1),
+        new Date(2026, 10, 30),
+        [],
+        effectiveStart,
+        effectiveEnd,
+        30,
+      );
+
+      // 3h surplus * 100 * 1.5x = 450
+      expect(ot.overtimeAmount.toNumber()).toBe(450);
+      expect(ot.overtimeBreakup).toHaveLength(1);
+      expect(ot.overtimeBreakup[0].type).toBe('monthly_surplus');
+      expect(ot.overtimeBreakup[0].weekdayHours).toBe(3);
+    });
+
+    it('calculates fixed monthlyRequiredHours shortfall and surplus correctly', async () => {
+      const fixedShopPolicy = createOfficePolicy({
+        id: 'policy-shop-fixed',
+        name: 'Shop Fixed 15h Test',
+        startWorkingHours: '12:00',
+        endWorkingHours: '21:00',
+        halfDayStartTime: null,
+        lateStartTime: null,
+        lateDeductionType: 'monthly-hours',
+        monthlyRequiredHours: 15,
+        halfDayDeductionType: null,
+        otStartsAt: null,
+        overtimeRate: 2,
+        gazzetedOvertimeRate: 2,
+      });
+
+      const attendances = [
+        {
+          id: 'att-1',
+          date: new Date('2026-11-02T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(10),
+          overtimeHours: new Decimal(0),
+          checkIn: new Date(2026, 10, 2, 12, 0),
+          checkOut: new Date(2026, 10, 2, 22, 0),
+        },
+        {
+          id: 'att-2',
+          date: new Date('2026-11-03T00:00:00.000Z'),
+          status: 'present',
+          workingHours: new Decimal(9),
+          overtimeHours: new Decimal(0),
+          checkIn: new Date(2026, 10, 3, 12, 0),
+          checkOut: new Date(2026, 10, 3, 21, 0),
+        },
+      ];
+
+      const service = makePayrollService(attendances) as any;
+      const effectiveStart = new Date(2026, 10, 1, 0, 0, 0, 0);
+      const effectiveEnd = new Date(2026, 10, 30, 23, 59, 59, 999);
+
+      // Required = 15h, Worked = 19h -> surplus = 4h, 9h shift rate = 27000/30/9 = 100 -> OT = 4 * 100 * 2 = 800
+      const ot = await service.calculateOvertime(
+        { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
+        '11',
+        '2026',
+        fixedShopPolicy,
+        [],
+        new Decimal(27000),
+        new Date(2026, 10, 1),
+        new Date(2026, 10, 30),
+        [],
+        effectiveStart,
+        effectiveEnd,
+        30,
+      );
+
+      expect(ot.overtimeAmount.toNumber()).toBe(800);
+      expect(ot.overtimeBreakup[0].weekdayHours).toBe(4);
     });
   });
 });

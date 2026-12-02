@@ -537,9 +537,19 @@ export function GeneratePayrollClient({
                                                                 </div>
                                                             ))}
                                                             {row.overtimeAmount > 0 && (
-                                                                <div className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">Overtime:</span>
-                                                                    <span className="text-right">{Math.round(Number(row.overtimeAmount || 0)).toLocaleString()}</span>
+                                                                <div className="space-y-0.5">
+                                                                    <div className="flex justify-between items-center gap-2">
+                                                                        <span className="font-bold shrink-0">Overtime:</span>
+                                                                        <span className="text-right">{Math.round(Number(row.overtimeAmount || 0)).toLocaleString()}</span>
+                                                                    </div>
+                                                                    {row.overtimeBreakup
+                                                                        ?.filter((ot: any) => ot.type === "monthly_surplus")
+                                                                        .map((ot: any) => (
+                                                                            <div key={ot.id} className="flex justify-between items-center gap-2 text-[9px] text-emerald-700 pl-2">
+                                                                                <span>{ot.title} (+{ot.weekdayHours}h):</span>
+                                                                                <span>{Math.round(Number(ot.amount || 0)).toLocaleString()}</span>
+                                                                            </div>
+                                                                        ))}
                                                                 </div>
                                                             )}
                                                             {row.bonusAmount > 0 && (

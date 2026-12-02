@@ -1247,8 +1247,8 @@ export default function CreateWorkingHoursPolicyPage() {
                 {lateDeductionType === "monthly-hours" && (
                   <p className="text-xs text-muted-foreground">
                     {monthlyRequiredHours
-                      ? `Requires ${monthlyRequiredHours} working hours/month (adjusted for paid leaves, absents & mid-month joining). Any remaining short hours are deducted at the shift hourly rate.`
-                      : "Auto-calculates required monthly hours from daily shift hours × working days (excluding holidays, off days, leaves & absents). Any remaining short hours are deducted at the shift hourly rate."}
+                      ? `Requires ${monthlyRequiredHours} working hours/month (adjusted for paid leaves, absents & mid-month joining). Short hours are deducted at the shift hourly rate, and extra hours above required hours count as overtime (when Overtime Rate is set).`
+                      : "Auto-calculates required monthly hours from daily shift hours × working days (excluding holidays, off days, leaves & absents). Short hours are deducted at the shift hourly rate, and extra hours count as overtime (when Overtime Rate is set)."}
                   </p>
                 )}
               </div>

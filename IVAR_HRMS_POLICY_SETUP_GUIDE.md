@@ -86,9 +86,9 @@ Kul **5 shifts** banani hain (**3 Office Shifts** aur **2 Shop Shifts**).
   - **Late / Shortfall Deduction Type:** **`Monthly Working Hours Shortfall`**
   - **Required Monthly Hours (Optional):** Blank chhorein *(Auto: Daily Shift Hours × Working Days, holidays/off-days/paid leaves/absents adjust karke)* **YA** fixed monthly hours (e.g. `234`) enter karein. Ismein 3 lates par 1 day salary nahi kategi — sirf kam working hours ke hisab se salary deduct hogi.
 - **Overtime Rates:**
-  - **Overtime Rate:** e.g. `x1` / `x1.5` *(ya `None`)*
-  - **Gazzeted Overtime Rate:** e.g. `x2` *(ya `None`)*
-  - **Overtime Starts At:** `09:00 PM` *(9-hour shift par shift end ke foran baad)*
+  - **Overtime Rate:** e.g. `x1` / `x1.5` *(month-end par agar `workedHours > requiredMonthlyHours` hon to extra hours isi rate par shift ke hourly rate se OT count honge; `None` chhorne par regular OT count nahi hoga)*
+  - **Gazzeted Overtime Rate:** e.g. `x2` *(holiday/off-day OT ke liye; blank/None par count nahi hoga)*
+  - **Overtime Starts At:** *(Shop `Monthly Working Hours Shortfall` policies par optional — normal working days ka OT month-end total hours surplus se auto-calculate hota hai)*
 
 ---
 
@@ -102,9 +102,9 @@ Kul **5 shifts** banani hain (**3 Office Shifts** aur **2 Shop Shifts**).
   - **Late / Shortfall Deduction Type:** **`Monthly Working Hours Shortfall`**
   - **Required Monthly Hours (Optional):** Blank *(Auto)* ya fixed hours
 - **Overtime Rates:**
-  - **Overtime Rate:** e.g. `x1` / `x1.5` *(ya `None`)*
-  - **Gazzeted Overtime Rate:** e.g. `x2` *(ya `None`)*
-  - **Overtime Starts At:** `11:00 PM`
+  - **Overtime Rate:** e.g. `x1` / `x1.5` *(month-end surplus hours par shift hourly rate ke mutabiq OT; `None` par count nahi hoga)*
+  - **Gazzeted Overtime Rate:** e.g. `x2` *(holiday/off-day OT ke liye; blank/None par count nahi hoga)*
+  - **Overtime Starts At:** *(Shop `Monthly Working Hours Shortfall` policies par optional — normal working days ka OT month-end total hours surplus se auto-calculate hota hai)*
 
 ---
 
