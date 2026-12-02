@@ -545,7 +545,7 @@ export default function SalesHistoryPage() {
                         search: search.trim() || undefined,
                         startDate: dateRange.from?.toISOString(),
                         endDate: (dateRange.to || dateRange.from)?.toISOString(),
-                        locationId: user?.locationId || undefined,
+                        locationId: user?.terminal?.location?.id || user?.locationId || undefined,
                     }
                 });
                 if (res.ok && res.data?.status && Array.isArray(res.data.data)) {
@@ -830,7 +830,7 @@ export default function SalesHistoryPage() {
                     search: search.trim() || undefined,
                     startDate: dateRange.from?.toISOString(),
                     endDate: dateRange.to?.toISOString(),
-                    locationId: user?.locationId || undefined,
+                    locationId: user?.terminal?.location?.id || user?.locationId || undefined,
                 }
             });
             if (res.ok && res.data?.status) {
@@ -841,7 +841,7 @@ export default function SalesHistoryPage() {
             }
         } catch { toast.error("Failed to load sales history"); }
         finally { setIsLoading(false); }
-    }, [pagination.pageIndex, pagination.pageSize, search, dateRange]);
+    }, [pagination.pageIndex, pagination.pageSize, search, dateRange, user?.terminal?.location?.id, user?.locationId]);
 
     useEffect(() => { setPagination(p => ({ ...p, pageIndex: 0 })); }, [search, dateRange]);
     useEffect(() => { fetchOrders(); }, [fetchOrders]);

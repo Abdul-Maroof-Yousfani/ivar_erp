@@ -50,10 +50,11 @@ export class PosSalesActivityExportController {
     let effectivePosId = posId && posId !== 'all' ? posId : undefined;
 
     // Only restrict to user's location if it's explicitly a terminal/cashier user with no all-locations permission and no explicit location was provided
-    if (!effectiveLocationId && req.user?.isPosUser && !req.user?.permissions?.includes('pos.reports.all_locations')) {
-      effectiveLocationId = req.user.locationId;
-      if (!effectivePosId && !search) {
-        effectivePosId = req.user.posId || req.user.terminalId;
+    if (!effectiveLocationId) {
+      if (req.user?.isTerminal) {
+        effectiveLocationId = req.user.locationId;
+      } else if (req.user?.isPosUser && !req.user?.permissions?.includes('pos.reports.all_locations')) {
+        effectiveLocationId = req.user.locationId;
       }
     }
 
