@@ -41,7 +41,8 @@ import { useAuth } from "@/components/providers/auth-provider";
 import { PermissionGuard } from "@/components/auth/permission-guard";
 
 export default function ERPAvailableStockSummaryReportPage() {
-    const { isAdmin, hasAnyPermission, loading: authLoading } = useAuth();
+    const { user, isAdmin, hasAnyPermission, hasPermission, loading: authLoading } = useAuth();
+    const isLocationRestricted = !isAdmin() && Array.isArray(user?.allowedLocationIds) && user.allowedLocationIds.length > 0;
     const canViewReport =
         isAdmin() ||
         hasAnyPermission([
@@ -49,15 +50,18 @@ export default function ERPAvailableStockSummaryReportPage() {
             "erp.report.available-stock-summary",
             "erp.report.view",
         ]);
-    const canViewWarehouses =
+    const hasExplicitWarehouseStock =
         isAdmin() ||
         hasAnyPermission([
-            "erp.report.view",
             "erp.report.available-stock-summary",
             "erp.inventory.view",
             "erp.inventory.warehouse.view",
             "erp.dashboard.inventory.view",
         ]);
+    const canViewWarehouses =
+        !isLocationRestricted &&
+        (hasExplicitWarehouseStock ||
+            (hasPermission("erp.report.view") && !hasPermission("erp.report.pos-available-stock-summary")));
 
     const [locations, setLocations] = useState<Location[]>([]);
     const [selectedLocationIds, setSelectedLocationIds] = useState<string[]>([]);

@@ -9,6 +9,10 @@ import authConfig from '../../config/auth.config';
 import { PrismaMasterService } from '../../database/prisma-master.service';
 
 import { Reflector } from '@nestjs/core';
+import {
+  ALLOWED_LOCATIONS_PREF_KEY,
+  parseAllowedLocationIds,
+} from '../utils/location-scope.util';
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
@@ -114,7 +118,11 @@ export class JwtAuthGuard implements CanActivate {
                 }
               }
             }
-          }
+          },
+          preferences: {
+            where: { key: ALLOWED_LOCATIONS_PREF_KEY },
+            select: { value: true },
+          },
         },
       });
 
@@ -155,12 +163,16 @@ export class JwtAuthGuard implements CanActivate {
       }
 
       const permissions = Array.from(permissionsSet);
+      const allowedLocationIds = permissions.includes('*')
+        ? []
+        : parseAllowedLocationIds(user.preferences?.[0]?.value);
 
       req.user = {
         ...decoded,
         id: decoded.userId,
         roleName: user.role?.name,
         permissions: permissions,
+        allowedLocationIds,
       };
 
       return true;

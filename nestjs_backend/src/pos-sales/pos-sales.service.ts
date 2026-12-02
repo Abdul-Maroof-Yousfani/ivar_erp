@@ -2196,7 +2196,7 @@ export class PosSalesService implements OnModuleInit {
       merchantId?: string;
       paymentMethod?: string;
     },
-    locationId?: string,
+    locationId?: string | string[],
   ) {
     const skip = (page - 1) * limit;
     const where: any = {};
@@ -2209,7 +2209,9 @@ export class PosSalesService implements OnModuleInit {
         where.posId = posId;
       }
     }
-    if (locationId) where.locationId = locationId;
+    if (locationId) {
+      where.locationId = Array.isArray(locationId) ? { in: locationId } : locationId;
+    }
     if (status) {
       where.status = status;
     } else {

@@ -611,7 +611,10 @@ export class AuthController {
     const userId = req.user.id || req.user.userId;
     const permissions = await this.service.getUserPermissions(userId);
     const roleName = req.user.roleName || null;
-    return { status: true, data: { permissions, role: roleName } };
+    const allowedLocationIds = Array.isArray(req.user.allowedLocationIds)
+      ? req.user.allowedLocationIds
+      : [];
+    return { status: true, data: { permissions, role: roleName, allowedLocationIds } };
   }
 
   @Get('me')

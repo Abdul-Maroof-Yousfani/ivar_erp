@@ -16,6 +16,8 @@ export interface OutOfStockExportJobData {
   tenantDbUrl: string;
   locationId?: string;
   warehouseId?: string;
+  allowedLocationIds?: string[];
+  excludeWarehouses?: boolean;
   brandIds?: string[];
   categoryIds?: string[];
   divisionIds?: string[];

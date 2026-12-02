@@ -28,6 +28,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { CustomerService } from '../sales/customer/customer.service';
+import { resolveScopedLocations } from '../common/utils/location-scope.util';
 import {
   CreateCustomerDto,
   UpdateCustomerDto,
@@ -218,10 +219,15 @@ export class PosSalesController {
     @Query('paymentMethod') paymentMethod?: string,
   ) {
     // Determine effective filtering context from query, user session, or terminal cookie
+    const scope = resolveScopedLocations(req, locationId);
     let effectivePosId = posId;
-    let effectiveLocationId: string | undefined = locationId;
+    let effectiveLocationId: string | string[] | undefined = scope.isRestricted
+      ? (scope.effectiveLocationIds?.length === 1
+          ? scope.effectiveLocationIds[0]
+          : scope.effectiveLocationIds)
+      : locationId;
 
-    if (!effectiveLocationId) {
+    if (!scope.isRestricted && !effectiveLocationId) {
       // 1. Context from logged-in user
       if (req.user?.isPosUser || req.user?.isTerminal) {
         if (!effectivePosId && !search) effectivePosId = req.user.posId || req.user.terminalId;
@@ -437,7 +443,7 @@ export class PosSalesController {
 
     // ─── List sales activities (Activity Log) ─────────────────────────
     @Get('activities')
-    @Permissions('pos.sales.history.view')
+    @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
     @ApiOperation({ summary: 'List sales activities (sales, returns, refunds, claims)' })
     async listActivities(
         @Req() req: any,
@@ -453,21 +459,21 @@ export class PosSalesController {
         @Query('paymentMethod') paymentMethod?: string,
     ) {
         // Determine effective filtering context
+        const scope = resolveScopedLocations(req, locationId);
         let effectivePosId = posId;
         // Parse locationId — may be a single ID or comma-separated list of IDs
         let effectiveLocationId: string | undefined = undefined;
         let effectiveLocationIds: string[] | undefined = undefined;
 
-        if (locationId) {
-            const ids = locationId.split(',').map(id => id.trim()).filter(Boolean);
-            if (ids.length === 1) {
-                effectiveLocationId = ids[0];
-            } else if (ids.length > 1) {
-                effectiveLocationIds = ids;
+        if (scope.effectiveLocationIds && scope.effectiveLocationIds.length > 0) {
+            if (scope.effectiveLocationIds.length === 1) {
+                effectiveLocationId = scope.effectiveLocationIds[0];
+            } else {
+                effectiveLocationIds = scope.effectiveLocationIds;
             }
         }
 
-        if (!effectiveLocationId && !effectiveLocationIds) {
+        if (!scope.isRestricted && !effectiveLocationId && !effectiveLocationIds) {
             // 1. Context from logged-in user
             if (req.user?.isPosUser || req.user?.isTerminal) {
                 if (!effectivePosId && !search) effectivePosId = req.user.posId || req.user.terminalId;

@@ -1459,12 +1459,18 @@ export class PosSessionService {
       // Per Option A logic: since Sales Return is attributed to the original sale outlet,
       // the Exchange/Refund vouchers from that return also belong to the original outlet.
       let crossOutletReturnVouchers: typeof issuedVouchers = [];
-      if (targetLocWhere) {
+      const targetLocList: string[] | null =
+        typeof targetLocWhere === 'string'
+          ? [targetLocWhere]
+          : Array.isArray(targetLocWhere?.in)
+          ? targetLocWhere.in
+          : null;
+      if (targetLocList && targetLocList.length > 0) {
         const crossOutletCandidates = await this.prisma.voucher.findMany({
           where: {
             createdAt: timeFilter,
             voucherType: { in: ['EXCHANGE', 'REFUND'] },
-            issuedByLocationId: { not: targetLocWhere },
+            issuedByLocationId: { notIn: targetLocList },
             sourceOrderId: { not: null },
           },
           include: {
@@ -1775,7 +1781,7 @@ export class PosSessionService {
           const sourceOrderLocId = v.sourceOrderId
             ? sourceOrderLocationMap.get(v.sourceOrderId)
             : undefined;
-          if (targetLocWhere && sourceOrderLocId && sourceOrderLocId !== targetLocWhere) {
+          if (targetLocList && sourceOrderLocId && !targetLocList.includes(sourceOrderLocId)) {
             continue;
           }
           const type =
@@ -1817,7 +1823,7 @@ export class PosSessionService {
           const sourceOrderLocId = v.sourceOrderId
             ? sourceOrderLocationMap.get(v.sourceOrderId)
             : undefined;
-          if (targetLocWhere && sourceOrderLocId && sourceOrderLocId !== targetLocWhere) {
+          if (targetLocList && sourceOrderLocId && !targetLocList.includes(sourceOrderLocId)) {
             continue;
           }
           // "Issue from" = original sale outlet (traceability)

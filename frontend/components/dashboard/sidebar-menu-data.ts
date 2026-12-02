@@ -851,6 +851,10 @@ export const menuData: MenuItem[] = [
           {
             title: "Delivery Note",
             href: "/erp/inventory/transactions/delivery-note",
+            permissions: [
+              "erp.inventory.delivery-note.read",
+              "erp.inventory.stock-transfer.read",
+            ],
           },
           {
             title: "Stock Transfer",

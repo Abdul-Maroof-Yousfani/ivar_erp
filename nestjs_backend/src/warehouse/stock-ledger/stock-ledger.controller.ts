@@ -10,6 +10,10 @@ import { AvailableStockByLocationExportService } from './available-stock-by-loca
 import { PosOverallStockMatrixService } from './pos-overall-stock-matrix.service';
 import { MovementType } from '@prisma/client';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import {
+  getUserAllowedLocationIds,
+  resolveScopedLocations,
+} from '../../common/utils/location-scope.util';
 
 @Controller('api/stock-ledger')
 export class StockLedgerController {
@@ -26,12 +30,23 @@ export class StockLedgerController {
   ) { }
 
   @Get('levels')
-  async getStockLevels(@Query('warehouseId') warehouseId?: string, @Query('locationId') locationId?: string) {
-    return this.stockLedgerService.getStockLevels({ warehouseId, locationId });
+  @UseGuards(JwtAuthGuard)
+  async getStockLevels(
+    @Req() req: any,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('locationId') locationId?: string,
+  ) {
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
+    return this.stockLedgerService.getStockLevels({
+      warehouseId: scope.effectiveWarehouseId,
+      locationId: scope.effectiveLocationIds?.length === 1 ? scope.effectiveLocationIds[0] : locationId,
+    });
   }
 
   @Get()
+  @UseGuards(JwtAuthGuard)
   async findAll(
+    @Req() req: any,
     @Query('warehouseId') warehouseId?: string,
     @Query('locationId') locationId?: string,
     @Query('movementType') movementType?: MovementType,
@@ -41,9 +56,10 @@ export class StockLedgerController {
     @Query('limit') limit?: string,
     @Query('search') search?: string,
   ) {
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
     return this.stockLedgerService.findAll({
-      warehouseId,
-      locationId,
+      warehouseId: scope.effectiveWarehouseId,
+      locationId: scope.effectiveLocationIds?.length === 1 ? scope.effectiveLocationIds[0] : locationId,
       movementType,
       itemId,
       referenceType,
@@ -101,6 +117,7 @@ export class StockLedgerController {
   @Get('activity-report')
   @UseGuards(JwtAuthGuard)
   async getActivityReport(
+    @Req() req: any,
     @Query('locationId') locationId?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('startDate') startDate?: string,
@@ -114,9 +131,10 @@ export class StockLedgerController {
     @Query('showArticle') showArticle?: string,
     @Query('showVariant') showVariant?: string,
   ) {
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
     const data = await this.stockLedgerService.getStockActivityReport({
-      locationId,
-      warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: scope.effectiveWarehouseId,
       startDate,
       endDate,
       summaryOnly: summaryOnly === 'true',
@@ -151,11 +169,12 @@ export class StockLedgerController {
       showVariant?: boolean;
     },
   ) {
+    const scope = resolveScopedLocations(req, body.locationId, body.warehouseId);
     const userId = req.user?.id || req.user?.userId;
     const result = await this.stockActivityExportService.queueExport({
       userId,
-      locationId: body.locationId,
-      warehouseId: body.warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: scope.effectiveWarehouseId,
       startDate: body.startDate,
       endDate: body.endDate,
       format: body.format,
@@ -191,6 +210,7 @@ export class StockLedgerController {
   @Get('valuation-report')
   @UseGuards(JwtAuthGuard)
   async getValuationReport(
+    @Req() req: any,
     @Query('locationId') locationId?: string,
     @Query('startDate') startDate?: string,
     @Query('endDate') endDate?: string,
@@ -203,8 +223,9 @@ export class StockLedgerController {
     @Query('showArticle') showArticle?: string,
     @Query('showVariant') showVariant?: string,
   ) {
+    const scope = resolveScopedLocations(req, locationId);
     const data = await this.stockValuationExportService.getValuationReportData({
-      locationId,
+      locationId: scope.effectiveLocationId,
       startDate,
       endDate,
       summaryOnly: summaryOnly === 'true',
@@ -245,10 +266,11 @@ export class StockLedgerController {
       showVariant?: boolean;
     },
   ) {
+    const scope = resolveScopedLocations(req, body.locationId);
     const userId = req.user?.id;
     const result = await this.stockValuationExportService.queueExport({
       userId,
-      locationId: body.locationId,
+      locationId: scope.effectiveLocationId,
       startDate: body.startDate,
       endDate: body.endDate,
       format: body.format,
@@ -291,6 +313,7 @@ export class StockLedgerController {
   @Get('transaction-detail-report')
   @UseGuards(JwtAuthGuard)
   async getTransactionDetailReport(
+    @Req() req: any,
     @Query('locationId') locationId?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('itemId') itemId?: string,
@@ -305,9 +328,10 @@ export class StockLedgerController {
     @Query('showArticle') showArticle?: string,
     @Query('showVariant') showVariant?: string,
   ) {
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
     const result = await this.stockLedgerService.getStockTransactionDetailReport({
-      locationId,
-      warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: scope.effectiveWarehouseId,
       itemId,
       startDate,
       endDate,
@@ -345,11 +369,12 @@ export class StockLedgerController {
       showVariant?: boolean;
     },
   ) {
+    const scope = resolveScopedLocations(req, body.locationId, body.warehouseId);
     const userId = req.user?.id || req.user?.userId;
     const result = await this.stockTransactionDetailExportService.queueExport({
       userId,
-      locationId: body.locationId,
-      warehouseId: body.warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: scope.effectiveWarehouseId,
       itemId: body.itemId,
       startDate: body.startDate,
       endDate: body.endDate,
@@ -385,24 +410,33 @@ export class StockLedgerController {
 
   private resolveAvailableStockAccess(req: any): { excludeWarehouses: boolean } {
     const perms: string[] = Array.isArray(req?.user?.permissions) ? req.user.permissions : [];
-    const hasFullAccess =
+    const isRestricted = getUserAllowedLocationIds(req).length > 0;
+    if (isRestricted) {
+      return { excludeWarehouses: true };
+    }
+
+    const hasExplicitFullAccess =
       perms.includes('*') ||
-      perms.includes('erp.report.view') ||
       perms.includes('erp.report.available-stock-summary') ||
       perms.includes('erp.inventory.view') ||
       perms.includes('erp.inventory.warehouse.view') ||
       perms.includes('erp.dashboard.inventory.view');
 
-    if (hasFullAccess) {
+    if (hasExplicitFullAccess) {
       return { excludeWarehouses: false };
     }
 
-    const hasOutletAccess =
-      perms.includes('erp.report.pos-available-stock-summary') ||
-      perms.includes('pos.report.view') ||
-      perms.includes('pos:*');
+    const hasExplicitOutletAccess = perms.includes('erp.report.pos-available-stock-summary');
+    if (perms.includes('erp.report.view') && !hasExplicitOutletAccess) {
+      return { excludeWarehouses: false };
+    }
 
-    if (hasOutletAccess) {
+    if (
+      hasExplicitOutletAccess ||
+      perms.includes('erp.report.view') ||
+      perms.includes('pos.report.view') ||
+      perms.includes('pos:*')
+    ) {
       return { excludeWarehouses: true };
     }
 
@@ -429,9 +463,10 @@ export class StockLedgerController {
     @Query('showVariant') showVariant?: string,
   ) {
     const { excludeWarehouses } = this.resolveAvailableStockAccess(req);
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
     const data = await this.availableStockSummaryExportService.getAvailableStockSummaryReportData({
-      locationId,
-      warehouseId: excludeWarehouses ? undefined : warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: excludeWarehouses ? undefined : scope.effectiveWarehouseId,
       asOfDate,
       date,
       startDate,
@@ -474,11 +509,12 @@ export class StockLedgerController {
     },
   ) {
     const { excludeWarehouses } = this.resolveAvailableStockAccess(req);
+    const scope = resolveScopedLocations(req, body.locationId, body.warehouseId);
     const userId = req.user?.id || req.user?.userId;
     const result = await this.availableStockSummaryExportService.queueExport({
       userId,
-      locationId: body.locationId,
-      warehouseId: excludeWarehouses ? undefined : body.warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: excludeWarehouses ? undefined : scope.effectiveWarehouseId,
       asOfDate: body.asOfDate,
       date: body.date,
       startDate: body.startDate,
@@ -519,6 +555,7 @@ export class StockLedgerController {
   @Get('overall-available-reserved-stock')
   @UseGuards(JwtAuthGuard)
   async getOverallAvailableReservedStockReport(
+    @Req() req: any,
     @Query('locationId') locationId?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('asOfDate') asOfDate?: string,
@@ -532,9 +569,10 @@ export class StockLedgerController {
     @Query('showVariant') showVariant?: string,
     @Query('includeCosting') includeCosting?: string,
   ) {
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
     const data = await this.overallAvailableReservedStockExportService.getOverallAvailableReservedStockReportData({
-      locationId,
-      warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: scope.effectiveWarehouseId,
       asOfDate,
       summaryOnly: summaryOnly === 'true',
       showBrand: showBrand !== undefined ? showBrand === 'true' : undefined,
@@ -544,7 +582,7 @@ export class StockLedgerController {
       showSilhouette: showSilhouette !== undefined ? showSilhouette === 'true' : undefined,
       showArticle: showArticle !== undefined ? showArticle === 'true' : undefined,
       showVariant: showVariant !== undefined ? showVariant === 'true' : undefined,
-      includeCosting: includeCosting === 'true',
+      includeCosting: scope.excludeWarehouses ? false : includeCosting === 'true',
     });
     return { status: true, data };
   }
@@ -569,11 +607,12 @@ export class StockLedgerController {
       includeCosting?: boolean;
     },
   ) {
+    const scope = resolveScopedLocations(req, body.locationId, body.warehouseId);
     const userId = req.user?.id || req.user?.userId;
     const result = await this.overallAvailableReservedStockExportService.queueExport({
       userId,
-      locationId: body.locationId,
-      warehouseId: body.warehouseId,
+      locationId: scope.effectiveLocationId,
+      warehouseId: scope.effectiveWarehouseId,
       asOfDate: body.asOfDate,
       format: body.format,
       summaryOnly: body.summaryOnly,
@@ -584,7 +623,7 @@ export class StockLedgerController {
       showSilhouette: body.showSilhouette,
       showArticle: body.showArticle,
       showVariant: body.showVariant,
-      includeCosting: body.includeCosting,
+      includeCosting: scope.excludeWarehouses ? false : body.includeCosting,
     });
     return { status: true, data: result };
   }
@@ -610,6 +649,7 @@ export class StockLedgerController {
   @Get('out-of-stock-report')
   @UseGuards(JwtAuthGuard)
   async getOutOfStockReport(
+    @Req() req: any,
     @Query('locationId') locationId?: string,
     @Query('warehouseId') warehouseId?: string,
     @Query('brandIds') brandIds?: string,
@@ -626,10 +666,15 @@ export class StockLedgerController {
     @Query('sortOrder') sortOrder?: 'asc' | 'desc',
   ) {
     const parseArray = (val?: string) => (val ? val.split(',').map((s) => s.trim()).filter(Boolean) : []);
+    const scope = resolveScopedLocations(req, locationId, warehouseId);
+    const singleScopedLoc =
+      scope.effectiveLocationIds?.length === 1 ? scope.effectiveLocationIds[0] : undefined;
 
     const data = await this.outOfStockReportService.getOutOfStockReport({
-      locationId: locationId && locationId !== 'all' ? locationId : undefined,
-      warehouseId: warehouseId && warehouseId !== 'all' ? warehouseId : undefined,
+      locationId: singleScopedLoc,
+      warehouseId: scope.effectiveWarehouseId,
+      allowedLocationIds: scope.isRestricted ? scope.effectiveLocationIds : undefined,
+      excludeWarehouses: scope.excludeWarehouses,
       brandIds: parseArray(brandIds),
       categoryIds: parseArray(categoryIds),
       divisionIds: parseArray(divisionIds),
@@ -668,11 +713,16 @@ export class StockLedgerController {
       sortOrder?: 'asc' | 'desc';
     },
   ) {
+    const scope = resolveScopedLocations(req, body.locationId, body.warehouseId);
+    const singleScopedLoc =
+      scope.effectiveLocationIds?.length === 1 ? scope.effectiveLocationIds[0] : undefined;
     const userId = req.user?.id || req.user?.userId;
     const result = await this.outOfStockReportService.queueExport({
       userId,
-      locationId: body.locationId && body.locationId !== 'all' ? body.locationId : undefined,
-      warehouseId: body.warehouseId && body.warehouseId !== 'all' ? body.warehouseId : undefined,
+      locationId: singleScopedLoc,
+      warehouseId: scope.effectiveWarehouseId,
+      allowedLocationIds: scope.isRestricted ? scope.effectiveLocationIds : undefined,
+      excludeWarehouses: scope.excludeWarehouses,
       brandIds: body.brandIds,
       categoryIds: body.categoryIds,
       divisionIds: body.divisionIds,
@@ -718,10 +768,11 @@ export class StockLedgerController {
   ) {
     try {
       const { excludeWarehouses } = this.resolveAvailableStockAccess(req);
+      const scope = resolveScopedLocations(req, locationId, warehouseId);
       await this.availableStockByLocationExportService.streamExcelByLocation(
         {
-          locationId,
-          warehouseId: excludeWarehouses ? undefined : warehouseId,
+          locationId: scope.effectiveLocationId,
+          warehouseId: excludeWarehouses ? undefined : scope.effectiveWarehouseId,
           asOfDate,
           excludeWarehouses,
         },
@@ -737,6 +788,7 @@ export class StockLedgerController {
   @Get('pos-stock-matrix')
   @UseGuards(JwtAuthGuard)
   async getPosStockMatrix(
+    @Req() req: any,
     @Query('search') search?: string,
     @Query('brandId') brandId?: string,
     @Query('categoryId') categoryId?: string,
@@ -752,6 +804,7 @@ export class StockLedgerController {
     @Query('limit') limit?: string,
     @Query('asOfDate') asOfDate?: string,
   ) {
+    const scope = resolveScopedLocations(req, locationId);
     const data = await this.posOverallStockMatrixService.getMatrixData({
       search,
       brandId,
@@ -760,8 +813,10 @@ export class StockLedgerController {
       genderId,
       sizeId,
       colorId,
-      locationId,
+      locationId: scope.effectiveLocationId,
       currentLocationId,
+      allowedLocationIds: scope.isRestricted ? scope.effectiveLocationIds : undefined,
+      excludeWarehouses: scope.excludeWarehouses,
       inStockOnly: inStockOnly === 'true',
       outOfStockHereOnly: outOfStockHereOnly === 'true',
       page: page ? Number(page) : 1,
@@ -782,9 +837,10 @@ export class StockLedgerController {
   }
 
   // ── POS Overall Stock Matrix Excel Export (Direct Stream) ──
-    @Get('pos-stock-matrix/export')
+  @Get('pos-stock-matrix/export')
   @UseGuards(JwtAuthGuard)
   async exportPosStockMatrix(
+    @Req() req: any,
     @Query('search') search?: string,
     @Query('brandId') brandId?: string,
     @Query('categoryId') categoryId?: string,
@@ -792,11 +848,13 @@ export class StockLedgerController {
     @Query('genderId') genderId?: string,
     @Query('sizeId') sizeId?: string,
     @Query('colorId') colorId?: string,
+    @Query('locationId') locationId?: string,
     @Query('inStockOnly') inStockOnly?: string,
     @Query('asOfDate') asOfDate?: string,
     @Res() res?: any,
   ) {
     try {
+      const scope = resolveScopedLocations(req, locationId);
       await this.posOverallStockMatrixService.streamExcel(
         {
           search,
@@ -806,6 +864,9 @@ export class StockLedgerController {
           genderId,
           sizeId,
           colorId,
+          locationId: scope.effectiveLocationId,
+          allowedLocationIds: scope.isRestricted ? scope.effectiveLocationIds : undefined,
+          excludeWarehouses: scope.excludeWarehouses,
           inStockOnly: inStockOnly === 'true',
           asOfDate,
           format: 'xlsx',

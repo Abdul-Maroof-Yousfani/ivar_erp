@@ -27,6 +27,7 @@ export interface User {
   roleId?: string | null;
   roleExpiresAt?: string | null;
   permissions?: string[];
+  allowedLocationIds?: string[];
   isFirstPassword?: boolean;
   employee?: {
     id: string;
