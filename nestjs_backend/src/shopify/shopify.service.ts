@@ -472,40 +472,71 @@ export class ShopifyService {
       const token = await this.getAccessToken();
       
       // If it's a GID, extract the numeric ID
-      let numericId = orderIdOrName;
-      if (orderIdOrName.includes('gid://shopify/Order/')) {
-        numericId = orderIdOrName.split('/').pop() || '';
+      let numericId = String(orderIdOrName || '').trim();
+      if (numericId.includes('gid://shopify/Order/')) {
+        numericId = numericId.split('/').pop() || '';
       }
 
-      // If it's a name like "#124485", we have to search by name
-      if (numericId.startsWith('#') || isNaN(Number(numericId))) {
-        const res = await fetch(this.baseUrl + `/orders.json?name=${encodeURIComponent(numericId)}&status=any`, {
-          headers: { 'X-Shopify-Access-Token': token },
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          this.logger.warn(
-            `[Shopify] Order lookup by name "${numericId}" failed (${res.status}): ${errText.slice(0, 200)}`,
+      const stripped = numericId.replace(/^#+/, '').trim();
+      const withHash = `#${stripped}`;
+
+      // Helper to search orders by name
+      const searchByName = async (name: string) => {
+        try {
+          const res = await fetch(
+            this.baseUrl + `/orders.json?name=${encodeURIComponent(name)}&status=any`,
+            { headers: { 'X-Shopify-Access-Token': token } },
           );
-          return null;
+          if (res.ok) {
+            const data: any = await res.json();
+            if (data.orders && data.orders.length > 0) {
+              const exact = data.orders.find(
+                (o: any) =>
+                  String(o.name).toLowerCase() === withHash.toLowerCase() ||
+                  String(o.name).toLowerCase() === stripped.toLowerCase() ||
+                  String(o.order_number) === stripped,
+              );
+              return exact || data.orders[0];
+            }
+          }
+        } catch (e: any) {
+          this.logger.warn(`[Shopify] Order search by name "${name}" failed: ${e.message}`);
         }
-        const data: any = await res.json();
-        return data.orders && data.orders.length > 0 ? data.orders[0] : null;
+        return null;
+      };
+
+      // 1. If numericId is an order number/name (e.g. "125324", "#125324", or < 11 digits),
+      // Shopify internal DB IDs are always 11-13 digits long. Search by name first!
+      const isShopifyInternalId = /^\d{11,}$/.test(numericId);
+
+      if (!isShopifyInternalId) {
+        let found = await searchByName(withHash);
+        if (!found && stripped !== withHash) {
+          found = await searchByName(stripped);
+        }
+        if (found) return found;
       }
 
-      // Otherwise fetch by ID
-      const res = await fetch(this.baseUrl + `/orders/${numericId}.json`, {
+      // 2. Fetch by internal ID
+      const res = await fetch(this.baseUrl + `/orders/${stripped}.json`, {
         headers: { 'X-Shopify-Access-Token': token },
       });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        this.logger.warn(
-          `[Shopify] Order lookup by ID "${numericId}" failed (${res.status}): ${errText.slice(0, 200)}`,
-        );
-        return null;
+      if (res.ok) {
+        const data: any = await res.json();
+        if (data.order) return data.order;
       }
-      const data: any = await res.json();
-      return data.order;
+
+      // 3. Fallback: if ID lookup failed or was tried first, fallback to name search
+      if (isShopifyInternalId) {
+        let found = await searchByName(withHash);
+        if (!found && stripped !== withHash) {
+          found = await searchByName(stripped);
+        }
+        if (found) return found;
+      }
+
+      this.logger.warn(`[Shopify] Order "${orderIdOrName}" could not be found by ID or name.`);
+      return null;
     } catch (err: any) {
       this.logger.error(`[Shopify] Failed to fetch order ${orderIdOrName}: ${err.message}`);
       return null;
