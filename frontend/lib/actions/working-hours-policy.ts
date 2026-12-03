@@ -303,6 +303,21 @@ const formatLocalDate = (d: string | Date): string => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+export interface BulkPolicyAssignmentResult {
+  created: PolicyAssignment[];
+  skipped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    reason: string;
+  }>;
+  summary: {
+    total: number;
+    createdCount: number;
+    skippedCount: number;
+  };
+}
+
 // Create policy assignment
 export async function createPolicyAssignment(data: {
   employeeId: string;
@@ -329,6 +344,44 @@ export async function createPolicyAssignment(data: {
   } catch (error) {
     console.error('Error creating policy assignment:', error);
     return { status: false, message: error instanceof Error ? error.message : 'Failed to create policy assignment' };
+  }
+}
+
+// Bulk create policy assignments for multiple employees or a department
+export async function bulkCreatePolicyAssignments(data: {
+  employeeIds?: string[];
+  departmentId?: string;
+  subDepartmentId?: string;
+  workingHoursPolicyId: string;
+  startDate: string | Date;
+  endDate: string | Date;
+  notes?: string;
+}): Promise<{ status: boolean; data?: BulkPolicyAssignmentResult; message?: string }> {
+  try {
+    const payload = {
+      ...data,
+      startDate: formatLocalDate(data.startDate),
+      endDate: formatLocalDate(data.endDate),
+    };
+    const res = await authFetch(`/working-hours-policy-assignments/bulk`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errorData = res.data || { message: 'Failed to assign policy' };
+      return {
+        status: false,
+        data: errorData.data,
+        message: errorData.message || `HTTP error! status: ${res.status}`,
+      };
+    }
+    return res.data;
+  } catch (error) {
+    console.error('Error bulk creating policy assignments:', error);
+    return {
+      status: false,
+      message: error instanceof Error ? error.message : 'Failed to assign policy',
+    };
   }
 }
 // Update policy assignment

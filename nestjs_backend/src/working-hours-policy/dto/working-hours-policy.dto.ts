@@ -5,6 +5,7 @@ import {
   IsBoolean,
   IsNumber,
   IsInt,
+  IsArray,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -274,4 +275,49 @@ export class UpdateWorkingHoursPolicyDto {
   @IsOptional()
   @IsBoolean()
   isDefault?: boolean;
+}
+
+export class BulkCreatePolicyAssignmentDto {
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Explicit list of employee IDs to assign the policy to',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  employeeIds?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Department ID to assign the policy to all active employees in the department',
+  })
+  @IsOptional()
+  @IsString()
+  departmentId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional Sub-Department ID to narrow down department assignment',
+  })
+  @IsOptional()
+  @IsString()
+  subDepartmentId?: string;
+
+  @ApiProperty({ example: 'policy-uuid' })
+  @IsNotEmpty()
+  @IsString()
+  workingHoursPolicyId: string;
+
+  @ApiProperty({ example: '2026-01-01' })
+  @IsNotEmpty()
+  @IsString()
+  startDate: string;
+
+  @ApiProperty({ example: '2026-01-31' })
+  @IsNotEmpty()
+  @IsString()
+  endDate: string;
+
+  @ApiPropertyOptional()
+  @IsOptional()
+  @IsString()
+  notes?: string;
 }
