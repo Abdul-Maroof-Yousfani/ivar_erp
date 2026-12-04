@@ -1,6 +1,7 @@
 import {
   Injectable,
   Logger,
+  Optional,
   UnauthorizedException,
   BadRequestException,
   HttpException,
@@ -12,6 +13,7 @@ import { StockLedgerService } from '../warehouse/stock-ledger/stock-ledger.servi
 import { FbrService } from '../pos-sales/fbr.service';
 import { PosSalesService } from '../pos-sales/pos-sales.service';
 import { ShopifyService } from '../shopify/shopify.service';
+import { ShopifyVoucherLifecycleService } from '../shopify/shopify-voucher-lifecycle.service';
 import { MovementType, Prisma } from '@prisma/client';
 import {
   CourierifyOrdersResponse,
@@ -91,7 +93,16 @@ export class CourierifyService {
     private readonly fbrService: FbrService,
     private readonly posSalesService: PosSalesService,
     private readonly shopifyService: ShopifyService,
+    @Optional()
+    private readonly voucherLifecycle?: ShopifyVoucherLifecycleService,
   ) { }
+
+  private getLifecycle(): ShopifyVoucherLifecycleService {
+    return (
+      this.voucherLifecycle ??
+      new ShopifyVoucherLifecycleService(this.prisma, this.shopifyService)
+    );
+  }
 
   /**
    * Helper method to execute authenticated HTTP requests to Courierify API
@@ -559,199 +570,20 @@ export class CourierifyService {
     locationId?: string | null,
     discountAmount?: number,
     orderRef?: string,
+    merchandiseAmountsByCode?: Record<string, number>,
+    shippingAmountsByCode?: Record<string, number>,
   ): Promise<void> {
     if (!discountCodes || discountCodes.length === 0) return;
-
-    const voucherPrefixRegex = /^(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
-
-    for (const rawCode of discountCodes) {
-      const code = String(rawCode).trim().toUpperCase();
-      if (!code) continue;
-
-      try {
-        const voucher = await this.prisma.voucher.findFirst({
-          where: {
-            code: { equals: code, mode: 'insensitive' },
-            isDeleted: false,
-          },
-        });
-
-        // SAFETY: If not found in POS database AND doesn't have a POS voucher prefix,
-        // it is a general promotional/marketing discount (like IVAR10). NEVER touch or expire it!
-        if (!voucher && !voucherPrefixRegex.test(code)) {
-          this.logger.log(
-            `[Courierify POS] Skipping discount "${code}": not a POS voucher (general promotional discount).`,
-          );
-          continue;
-        }
-
-        if (voucher) {
-          const faceVal = Number(voucher.faceValue || 0);
-          const usedAmt =
-            discountAmount && discountAmount > 0
-              ? Math.min(discountAmount, faceVal)
-              : faceVal;
-          const remainingBalance = parseFloat((faceVal - usedAmt).toFixed(2));
-
-          // 1. Update Voucher status in POS: isRedeemed = true, isActive = false
-          await this.prisma.voucher.update({
-            where: { id: voucher.id },
-            data: {
-              isRedeemed: true,
-              isActive: false,
-              remainingBalance: 0,
-              shopifySyncStatus: 'REDEEMED_ONLINE',
-              shopifySyncedAt: new Date(),
-            },
-          });
-          this.logger.log(`[Courierify POS] Marked voucher ${code} as REDEEMED in POS (Used: Rs. ${usedAmt}, Remaining: Rs. ${remainingBalance})`);
-
-          // 2. Create Audit Transaction in POS
-          await this.prisma.voucherTransaction.create({
-            data: {
-              voucherId: voucher.id,
-              orderId: posOrderId || undefined,
-              locationId: locationId || undefined,
-              action: 'REDEEMED_ONLINE',
-              amountUsed: new Prisma.Decimal(usedAmt),
-              notes: remainingBalance > 0
-                ? `Voucher redeemed online via order #${orderRef || posOrderId || 'OMS'}. Used: Rs. ${usedAmt}, Remaining balance: Rs. ${remainingBalance}`
-                : `Voucher redeemed online via order #${orderRef || posOrderId || 'OMS'}`,
-            },
-          }).catch((err) => {
-            this.logger.warn(
-              `[Courierify POS] Could not record voucher transaction for ${code}: ${err.message}`,
-            );
-          });
-
-          // 3. Create Voucher Redemption link if posOrderId provided
-          if (posOrderId) {
-            const existingRedemption =
-              await this.prisma.voucherRedemption.findUnique({
-                where: {
-                  voucherId_orderId: {
-                    voucherId: voucher.id,
-                    orderId: posOrderId,
-                  },
-                },
-              });
-
-            if (!existingRedemption) {
-              await this.prisma.voucherRedemption.create({
-                data: {
-                  voucherId: voucher.id,
-                  orderId: posOrderId,
-                  amountUsed: new Prisma.Decimal(usedAmt),
-                },
-              }).catch((err) => {
-                this.logger.warn(
-                  `[Courierify POS] Could not record voucher redemption for ${code}: ${err.message}`,
-                );
-              });
-            }
-          }
-
-          // 4. Mark PriceRule as Expired on Shopify (DO NOT DELETE)
-          if (voucher.shopifyPriceRuleId) {
-            this.logger.log(
-              `[Courierify POS] Marking price rule ${voucher.shopifyPriceRuleId} as Expired on Shopify for voucher ${code}`,
-            );
-            await this.shopifyService.expirePriceRule(voucher.shopifyPriceRuleId).catch(() => { });
-          } else {
-            this.logger.log(
-              `[Courierify POS] Marking price rule by code ${code} as Expired on Shopify`,
-            );
-            await this.shopifyService.expirePriceRuleByCode(code).catch(() => { });
-          }
-
-          // 5. IF REMAINING BALANCE > 0: AUTOMATICALLY GENERATE NEW CREDIT VOUCHER!
-          if (remainingBalance > 0) {
-            const rand = Math.random().toString(36).substring(2, 8).toUpperCase();
-            const newCreditCode = `CRD-${rand}`;
-            const expiresAt = undefined; // Credit vouchers do not expire
-
-            const creditVoucher = await this.prisma.voucher.create({
-              data: {
-                code: newCreditCode,
-                voucherType: 'CREDIT',
-                faceValue: new Prisma.Decimal(remainingBalance),
-                remainingBalance: new Prisma.Decimal(remainingBalance),
-                description: `Credit voucher for unused balance of ${voucher.code}`,
-                customerId: voucher.customerId,
-                issuedByLocationId: locationId || voucher.issuedByLocationId,
-                sourceOrderId: posOrderId,
-                expiresAt: null,
-                isActive: true,
-                isRedeemed: false,
-                transactions: {
-                  create: {
-                    action: 'ISSUED',
-                    amountUsed: 0,
-                    locationId: locationId || undefined,
-                    notes: `Credit voucher issued for unused balance of ${voucher.code} (Order #${orderRef || posOrderId || 'OMS'})`,
-                  },
-                },
-              },
-            });
-            this.logger.log(`[Courierify POS] Created new Credit Voucher ${newCreditCode} for remaining balance Rs. ${remainingBalance}`);
-
-            // Push the new Credit Voucher to Shopify
-            try {
-              const pushRes = await this.shopifyService.pushVoucherToShopify({
-                id: creditVoucher.id,
-                code: creditVoucher.code,
-                voucherType: creditVoucher.voucherType,
-                faceValue: remainingBalance,
-                expiresAt,
-              });
-              if (pushRes.success) {
-                await this.prisma.voucher.update({
-                  where: { id: creditVoucher.id },
-                  data: {
-                    shopifyPriceRuleId: pushRes.priceRuleId,
-                    shopifyDiscountId: pushRes.discountCodeId,
-                    shopifySyncStatus: 'SYNCED',
-                    shopifySyncedAt: new Date(),
-                  },
-                });
-                this.logger.log(`[Courierify POS] Pushed new Credit Voucher ${newCreditCode} to Shopify successfully!`);
-              }
-            } catch (err) {
-              this.logger.error(`[Courierify POS] Failed to push new Credit Voucher ${newCreditCode} to Shopify: ${err.message}`);
-            }
-
-            // Append credit voucher note to order if posOrderId exists
-            if (posOrderId) {
-              try {
-                const existingOrder = await this.prisma.salesOrder.findUnique({
-                  where: { id: posOrderId },
-                  select: { notes: true },
-                });
-                if (existingOrder) {
-                  const updatedNotes = `${existingOrder.notes || ''} | Credit Voucher Issued: ${newCreditCode} (Rs. ${remainingBalance})`.trim();
-                  await this.prisma.salesOrder.update({
-                    where: { id: posOrderId },
-                    data: { notes: updatedNotes },
-                  });
-                }
-              } catch (err) {
-                this.logger.warn(`[Courierify POS] Could not append credit voucher note to order: ${err.message}`);
-              }
-            }
-          }
-        } else if (voucherPrefixRegex.test(code)) {
-          // Has valid POS voucher prefix (e.g. GFT-...) but not found in POS DB:
-          this.logger.log(
-            `[Courierify POS] Voucher ${code} has POS prefix but not in POS DB, attempting to expire on Shopify`,
-          );
-          await this.shopifyService.expirePriceRuleByCode(code);
-        }
-      } catch (err: any) {
-        this.logger.error(
-          `[Courierify POS] Error during voucher redemption for ${code}: ${err.message}`,
-        );
-      }
-    }
+    await this.getLifecycle().redeemOnlineOrderVouchers({
+      discountCodes,
+      merchandiseAmountsByCode,
+      shippingAmountsByCode,
+      fallbackDiscountAmount: discountAmount,
+      orderRef,
+      posOrderId,
+      locationId,
+      source: 'COURIERIFY',
+    });
   }
 
   /**
@@ -2051,7 +1883,10 @@ export class CourierifyService {
       });
 
     const fetchId = orderId || orderName;
-    if (fetchId && (postMergeMissingPrice || discountCodes.length === 0)) {
+    const hasPosVoucherCode = discountCodes.some((c) =>
+      /^(FS-)?(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i.test(c),
+    );
+    if (fetchId && (postMergeMissingPrice || discountCodes.length === 0 || hasPosVoucherCode)) {
       this.logger.log(
         `[Courierify POS] Checking Shopify for true prices/discounts for ${fetchId}`,
       );
@@ -2065,6 +1900,8 @@ export class CourierifyService {
           shopifyOrder = await this.shopifyService.getOrder(primaryRef);
         }
         if (shopifyOrder) {
+          orderData._shopifyDiscountBreakdown =
+            this.shopifyService.extractOrderDiscountBreakdown?.(shopifyOrder);
           if (postMergeMissingPrice && shopifyOrder.line_items) {
             orderData.items = {
               ...(orderData.items || {}),
@@ -2173,17 +2010,62 @@ export class CourierifyService {
       if (it.itemId) itemLookupBySku.set(it.itemId.toLowerCase().trim(), it);
     }
 
+    const fallbackBreakdown =
+      orderData._shopifyDiscountBreakdown ||
+      this.shopifyService.extractOrderDiscountBreakdown?.(orderData) || {
+        merchandiseByCode: {},
+        shippingByCode: {},
+        totalMerchandiseDiscount: 0,
+        totalShippingDiscount: 0,
+      };
+    const merchandiseDiscountByCode: Record<string, number> = {
+      ...(fallbackBreakdown.merchandiseByCode || {}),
+    };
+    const shippingDiscountByCode: Record<string, number> = {
+      ...(fallbackBreakdown.shippingByCode || {}),
+    };
+
+    // Also inspect Courierify discounts.applications if Shopify order wasn't fetched
+    if (Array.isArray(orderData.discounts?.applications)) {
+      for (const app of orderData.discounts.applications) {
+        const appCode = String(app?.code || app?.title || '')
+          .toUpperCase()
+          .trim();
+        if (!appCode) continue;
+        const targetType = String(app?.target_type || app?.targetType || '').toLowerCase();
+        const appAmt = Number(app?.amount ?? app?.value ?? 0);
+        if (targetType === 'shipping_line' || appCode.startsWith('FS-')) {
+          if (shippingDiscountByCode[appCode] === undefined && Number.isFinite(appAmt) && appAmt > 0) {
+            shippingDiscountByCode[appCode] = appAmt;
+          }
+        } else if (
+          merchandiseDiscountByCode[appCode] === undefined &&
+          String(app?.value_type || app?.valueType || '').toLowerCase() === 'fixed_amount' &&
+          Number.isFinite(appAmt) &&
+          appAmt > 0
+        ) {
+          merchandiseDiscountByCode[appCode] = appAmt;
+        }
+      }
+    }
+
     const totalDiscountGross = Math.max(
       Number(orderData.discounts?.total || 0),
       Number(orderData.money?.discountTotal || 0),
     );
 
-    const voucherPrefixRegex = /^(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
+    const voucherPrefixRegex = /^(FS-)?(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
+    const primaryDiscountLookupCodes = discountCodes.map((c) =>
+      c.toUpperCase().trim().replace(/^FS-/, ''),
+    );
     let dbVouchers: Array<{ id: string; code: string; faceValue: any }> = [];
     if (discountCodes.length > 0) {
       dbVouchers = await this.prisma.voucher.findMany({
         where: {
-          code: { in: discountCodes, mode: 'insensitive' },
+          OR: [
+            { code: { in: primaryDiscountLookupCodes, mode: 'insensitive' } },
+            { shopifyFreeShippingCode: { in: discountCodes, mode: 'insensitive' } },
+          ],
           isDeleted: false,
         },
         select: { id: true, code: true, faceValue: true },
@@ -2194,39 +2076,62 @@ export class CourierifyService {
       dbVouchers.map((v) => v.code.toUpperCase().trim()),
     );
     const voucherCodes: string[] = [];
+    const primaryVoucherCodes: string[] = [];
     const promoCodes: string[] = [];
     for (const raw of discountCodes) {
       const code = String(raw).trim().toUpperCase();
-      if (dbVoucherCodeSet.has(code) || voucherPrefixRegex.test(code)) {
+      if (code.startsWith('FS-') || dbVoucherCodeSet.has(code) || voucherPrefixRegex.test(code)) {
         voucherCodes.push(code);
+        if (!code.startsWith('FS-')) {
+          primaryVoucherCodes.push(code);
+        }
       } else {
         promoCodes.push(code);
       }
     }
 
-    const hasVouchers = voucherCodes.length > 0;
+    const hasVouchers = primaryVoucherCodes.length > 0;
     const dbVoucherFaceSum = dbVouchers.reduce(
       (sum, v) => sum + Number(v.faceValue || 0),
       0,
     );
 
+    const totalShippingDiscount = Object.values(shippingDiscountByCode).reduce(
+      (s, v) => s + Number(v || 0),
+      0,
+    );
+    const explicitVoucherMerchSum = primaryVoucherCodes.reduce(
+      (s, c) => s + Number(merchandiseDiscountByCode[c] ?? 0),
+      0,
+    );
+    const merchDiscountTotal =
+      fallbackBreakdown.totalMerchandiseDiscount > 0
+        ? fallbackBreakdown.totalMerchandiseDiscount
+        : Math.max(0, totalDiscountGross - totalShippingDiscount);
+
     let voucherAmount = 0;
     let promoDiscountGross = 0;
     if (hasVouchers) {
-      if (promoCodes.length === 0) {
+      if (explicitVoucherMerchSum > 0) {
+        voucherAmount = Math.min(
+          explicitVoucherMerchSum,
+          dbVoucherFaceSum > 0 ? dbVoucherFaceSum : explicitVoucherMerchSum,
+        );
+        promoDiscountGross = Math.max(0, merchDiscountTotal - voucherAmount);
+      } else if (promoCodes.length === 0) {
         voucherAmount =
-          totalDiscountGross > 0 ? totalDiscountGross : dbVoucherFaceSum;
+          merchDiscountTotal > 0 ? merchDiscountTotal : dbVoucherFaceSum;
         promoDiscountGross = 0;
       } else {
         voucherAmount = Math.min(
-          dbVoucherFaceSum > 0 ? dbVoucherFaceSum : totalDiscountGross,
-          totalDiscountGross,
+          dbVoucherFaceSum > 0 ? dbVoucherFaceSum : merchDiscountTotal,
+          merchDiscountTotal,
         );
-        promoDiscountGross = Math.max(0, totalDiscountGross - voucherAmount);
+        promoDiscountGross = Math.max(0, merchDiscountTotal - voucherAmount);
       }
     } else {
       voucherAmount = 0;
-      promoDiscountGross = totalDiscountGross;
+      promoDiscountGross = merchDiscountTotal;
     }
 
     const matchedEntries: Array<{ line: any; matched: any; qty: number }> = [];
@@ -2414,11 +2319,24 @@ export class CourierifyService {
         resolvedCashAmount = advanceAmount;
       }
     } else if (isPaid && (isCardOrOnline || rawPaymentMethod !== 'COD')) {
-      resolvedTenderType = 'card';
-      resolvedCardAmount = totalOrderAmount;
+      const paidCardNet = Math.max(
+        0,
+        Number((totalOrderAmount - voucherAmount).toFixed(2)),
+      );
+      if (paidCardNet > 0) {
+        resolvedTenderType = 'card';
+        resolvedCardAmount = paidCardNet;
+      } else if (voucherAmount > 0) {
+        resolvedTenderType = 'voucher';
+      } else {
+        resolvedTenderType = 'card';
+        resolvedCardAmount = totalOrderAmount;
+      }
     } else if (codAmount > 0) {
       resolvedTenderType = 'cash';
       resolvedCashAmount = codAmount;
+    } else if (voucherAmount > 0) {
+      resolvedTenderType = 'voucher';
     }
 
     const orderDateRaw =
@@ -2444,6 +2362,8 @@ export class CourierifyService {
       advanceAmount,
       voucherAmount,
       voucherCodes,
+      merchandiseDiscountByCode,
+      shippingDiscountByCode,
       promoDiscountGross,
       isPaid,
       rawPaymentMethod,
@@ -3049,6 +2969,8 @@ export class CourierifyService {
         existingOrder.locationId,
         resolved.voucherAmount,
         primaryRef,
+        resolved.merchandiseDiscountByCode,
+        resolved.shippingDiscountByCode,
       );
     }
 
@@ -3137,21 +3059,36 @@ export class CourierifyService {
         });
       }
 
-      const voucherPrefixRegex = /^(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
+      const voucherPrefixRegex = /^(FS-)?(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
       const discountCodes = this.extractDiscountCodesFromPayload(orderData).filter(
         (c) => voucherPrefixRegex.test(c),
       );
       if (discountCodes.length > 0) {
-        const discGross = Math.max(
-          Number(orderData.discounts?.total || 0),
-          Number(orderData.money?.discountTotal || 0),
-        );
+        const breakdown =
+          this.shopifyService.extractOrderDiscountBreakdown?.(orderData) || {
+            merchandiseByCode: {},
+            shippingByCode: {},
+            totalMerchandiseDiscount: 0,
+            totalShippingDiscount: 0,
+          };
+        const discGross =
+          breakdown.totalMerchandiseDiscount > 0
+            ? breakdown.totalMerchandiseDiscount
+            : Math.max(
+                0,
+                Math.max(
+                  Number(orderData.discounts?.total || 0),
+                  Number(orderData.money?.discountTotal || 0),
+                ) - breakdown.totalShippingDiscount,
+              );
         await this.redeemOrderVouchers(
           discountCodes,
           existingOrder.id,
           existingOrder.locationId,
           discGross,
           primaryRef,
+          breakdown.merchandiseByCode,
+          breakdown.shippingByCode,
         );
       }
       return existingOrder;
@@ -3324,6 +3261,8 @@ export class CourierifyService {
         omsLocation.id,
         resolved.voucherAmount,
         primaryRef,
+        resolved.merchandiseDiscountByCode,
+        resolved.shippingDiscountByCode,
       );
     }
 
@@ -3585,6 +3524,15 @@ export class CourierifyService {
           data: { status: targetStatus },
         });
       }
+      if (isCancelled) {
+        await this.getLifecycle()
+          .handleOnlineOrderCancelled({
+            orderRef: salesOrder.referenceNumber || undefined,
+            posOrderId: salesOrder.id,
+            reason: params.reason || 'Order Cancelled',
+          })
+          .catch(() => {});
+      }
       return;
     }
 
@@ -3603,6 +3551,15 @@ export class CourierifyService {
           where: { id: salesOrder.id },
           data: { status: targetStatus },
         });
+      }
+      if (isCancelled) {
+        await this.getLifecycle()
+          .handleOnlineOrderCancelled({
+            orderRef: salesOrder.referenceNumber || undefined,
+            posOrderId: salesOrder.id,
+            reason: params.reason || 'Order Cancelled',
+          })
+          .catch(() => {});
       }
       return;
     }
@@ -3664,6 +3621,16 @@ export class CourierifyService {
         },
         { maxWait: 20000, timeout: 60000 },
       );
+
+      if (isCancelled) {
+        await this.getLifecycle()
+          .handleOnlineOrderCancelled({
+            orderRef: salesOrder.referenceNumber || undefined,
+            posOrderId: salesOrder.id,
+            reason: params.reason || 'Order Cancelled',
+          })
+          .catch(() => {});
+      }
     } catch (err: any) {
       this.logger.error(
         `[OMS Auto-Return] Failed for order #${salesOrder.orderNumber}: ${err.message}`,

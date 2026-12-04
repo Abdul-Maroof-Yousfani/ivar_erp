@@ -16,3 +16,6 @@ redis_data/
 # Backups
 *.sql
 backup_*.sql
+
+# Local docs
+docs/local-setup-guide.md

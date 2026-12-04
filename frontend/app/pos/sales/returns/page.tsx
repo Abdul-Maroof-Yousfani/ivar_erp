@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -17,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import {
     ArrowLeft, Search, Loader2, RotateCcw, ArrowLeftRight,
-    AlertCircle, CheckCircle2, Minus, Plus, Info, FileText, Send, X, Receipt,
+    AlertCircle, CheckCircle2, Minus, Plus, Info, FileText, Send, X, Receipt, Truck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { authFetch } from "@/lib/auth";
@@ -101,7 +102,11 @@ interface LoadedOrder {
 export default function ReturnsPage() {
     const router = useRouter();
     const { hasPermission, user } = useAuth();
-    const currentLocationId = user?.locationId || undefined;
+    const currentLocationId = user?.locationId || user?.terminal?.location?.id || undefined;
+    const isOmsLocation = !!(
+        user?.terminal?.location?.code?.toLowerCase().includes("oms") ||
+        user?.terminal?.location?.name?.toLowerCase().includes("order management")
+    );
     const canReturn = hasPermission('pos.return.create');
     const canExchange = hasPermission('pos.exchange.create');
     const canClaim = hasPermission('pos.claim.create');
@@ -129,6 +134,7 @@ export default function ReturnsPage() {
     const [showConfirmModal, setShowConfirmModal] = useState(false);
     const [reasonCode, setReasonCode] = useState("DEFECTIVE");
     const [notes, setNotes] = useState("");
+    const [freeShippingOnShopify, setFreeShippingOnShopify] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [showVerify, setShowVerify] = useState(false);
 
@@ -173,7 +179,13 @@ export default function ReturnsPage() {
             taxAmount?: number;
             taxPercent?: number;
         }[];
-        exchangeVoucher?: { code: string; faceValue: number; expiresAt: string } | null;
+        exchangeVoucher?: {
+            code: string;
+            faceValue: number;
+            expiresAt: string;
+            freeShippingOnShopify?: boolean;
+            freeShippingCode?: string | null;
+        } | null;
     } | null>(null);
 
     // ── Core helper: Add a validated order to state ───────────────────
@@ -416,6 +428,7 @@ export default function ReturnsPage() {
                             items: selectedLines.map(l => ({ orderItemId: l.orderItemId, itemId: l.itemId, quantity: l.returnQty })),
                             reason: notes || undefined,
                             returnLocationId: currentLocationId,
+                            freeShippingOnShopify: isOmsLocation && freeShippingOnShopify,
                         },
                     });
                 } else {
@@ -431,6 +444,7 @@ export default function ReturnsPage() {
                                 items: orderLines.map(l => ({ orderItemId: l.orderItemId, itemId: l.itemId, quantity: l.returnQty })),
                                 reason: notes || undefined,
                                 returnLocationId: currentLocationId,
+                                freeShippingOnShopify: isOmsLocation && freeShippingOnShopify,
                             },
                         });
                         if (r.ok && r.data?.status) { totalRefund += r.data.refundAmount ?? 0; }
@@ -533,7 +547,7 @@ export default function ReturnsPage() {
             if (res?.ok && res.data?.status) {
                 if (mode === "return") {
                     const voucherMsg = res.data.exchangeVoucher 
-                        ? ` Exchange Voucher: ${res.data.exchangeVoucher.code}` 
+                        ? ` Exchange Voucher: ${res.data.exchangeVoucher.code}${res.data.exchangeVoucher.freeShippingCode ? ` (+ Free Shipping: ${res.data.exchangeVoucher.freeShippingCode})` : ""}` 
                         : ` Refund: ${formatCurrency(res.data.refundAmount ?? refundTotal)}`;
                     toast.success(`Return processed.${voucherMsg}`);
                     // Show return receipt instead of redirecting
@@ -561,7 +575,7 @@ export default function ReturnsPage() {
             } else { toast.error(res?.data?.message || "Operation failed"); }
         } catch { toast.error("Operation failed. Check connection."); }
         finally { setIsSubmitting(false); }
-    }, [loadedOrders, selectedLines, newLines, mode, notes, reasonCode, isMultiOrder, refundTotal, diff, router]);
+    }, [loadedOrders, selectedLines, newLines, mode, notes, reasonCode, isMultiOrder, refundTotal, diff, router, currentLocationId, isOmsLocation, freeShippingOnShopify]);
 
     return (
         <>
@@ -1114,6 +1128,26 @@ export default function ReturnsPage() {
                                             </div>
                                         )}
                                     </div>
+                                    {isOmsLocation && mode === "return" && (
+                                        <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-3">
+                                            <div className="flex items-start gap-2.5">
+                                                <Truck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                                <div className="space-y-0.5">
+                                                    <Label htmlFor="free-shipping-shopify" className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                                                        Free Shipping on Shopify
+                                                    </Label>
+                                                    <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                                                        Also generate a combinable Free Shipping code (<span className="font-mono font-semibold">FS-EXC-...</span>) on Shopify alongside this exchange voucher.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <Switch
+                                                id="free-shipping-shopify"
+                                                checked={freeShippingOnShopify}
+                                                onCheckedChange={setFreeShippingOnShopify}
+                                            />
+                                        </div>
+                                    )}
                                     <div className="space-y-1.5">
                                         <Label className="text-xs text-muted-foreground">Notes (optional)</Label>
                                         <Textarea placeholder="Additional notes..." value={notes} onChange={e => setNotes(e.target.value)} rows={2} className="resize-none text-sm" />

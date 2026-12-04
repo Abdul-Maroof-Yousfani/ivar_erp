@@ -3891,6 +3891,7 @@ export class PosSalesService implements OnModuleInit {
     reason?: string,
     returnLocationId?: string,
     ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+    freeShippingOnShopify?: boolean,
   ) {
     try {
       const result = await this.prisma.$transaction(async (tx) => {
@@ -4335,6 +4336,17 @@ export class PosSalesService implements OnModuleInit {
         // ── Generate Exchange Voucher for refund amount ──
         let exchangeVoucher: any = null;
         if (totalRefundAmount > 0) {
+          let allowFreeShipping = false;
+          if (freeShippingOnShopify && effectiveLocationId) {
+            const returnLoc = await tx.location.findUnique({
+              where: { id: effectiveLocationId },
+              select: { code: true, shortCode: true, name: true },
+            });
+            const codeLower = (returnLoc?.code || returnLoc?.shortCode || '').toLowerCase();
+            const nameLower = (returnLoc?.name || '').toLowerCase();
+            allowFreeShipping = codeLower.includes('oms') || nameLower.includes('order management');
+          }
+
           const voucherResult = await this.voucherService.issueExchangeVoucher(
             {
               faceValue: Math.round(totalRefundAmount * 100) / 100,
@@ -4342,7 +4354,8 @@ export class PosSalesService implements OnModuleInit {
               issuedByLocationId: effectiveLocationId || order.locationId || '',
               issuedByUserId: ctx?.userId,
               customerId: order.customerId || undefined,
-              expiresInDays: 30,
+              expiresInDays: allowFreeShipping ? undefined : 30,
+              freeShippingOnShopify: allowFreeShipping,
             },
             ctx,
           );
@@ -4444,6 +4457,8 @@ export class PosSalesService implements OnModuleInit {
                 code: exchangeVoucher.code,
                 faceValue: exchangeVoucher.faceValue,
                 expiresAt: exchangeVoucher.expiresAt,
+                freeShippingOnShopify: Boolean(exchangeVoucher.freeShippingOnShopify),
+                freeShippingCode: exchangeVoucher.shopifyFreeShippingCode || null,
               }
             : null,
           isCrossLocation: !!(
@@ -4632,13 +4647,13 @@ export class PosSalesService implements OnModuleInit {
           );
         }
 
-        const exchangeVoucher = posReturn.voucherCode
+        const exchangeVoucherRaw = posReturn.voucherCode
           ? await this.prisma.voucher.findFirst({
               where: {
                 code: posReturn.voucherCode,
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true },
+              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
             })
           : await this.prisma.voucher.findFirst({
               where: {
@@ -4646,9 +4661,18 @@ export class PosSalesService implements OnModuleInit {
                 voucherType: 'EXCHANGE',
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true },
+              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
               orderBy: { createdAt: 'desc' },
             });
+        const exchangeVoucher = exchangeVoucherRaw
+          ? {
+              code: exchangeVoucherRaw.code,
+              faceValue: exchangeVoucherRaw.faceValue,
+              expiresAt: exchangeVoucherRaw.expiresAt,
+              freeShippingOnShopify: Boolean(exchangeVoucherRaw.freeShippingOnShopify),
+              freeShippingCode: exchangeVoucherRaw.shopifyFreeShippingCode || null,
+            }
+          : undefined;
 
         return {
           status: true,
@@ -4885,7 +4909,7 @@ export class PosSalesService implements OnModuleInit {
         );
       }
 
-      const exchangeVoucher =
+      const exchangeVoucherRaw =
         type === 'refund'
           ? null
           : await this.prisma.voucher.findFirst({
@@ -4894,9 +4918,18 @@ export class PosSalesService implements OnModuleInit {
                 voucherType: 'EXCHANGE',
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true },
+              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
               orderBy: { createdAt: 'desc' },
             });
+      const exchangeVoucher = exchangeVoucherRaw
+        ? {
+            code: exchangeVoucherRaw.code,
+            faceValue: exchangeVoucherRaw.faceValue,
+            expiresAt: exchangeVoucherRaw.expiresAt,
+            freeShippingOnShopify: Boolean(exchangeVoucherRaw.freeShippingOnShopify),
+            freeShippingCode: exchangeVoucherRaw.shopifyFreeShippingCode || null,
+          }
+        : undefined;
 
       const totalRefundAmt = enrichedItems.reduce(
         (sum, item) => sum + (item.refundAmount || 0),

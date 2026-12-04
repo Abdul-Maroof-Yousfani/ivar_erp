@@ -296,7 +296,7 @@ model Voucher {
   remainingBalance Decimal   @default(0) @map("remaining_balance") @db.Decimal(15, 2)
 
   // Shopify sync fields
-  /// Shopify PriceRule ID (used to manage/delete the discount rule)
+  /// Shopify PriceRule ID (or GraphQL DiscountCodeNode GID)
   shopifyPriceRuleId String?   @map("shopify_price_rule_id")
   /// Shopify DiscountCode object ID
   shopifyDiscountId  String?   @map("shopify_discount_id")
@@ -304,6 +304,12 @@ model Voucher {
   shopifySyncStatus  String?   @default("PENDING") @map("shopify_sync_status")
   /// When was this voucher last synced to Shopify
   shopifySyncedAt    DateTime? @map("shopify_synced_at")
+  /// Whether this voucher includes a paired Free Shipping code on Shopify (OMS-IV returns)
+  freeShippingOnShopify     Boolean @default(false) @map("free_shipping_on_shopify")
+  /// Paired Shopify Free Shipping discount code (e.g. FS-EXC-XXXXXX)
+  shopifyFreeShippingCode   String? @map("shopify_free_shipping_code")
+  /// Shopify GraphQL DiscountCodeNode GID for the paired Free Shipping code
+  shopifyFreeShippingRuleId String? @map("shopify_free_shipping_rule_id")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -323,6 +329,7 @@ model Voucher {
   shopifyItems ShopifyVoucherDetailTemp[]
 
   @@index([code])
+  @@index([shopifyFreeShippingCode])
   @@index([customerId])
   @@index([issuedByLocationId])
   @@index([voucherType])

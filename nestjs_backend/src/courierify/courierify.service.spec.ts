@@ -488,4 +488,137 @@ describe('CourierifyService order edit & cancel/rebook stock reconciliation', ()
     expect(state.salesOrderItems.length).toBe(7);
     expect(state.transferRequests.length).toBe(1);
   });
+
+  it('separates EXC merchandise discount (PKR 1,000) from FS-EXC shipping discount (PKR 200) and issues CRD PKR 500 without duplicates on replay', async () => {
+    const { service } = createHarness();
+    const vouchers: any[] = [
+      {
+        id: 'v-1',
+        code: 'EXC-M1500',
+        voucherType: 'EXCHANGE',
+        faceValue: 1500,
+        remainingBalance: 1500,
+        isActive: true,
+        isRedeemed: false,
+        isDeleted: false,
+        shopifyPriceRuleId: 'gid://shopify/DiscountCodeNode/91',
+        shopifyFreeShippingCode: 'FS-EXC-M1500',
+        shopifyFreeShippingRuleId: 'gid://shopify/DiscountCodeNode/92',
+      },
+    ];
+    const transactions: any[] = [];
+    const redemptions: any[] = [];
+
+    // Attach voucher tables & ShopifyService breakdown to the existing mock harness
+    const prisma = (service as any).prisma;
+    prisma.voucher = {
+      findMany: async () => vouchers.filter((v) => !v.isDeleted),
+      findFirst: async ({ where }: any) =>
+        vouchers.find((v) => {
+          if (where.isDeleted !== undefined && v.isDeleted !== where.isDeleted) return false;
+          if (where.code?.equals) {
+            return String(v.code).toLowerCase() === String(where.code.equals).toLowerCase();
+          }
+          return true;
+        }) || null,
+      updateMany: async ({ where, data }: any) => {
+        let count = 0;
+        for (const v of vouchers) {
+          if (where.id && v.id !== where.id) continue;
+          if (where.isRedeemed !== undefined && v.isRedeemed !== where.isRedeemed) continue;
+          if (where.isActive !== undefined && v.isActive !== where.isActive) continue;
+          if (where.isDeleted !== undefined && v.isDeleted !== where.isDeleted) continue;
+          Object.assign(v, data);
+          count++;
+        }
+        return { count };
+      },
+      update: async ({ where, data }: any) => {
+        const v = vouchers.find((x) => x.id === where.id);
+        if (v) Object.assign(v, data);
+        return v;
+      },
+      create: async ({ data }: any) => {
+        const row = {
+          id: `v-${vouchers.length + 1}`,
+          isDeleted: false,
+          ...data,
+          faceValue: Number(data.faceValue),
+          remainingBalance: Number(data.remainingBalance),
+        };
+        vouchers.push(row);
+        if (data.transactions?.create) {
+          transactions.push({ voucherId: row.id, ...data.transactions.create });
+        }
+        return row;
+      },
+    };
+    prisma.voucherTransaction = {
+      findFirst: async ({ where }: any) =>
+        transactions.find(
+          (t) =>
+            t.voucherId === where.voucherId &&
+            (!where.action?.in || where.action.in.includes(t.action)) &&
+            (!where.OR || where.OR.some((c: any) => (c.orderId ? t.orderId === c.orderId : false))),
+        ) || null,
+      create: async ({ data }: any) => {
+        const row = { ...data, amountUsed: Number(data.amountUsed ?? 0) };
+        transactions.push(row);
+        return row;
+      },
+    };
+    prisma.voucherRedemption = {
+      findUnique: async () => null,
+      upsert: async ({ create }: any) => {
+        redemptions.push(create);
+        return create;
+      },
+    };
+    const origTx = prisma.$transaction;
+    prisma.$transaction = async (fn: any) =>
+      origTx(async (tx: any) =>
+        fn({
+          ...tx,
+          voucher: prisma.voucher,
+          voucherTransaction: prisma.voucherTransaction,
+          voucherRedemption: prisma.voucherRedemption,
+        }),
+      );
+
+    (service as any).shopifyService = {
+      getOrder: async () => ({
+        id: 777001,
+        name: '#132473',
+        discount_codes: [
+          { code: 'EXC-M1500', amount: '1000.00', type: 'fixed_amount' },
+          { code: 'FS-EXC-M1500', amount: '200.00', type: 'shipping' },
+        ],
+      }),
+      extractDiscountCodesFromOrder: (o: any) => o.discount_codes.map((d: any) => d.code),
+      extractOrderDiscountBreakdown: () => ({
+        merchandiseByCode: { 'EXC-M1500': 1000 },
+        shippingByCode: { 'FS-EXC-M1500': 200 },
+        totalMerchandiseDiscount: 1000,
+        totalShippingDiscount: 200,
+      }),
+      expirePriceRule: jest.fn(async () => true),
+      expirePriceRuleByCode: jest.fn(async () => true),
+      pushVoucherToShopify: jest.fn(async () => ({ success: true, priceRuleId: 'pr-crd', discountCodeId: 'dc-crd' })),
+    };
+
+    const payload: any = {
+      ...makeOrderPayload([1], 'TRK-V1', 410, 1410),
+      discounts: { codes: ['EXC-M1500', 'FS-EXC-M1500'], total: 1200 },
+      money: { total: 410, subtotal: 1410, discountTotal: 1200, codToCollect: 410 },
+    };
+
+    await sendWebhook(service, 'ev-v1', 'order.created', '2026-12-03T10:00:00Z', payload);
+    // Replay / order.updated must NOT create a second CRD
+    await sendWebhook(service, 'ev-v2', 'order.updated', '2026-12-03T10:05:00Z', payload);
+
+    const crds = vouchers.filter((v) => v.voucherType === 'CREDIT');
+    expect(crds.length).toBe(1);
+    expect(crds[0].faceValue).toBe(500);
+    expect(transactions.find((t) => t.action === 'REDEEMED_ONLINE')?.amountUsed).toBe(1000);
+  });
 });

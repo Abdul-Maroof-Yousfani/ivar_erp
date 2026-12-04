@@ -274,6 +274,7 @@ export class VoucherService {
         cardLast4?: string;
         slipNo?: string;
         merchantId?: string;
+        freeShippingOnShopify?: boolean;
         shopifyItems?: { itemName: string; barcode?: string; sku?: string; quantity: number; price: number }[];
     }, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
         try {
@@ -288,6 +289,13 @@ export class VoucherService {
 
             // REFUND vouchers are immediately marked as redeemed (record-only, not usable)
             const isRefundVoucher = data.voucherType === 'REFUND';
+            const syncableTypes = ['EXCHANGE', 'GIFT', 'CREDIT'];
+            const enableFreeShipping = Boolean(
+                data.freeShippingOnShopify &&
+                syncableTypes.includes(data.voucherType) &&
+                !isRefundVoucher,
+            );
+            const freeShippingCode = enableFreeShipping ? `FS-${code}` : null;
 
             const voucher = await this.prisma.voucher.create({
                 data: {
@@ -312,6 +320,8 @@ export class VoucherService {
                     cardLast4: data.cardLast4,
                     slipNo: data.slipNo,
                     merchantId: data.merchantId,
+                    freeShippingOnShopify: enableFreeShipping,
+                    shopifyFreeShippingCode: freeShippingCode,
                     locations: {
                         create: locationIds.map((locId) => ({ locationId: locId })),
                     },
@@ -383,6 +393,8 @@ export class VoucherService {
                     voucherType: voucher.voucherType,
                     faceValue: Number(voucher.faceValue),
                     expiresAt: voucher.expiresAt,
+                    freeShippingOnShopify: enableFreeShipping,
+                    freeShippingCode,
                 });
 
                 if (result.success) {
@@ -391,6 +403,7 @@ export class VoucherService {
                         data: {
                             shopifyPriceRuleId: result.priceRuleId,
                             shopifyDiscountId: result.discountCodeId,
+                            shopifyFreeShippingRuleId: result.freeShippingRuleId ?? null,
                             shopifySyncStatus: 'SYNCED',
                             shopifySyncedAt: new Date(),
                         },
@@ -398,7 +411,12 @@ export class VoucherService {
                 } else {
                     await this.prisma.voucher.update({
                         where: { id: voucher.id },
-                        data: { shopifySyncStatus: 'FAILED' },
+                        data: {
+                            shopifySyncStatus: 'FAILED',
+                            ...(result.partialOrphanedRuleId
+                                ? { shopifyPriceRuleId: result.partialOrphanedRuleId }
+                                : {}),
+                        },
                     });
                 }
             })(),
@@ -653,6 +671,22 @@ export class VoucherService {
                 );
             }
 
+            if ((voucher as any).shopifyFreeShippingRuleId) {
+                runInBackground(
+                    `Shopify Expire Free Shipping ${(voucher as any).shopifyFreeShippingCode || voucher.code}`,
+                    this.shopifyService.expirePriceRule((voucher as any).shopifyFreeShippingRuleId).catch(err => {
+                        console.error(`Failed to expire free shipping rule for ${voucher.code}: ${err.message}`);
+                    })
+                );
+            } else if ((voucher as any).shopifyFreeShippingCode) {
+                runInBackground(
+                    `Shopify Expire Free Shipping by Code ${(voucher as any).shopifyFreeShippingCode}`,
+                    this.shopifyService.expirePriceRuleByCode((voucher as any).shopifyFreeShippingCode).catch(err => {
+                        console.error(`Failed to expire free shipping code ${(voucher as any).shopifyFreeShippingCode}: ${err.message}`);
+                    })
+                );
+            }
+
             await tx.voucherTransaction.create({
                 data: {
                     voucherId: r.voucherId,
@@ -762,19 +796,32 @@ export class VoucherService {
         issuedByUserId?: string;
         customerId?: string;
         expiresInDays?: number;
+        freeShippingOnShopify?: boolean;
     }, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
-        const expiresAt = new Date();
-        expiresAt.setDate(expiresAt.getDate() + (data.expiresInDays ?? 30));
+        // Free Shipping on Shopify exchange vouchers do not expire unless explicitly requested
+        let expiresAtIso: string | undefined = undefined;
+        if (!data.freeShippingOnShopify) {
+            const expiresAt = new Date();
+            expiresAt.setDate(expiresAt.getDate() + (data.expiresInDays ?? 30));
+            expiresAtIso = expiresAt.toISOString();
+        } else if (typeof data.expiresInDays === 'number') {
+            const expiresAt = new Date();
+            expiresAt.setDate(expiresAt.getDate() + data.expiresInDays);
+            expiresAtIso = expiresAt.toISOString();
+        }
 
         return this.issueVoucher({
             voucherType: 'EXCHANGE',
             faceValue: data.faceValue,
-            description: `Exchange voucher for return of order`,
+            description: data.freeShippingOnShopify
+                ? `Exchange voucher for return of order (Free Shipping on Shopify)`
+                : `Exchange voucher for return of order`,
             customerId: data.customerId,
             issuedByLocationId: data.issuedByLocationId,
             issuedByUserId: data.issuedByUserId,
             sourceOrderId: data.sourceOrderId,
-            expiresAt: expiresAt.toISOString(),
+            expiresAt: expiresAtIso,
+            freeShippingOnShopify: data.freeShippingOnShopify,
         }, ctx);
     }
 
@@ -824,6 +871,12 @@ export class VoucherService {
                 runInBackground(
                     'Shopify Delete PriceRule',
                     this.shopifyService.deletePriceRule((voucher as any).shopifyPriceRuleId),
+                );
+            }
+            if ((voucher as any).shopifyFreeShippingRuleId) {
+                runInBackground(
+                    'Shopify Delete Free Shipping Rule',
+                    this.shopifyService.deletePriceRule((voucher as any).shopifyFreeShippingRuleId),
                 );
             }
 
@@ -1031,6 +1084,14 @@ export class VoucherService {
                     `Shopify Update Voucher Expiry ${voucher.code}`,
                     this.shopifyService.updatePriceRuleExpiry(voucher.shopifyPriceRuleId, updatedExpiresAt).catch(err => {
                         console.error(`Failed to update voucher ${voucher.code} expiry on Shopify: ${err.message}`);
+                    })
+                );
+            }
+            if ((voucher as any).shopifyFreeShippingRuleId) {
+                runInBackground(
+                    `Shopify Update Free Shipping Expiry ${voucher.code}`,
+                    this.shopifyService.updatePriceRuleExpiry((voucher as any).shopifyFreeShippingRuleId, updatedExpiresAt).catch(err => {
+                        console.error(`Failed to update free shipping expiry for ${voucher.code}: ${err.message}`);
                     })
                 );
             }
