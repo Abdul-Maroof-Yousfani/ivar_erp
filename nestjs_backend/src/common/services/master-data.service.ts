@@ -295,6 +295,29 @@ export class MasterDataService {
     }
 
     /**
+     * Find Location by name (without creating a new record)
+     */
+    async findLocationByName(name: string): Promise<string | null> {
+        if (!name) return null;
+        const normalized = name.trim();
+        const cacheKey = this.getCacheKey('location');
+        this.initCache('location');
+
+        const cachedId = this.cache[cacheKey].get(normalized.toLowerCase());
+        if (cachedId) return cachedId;
+
+        const record = await this.prisma.location.findFirst({
+            where: { name: { equals: normalized, mode: 'insensitive' } },
+        });
+
+        if (record) {
+            this.cache[cacheKey].set(normalized.toLowerCase(), record.id);
+            return record.id;
+        }
+        return null;
+    }
+
+    /**
      * Get or create Location master record
      */
     async getOrCreateLocation(name: string): Promise<string | null> {

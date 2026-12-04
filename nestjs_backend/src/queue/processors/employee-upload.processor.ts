@@ -109,7 +109,7 @@ export class EmployeeUploadProcessor {
                     importBatch.push(record);
 
                     if (importBatch.length >= 500) {
-                        await this.processBatch(importBatch, progress, uploadId, prisma, tenantMasterData, importErrors);
+                        await this.processBatch(importBatch, progress, uploadId, prisma, tenantMasterData, importErrors, userId);
                         importBatch = [];
 
                         await new Promise(resolve => setImmediate(resolve));
@@ -139,7 +139,7 @@ export class EmployeeUploadProcessor {
                 });
 
                 if (importBatch.length > 0) {
-                    await this.processBatch(importBatch, progress, uploadId, prisma, tenantMasterData, importErrors);
+                    await this.processBatch(importBatch, progress, uploadId, prisma, tenantMasterData, importErrors, userId);
                 }
 
                 // If import phase had errors (like unique constraint violation), write them so user sees exact reason
@@ -192,6 +192,10 @@ export class EmployeeUploadProcessor {
                         const dbErrors = await this.checkDbUniqueness(validationBatch, prisma);
                         for (const e of dbErrors) await writeError(e);
 
+                        // Location Existence Check (never auto-create new locations)
+                        const locErrors = await this.checkLocationExistence(validationBatch, tenantMasterData);
+                        for (const e of locErrors) await writeError(e);
+
                         validationBatch = [];
 
                         await new Promise(resolve => setImmediate(resolve));
@@ -221,6 +225,10 @@ export class EmployeeUploadProcessor {
                     // DB Uniqueness Check
                     const dbErrors = await this.checkDbUniqueness(validationBatch, prisma);
                     for (const e of dbErrors) await writeError(e);
+
+                    // Location Existence Check (never auto-create new locations)
+                    const locErrors = await this.checkLocationExistence(validationBatch, tenantMasterData);
+                    for (const e of locErrors) await writeError(e);
                 }
                 
                 await new Promise<void>((resolve, reject) =>
@@ -316,46 +324,129 @@ export class EmployeeUploadProcessor {
         }
     }
 
-    private async processBatch(batch: ParsedRecord[], progress: UploadProgress, uploadId: string, prisma: PrismaService, tenantMasterData: MasterDataService, importErrors: any[]): Promise<void> {
+    private isBlankValue(val: any): boolean {
+        if (val === null || val === undefined) return true;
+        const s = String(val).trim().toLowerCase();
+        return s === '' || s === 'n/a' || s === 'na' || s === 'null' || s === 'undefined' || s === '-';
+    }
+
+    private pickField(data: Record<string, any>, ...keys: string[]): string | undefined {
+        for (const key of keys) {
+            const val = data[key];
+            if (!this.isBlankValue(val)) {
+                return String(val).trim();
+            }
+        }
+        return undefined;
+    }
+
+    private pickRawField(data: Record<string, any>, ...keys: string[]): any {
+        for (const key of keys) {
+            const val = data[key];
+            if (val !== undefined && val !== null && !this.isBlankValue(val)) {
+                return val;
+            }
+        }
+        return undefined;
+    }
+
+    private parseDateValue(val: any): Date | null {
+        if (this.isBlankValue(val)) return null;
+        if (val instanceof Date) {
+            return isNaN(val.getTime()) ? null : val;
+        }
+        const str = String(val).trim();
+        const dmy = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/.exec(str);
+        if (dmy) {
+            const p1 = Number(dmy[1]);
+            const p2 = Number(dmy[2]);
+            const year = Number(dmy[3]);
+            const day = p2 > 12 ? p2 : p1;
+            const month = p2 > 12 ? p1 : p2;
+            const d = new Date(Date.UTC(year, month - 1, day));
+            return isNaN(d.getTime()) ? null : d;
+        }
+        const parsed = new Date(str);
+        return isNaN(parsed.getTime()) ? null : parsed;
+    }
+
+    private parseYesNo(val: any): boolean | undefined {
+        if (this.isBlankValue(val)) return undefined;
+        if (typeof val === 'boolean') return val;
+        const s = String(val).trim().toLowerCase();
+        if (['yes', 'true', '1'].includes(s)) return true;
+        if (['no', 'false', '0'].includes(s)) return false;
+        return undefined;
+    }
+
+    private parseSalaryValue(data: Record<string, any>): number | undefined {
+        const raw = data.employeeSalary ?? data['Employee Salary'] ?? data['employee_salary'] ?? data['EmployeeSalary'] ?? data['Salary'] ?? data.salary ?? data['salary'] ?? data['Compensation'] ?? data['compensation'];
+        if (raw === 0 || raw === '0') return 0;
+        if (this.isBlankValue(raw)) return undefined;
+        const cleaned = String(raw).replace(/,/g, '').trim();
+        const num = Number(cleaned);
+        return isNaN(num) ? undefined : num;
+    }
+
+    private async processBatch(batch: ParsedRecord[], progress: UploadProgress, uploadId: string, prisma: PrismaService, tenantMasterData: MasterDataService, importErrors: any[], userId?: string): Promise<void> {
         for (const record of batch) {
             try {
-                const employeeData = await this.prepareEmployeeData(record, tenantMasterData, prisma);
-                const employeeId = String(record.data.employeeId || record.data.employeeID || record.data['Employee ID']);
-
-                // Pre-flight: validate required resolved IDs before hitting Prisma
-                const missing: string[] = [];
-                // Allow optional master data references
-                if (missing.length > 0) {
-                    throw new Error(`Missing required fields: ${missing.join('; ')}`);
+                const employeeId = this.pickField(record.data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID');
+                if (!employeeId) {
+                    throw new Error('Employee ID is required.');
                 }
 
                 const existing = await prisma.employee.findUnique({ where: { employeeId } });
 
                 if (existing) {
-                    // Update employee data
-                    // For qualifications, we delete existing and recreate to match manual update behavior
-                    await prisma.employeeQualification.deleteMany({ where: { employeeId: existing.id } });
-                    
+                    const { updateData, qualifications, newLocationId, newCityId, newStateId } =
+                        await this.prepareEmployeeUpdateData(record, existing, tenantMasterData, prisma);
+
+                    if (Object.keys(updateData).length > 0 || (qualifications && qualifications.length > 0)) {
+                        await prisma.$transaction(async (tx) => {
+                            if (qualifications && qualifications.length > 0) {
+                                await tx.employeeQualification.deleteMany({ where: { employeeId: existing.id } });
+                            }
+
+                            await tx.employee.update({
+                                where: { id: existing.id },
+                                data: {
+                                    ...updateData,
+                                    ...(qualifications && qualifications.length > 0
+                                        ? { qualifications: { create: qualifications } }
+                                        : {}),
+                                },
+                            });
+
+                            if (newLocationId && newLocationId !== existing.locationId) {
+                                await tx.employeeTransferHistory.create({
+                                    data: {
+                                        employeeId: existing.id,
+                                        transferDate: new Date(),
+                                        previousLocationId: existing.locationId,
+                                        newLocationId,
+                                        previousCityId: existing.cityId,
+                                        newCityId: newCityId ?? existing.cityId,
+                                        previousStateId: existing.stateId,
+                                        newStateId: newStateId ?? existing.stateId,
+                                        reason: 'Bulk upload location update',
+                                        createdById: userId || 'system',
+                                    },
+                                });
+                            }
+                        });
+                    }
+                } else {
+                    const employeeData = await this.prepareEmployeeData(record, tenantMasterData, prisma);
                     const { qualifications, ...basicData } = employeeData;
-                    await prisma.employee.update({ 
-                        where: { id: existing.id }, 
+                    await prisma.employee.create({
                         data: {
                             ...basicData,
-                            qualifications: qualifications && qualifications.length > 0 ? {
-                                create: qualifications
-                            } : undefined
-                        } 
-                    });
-                } else {
-                    const { qualifications, ...basicData } = employeeData;
-                    await prisma.employee.create({ 
-                        data: { 
-                            ...basicData, 
                             employeeId,
                             qualifications: qualifications && qualifications.length > 0 ? {
                                 create: qualifications
                             } : undefined
-                        } 
+                        }
                     });
                 }
                 progress.successRecords++;
@@ -365,12 +456,12 @@ export class EmployeeUploadProcessor {
                 // Handle Prisma Unique Constraint Errors (P2002)
                 if (error.code === 'P2002') {
                     const target = (error.meta?.target as string[]) || [];
-                    const rowEmpId = String(record.data.employeeId || record.data.employeeID || record.data['Employee ID'] || '');
+                    const rowEmpId = this.pickField(record.data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID') || '';
 
                     if (target.includes('officialEmail')) {
-                        errorMessage = `Conflict: Email '${record.data.officialEmail || record.data['Official Email']}' is already in use by another employee.`;
+                        errorMessage = `Conflict: Email '${this.pickField(record.data, 'officialEmail', 'Official Email') || ''}' is already in use by another employee.`;
                     } else if (target.includes('cnicNumber')) {
-                        errorMessage = `Conflict: CNIC Number '${record.data.cnicNumber || record.data['CNIC Number']}' is already registered to another employee.`;
+                        errorMessage = `Conflict: CNIC Number '${this.pickField(record.data, 'cnicNumber', 'CNIC Number', 'CNIC') || ''}' is already registered to another employee.`;
                     } else if (target.includes('employeeId')) {
                         errorMessage = `Conflict: Employee ID '${rowEmpId}' already exists.`;
                     } else {
@@ -381,8 +472,8 @@ export class EmployeeUploadProcessor {
                 this.logger.warn(`Failed row ${record.row}: ${errorMessage}`);
                 importErrors.push({
                     row: record.row,
-                    employeeId: record.data.employeeId || record.data.employeeID || record.data['Employee ID'] || 'N/A',
-                    employeeName: record.data.employeeName || record.data['Employee Name'] || 'N/A',
+                    employeeId: this.pickField(record.data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID') || 'N/A',
+                    employeeName: this.pickField(record.data, 'employeeName', 'Employee Name', 'name') || 'N/A',
                     field: 'Import Error',
                     reason: errorMessage
                 });
@@ -392,14 +483,225 @@ export class EmployeeUploadProcessor {
         }
     }
 
+    /**
+     * Build a partial update payload for an existing employee.
+     * Only non-blank fields present in the uploaded row are updated so omitted or blank
+     * columns (e.g. when re-uploading an exported sheet to update Location) never wipe data.
+     */
+    private async prepareEmployeeUpdateData(
+        record: ParsedRecord,
+        existing: any,
+        tenantMasterData: MasterDataService,
+        prisma: PrismaService,
+    ): Promise<{
+        updateData: Record<string, any>;
+        qualifications: any[];
+        newLocationId?: string;
+        newCityId?: string;
+        newStateId?: string;
+    }> {
+        const { data } = record;
+        const updateData: Record<string, any> = {};
+
+        const deptName = this.pickField(data, 'department', 'Department');
+        const subDeptName = this.pickField(data, 'subDepartment', 'Sub Department', 'Sub-Department');
+        const desigName = this.pickField(data, 'designation', 'Designation');
+        const gradeName = this.pickField(data, 'employeeGrade', 'Employee Grade', 'Grade', 'grade');
+        const maritalName = this.pickField(data, 'maritalStatus', 'Marital Status');
+        const empStatusName = this.pickField(data, 'employmentStatus', 'Employment Status');
+        const locName = this.pickField(data, 'branch', 'Branch', 'Branch/Location', 'location', 'Location');
+        const whPolicyName = this.pickField(data, 'workingHoursPolicy', 'Working Hours Policy', 'working_hours_policy', 'Policy');
+        const leavesPolicyName = this.pickField(data, 'leavesPolicy', 'Leaves Policy', 'leaves_policy');
+        const allocationName = this.pickField(data, 'allocation', 'Allocation');
+        const qualName = this.pickField(data, 'qualification', 'Qualification');
+        const instName = this.pickField(data, 'institute', 'Institute');
+        const countryName = this.pickField(data, 'country', 'Country');
+        const stateName = this.pickField(data, 'state', 'province', 'State', 'Province', 'State/Province', 'Province/State');
+        const cityName = this.pickField(data, 'city', 'City');
+
+        const [
+            deptId,
+            desigId,
+            gradeId,
+            maritalId,
+            empStatusId,
+            locId,
+            whPolicyId,
+            leavesPolicyId,
+            allocationId,
+            qualificationId,
+            instituteId,
+            resolvedCountryId,
+        ] = await Promise.all([
+            deptName ? tenantMasterData.getOrCreateDepartment(deptName) : Promise.resolve(null),
+            desigName ? tenantMasterData.getOrCreateDesignation(desigName) : Promise.resolve(null),
+            gradeName ? tenantMasterData.getOrCreateEmployeeGrade(gradeName) : Promise.resolve(null),
+            maritalName ? tenantMasterData.getOrCreateMaritalStatus(maritalName) : Promise.resolve(null),
+            empStatusName ? tenantMasterData.getOrCreateEmploymentStatus(empStatusName) : Promise.resolve(null),
+            locName ? tenantMasterData.findLocationByName(locName) : Promise.resolve(null),
+            whPolicyName ? tenantMasterData.getOrCreateWorkingHoursPolicy(whPolicyName) : Promise.resolve(null),
+            leavesPolicyName ? tenantMasterData.getOrCreateLeavesPolicy(leavesPolicyName) : Promise.resolve(null),
+            allocationName ? tenantMasterData.getOrCreateAllocation(allocationName) : Promise.resolve(null),
+            qualName ? tenantMasterData.getOrCreateQualification(qualName) : Promise.resolve(null),
+            instName ? tenantMasterData.getOrCreateInstitute(instName) : Promise.resolve(null),
+            countryName ? tenantMasterData.findCountryByName(countryName) : Promise.resolve(null),
+        ]);
+
+        if (locName && !locId) {
+            throw new Error(`Location '${locName}' does not exist in master data.`);
+        }
+
+        const effectiveCountryId = resolvedCountryId || existing.countryId;
+        const effectiveDeptId = deptId || existing.departmentId;
+
+        const [subDeptId, stateId] = await Promise.all([
+            subDeptName && effectiveDeptId
+                ? tenantMasterData.getOrCreateSubDepartment(subDeptName, effectiveDeptId)
+                : Promise.resolve(null),
+            stateName && effectiveCountryId
+                ? tenantMasterData.getOrCreateState(stateName, effectiveCountryId)
+                : Promise.resolve(null),
+        ]);
+
+        const effectiveStateId = stateId || existing.stateId;
+        const cityId = cityName && effectiveStateId && effectiveCountryId
+            ? await tenantMasterData.getOrCreateCity(cityName, effectiveStateId, effectiveCountryId)
+            : null;
+
+        const employeeName = this.pickField(data, 'employeeName', 'Employee Name', 'name');
+        if (employeeName) updateData.employeeName = employeeName;
+
+        const fatherHusbandName = this.pickField(data, 'fatherHusbandName', 'Father / Husband Name', 'Father/Husband Name', 'Father/Husband');
+        if (fatherHusbandName) updateData.fatherHusbandName = fatherHusbandName;
+
+        const attendanceId = this.pickField(data, 'attendanceId', 'Attendance ID');
+        if (attendanceId) updateData.attendanceId = attendanceId;
+
+        const cnicNumber = this.pickField(data, 'cnicNumber', 'CNIC Number', 'CNIC', 'cnic', 'CNICNumber');
+        if (cnicNumber) updateData.cnicNumber = cnicNumber;
+
+        const cnicExpiryDate = this.parseDateValue(this.pickRawField(data, 'cnicExpiryDate', 'CNIC Expiry Date', 'CNIC Expiry'));
+        if (cnicExpiryDate) updateData.cnicExpiryDate = cnicExpiryDate;
+
+        const lifetimeCnic = this.parseYesNo(this.pickRawField(data, 'lifetimeCnic', 'Lifetime CNIC'));
+        if (lifetimeCnic !== undefined) updateData.lifetimeCnic = lifetimeCnic;
+
+        const joiningDate = this.parseDateValue(this.pickRawField(data, 'joiningDate', 'Joining Date', 'Joining-Date'));
+        if (joiningDate) updateData.joiningDate = joiningDate;
+
+        const probationExpiryDate = this.parseDateValue(this.pickRawField(data, 'probationExpiryDate', 'Probation Expiry Date', 'Probation Expiry'));
+        if (probationExpiryDate) updateData.probationExpiryDate = probationExpiryDate;
+
+        const dateOfBirth = this.parseDateValue(this.pickRawField(data, 'dateOfBirth', 'Date of Birth', 'Date-Of-Birth'));
+        if (dateOfBirth) updateData.dateOfBirth = dateOfBirth;
+
+        const gender = this.pickField(data, 'gender', 'Gender');
+        if (gender) updateData.gender = gender;
+
+        const nationality = this.pickField(data, 'nationality', 'Nationality');
+        if (nationality) updateData.nationality = nationality;
+
+        const contactNumber = this.pickField(data, 'contactNumber', 'Contact Number');
+        if (contactNumber) updateData.contactNumber = contactNumber;
+
+        const emergencyContactNumber = this.pickField(data, 'emergencyContactNumber', 'Emergency Contact', 'Emergency Contact Number');
+        if (emergencyContactNumber) updateData.emergencyContactNumber = emergencyContactNumber;
+
+        const emergencyContactPerson = this.pickField(data, 'emergencyContactPerson', 'Emergency Person', 'Emergency Contact Person');
+        if (emergencyContactPerson) updateData.emergencyContactPerson = emergencyContactPerson;
+
+        const personalEmail = this.pickField(data, 'personalEmail', 'Personal Email');
+        if (personalEmail) updateData.personalEmail = personalEmail;
+
+        const officialEmail = this.pickField(data, 'officialEmail', 'Official Email');
+        if (officialEmail) updateData.officialEmail = officialEmail;
+
+        const area = this.pickField(data, 'area', 'Area');
+        if (area) updateData.area = area;
+
+        const currentAddress = this.pickField(data, 'currentAddress', 'Current Address');
+        if (currentAddress) updateData.currentAddress = currentAddress;
+
+        const permanentAddress = this.pickField(data, 'permanentAddress', 'Permanent Address');
+        if (permanentAddress) updateData.permanentAddress = permanentAddress;
+
+        const daysOff = this.pickField(data, 'daysOff', 'Days Off');
+        if (daysOff) updateData.daysOff = daysOff;
+
+        const reportingManager = this.pickField(data, 'reportingManager', 'Reporting Manager');
+        if (reportingManager) updateData.reportingManager = reportingManager;
+
+        const allowRemoteAttendance = this.parseYesNo(this.pickRawField(data, 'allowRemoteAttendance', 'Remote Attendance'));
+        if (allowRemoteAttendance !== undefined) updateData.allowRemoteAttendance = allowRemoteAttendance;
+
+        const overtimeApplicable = this.parseYesNo(this.pickRawField(data, 'overtimeApplicable', 'Overtime'));
+        if (overtimeApplicable !== undefined) updateData.overtimeApplicable = overtimeApplicable;
+
+        const eobi = this.parseYesNo(this.pickRawField(data, 'eobi', 'EOBI'));
+        if (eobi !== undefined) updateData.eobi = eobi;
+
+        const eobiNumber = this.pickField(data, 'eobiNumber', 'EOBI Number');
+        if (eobiNumber) updateData.eobiNumber = eobiNumber;
+
+        const providentFund = this.parseYesNo(this.pickRawField(data, 'providentFund', 'Provident Fund'));
+        if (providentFund !== undefined) updateData.providentFund = providentFund;
+
+        const salary = this.parseSalaryValue(data);
+        if (salary !== undefined) updateData.employeeSalary = salary;
+
+        const bankName = this.pickField(data, 'bankName', 'Bank Name');
+        if (bankName) updateData.bankName = bankName;
+
+        const accountNumber = this.pickField(data, 'accountNumber', 'Account Number');
+        if (accountNumber) updateData.accountNumber = accountNumber;
+
+        const accountTitle = this.pickField(data, 'accountTitle', 'Account Title');
+        if (accountTitle) updateData.accountTitle = accountTitle;
+
+        const status = this.pickField(data, 'status', 'Status');
+        if (status) updateData.status = status.toLowerCase();
+
+        if (deptId) updateData.department = { connect: { id: deptId } };
+        if (subDeptId) updateData.subDepartment = { connect: { id: subDeptId } };
+        if (desigId) updateData.designation = { connect: { id: desigId } };
+        if (gradeId) updateData.employeeGrade = { connect: { id: gradeId } };
+        if (maritalId) updateData.maritalStatus = { connect: { id: maritalId } };
+        if (empStatusId) updateData.employmentStatus = { connect: { id: empStatusId } };
+        if (locId) updateData.location = { connect: { id: locId } };
+        if (whPolicyId) updateData.workingHoursPolicy = { connect: { id: whPolicyId } };
+        if (leavesPolicyId) updateData.leavesPolicy = { connect: { id: leavesPolicyId } };
+        if (allocationId) updateData.allocation = { connect: { id: allocationId } };
+        if (resolvedCountryId) updateData.country = { connect: { id: resolvedCountryId } };
+        if (stateId) updateData.state = { connect: { id: stateId } };
+        if (cityId) updateData.city = { connect: { id: cityId } };
+
+        const passingYearRaw = this.pickField(data, 'passingYear', 'Passing Year');
+        const gradeCgpa = this.pickField(data, 'grade', 'Grade/CGPA');
+        const qualifications = qualificationId ? [
+            {
+                qualification: { connect: { id: qualificationId } },
+                institute: instituteId ? { connect: { id: instituteId } } : undefined,
+                year: passingYearRaw ? parseInt(passingYearRaw, 10) : null,
+                grade: gradeCgpa ?? null,
+                city: (cityId || existing.cityId) ? { connect: { id: cityId || existing.cityId } } : undefined,
+                state: effectiveStateId ? { connect: { id: effectiveStateId } } : undefined,
+            }
+        ] : [];
+
+        return {
+            updateData,
+            qualifications,
+            newLocationId: locId ?? undefined,
+            newCityId: cityId ?? undefined,
+            newStateId: stateId ?? undefined,
+        };
+    }
+
     private async prepareEmployeeData(record: ParsedRecord, tenantMasterData: MasterDataService, prisma: PrismaService): Promise<any> {
         const { data } = record;
 
         // Auto-fallback country if not provided or empty
-        let countryName = data.country || data.Country;
-        if (!countryName || String(countryName).trim() === '') {
-            countryName = 'Pakistan';
-        }
+        let countryName = this.pickField(data, 'country', 'Country') || 'Pakistan';
 
         let countryId = await tenantMasterData.findCountryByName(countryName);
         if (!countryId) {
@@ -407,22 +709,27 @@ export class EmployeeUploadProcessor {
             countryId = firstCountry ? firstCountry.id : null;
         }
 
+        const createLocName = this.pickField(data, 'branch', 'Branch', 'Branch/Location', 'location', 'Location');
         const [
             deptId, designationId, resolvedGradeId, maritalId, empStatusId, locId, resolvedWhPolicyId, resolvedLeavesPolicyId, allocationId,
             qualificationId, instituteId
         ] = await Promise.all([
-            tenantMasterData.getOrCreateDepartment(data.department || data.Department),
-            tenantMasterData.getOrCreateDesignation(data.designation || data.Designation),
-            tenantMasterData.getOrCreateEmployeeGrade(data.employeeGrade || data['Employee Grade'] || data['Grade'] || data['grade']),
-            tenantMasterData.getOrCreateMaritalStatus(data.maritalStatus || data['Marital Status']),
-            tenantMasterData.getOrCreateEmploymentStatus(data.employmentStatus || data['Employment Status']),
-            tenantMasterData.getOrCreateLocation(data.branch || data.Branch || data.location || data.Location),
-            tenantMasterData.getOrCreateWorkingHoursPolicy(data.workingHoursPolicy || data['Working Hours Policy'] || data['working_hours_policy'] || data['Policy']),
-            tenantMasterData.getOrCreateLeavesPolicy(data.leavesPolicy || data['Leaves Policy'] || data['leaves_policy']),
-            tenantMasterData.getOrCreateAllocation(data.allocation || data.Allocation),
-            tenantMasterData.getOrCreateQualification(data.qualification || data.Qualification),
-            tenantMasterData.getOrCreateInstitute(data.institute || data.Institute),
+            tenantMasterData.getOrCreateDepartment(this.pickField(data, 'department', 'Department') || ''),
+            tenantMasterData.getOrCreateDesignation(this.pickField(data, 'designation', 'Designation') || ''),
+            tenantMasterData.getOrCreateEmployeeGrade(this.pickField(data, 'employeeGrade', 'Employee Grade', 'Grade', 'grade') || ''),
+            tenantMasterData.getOrCreateMaritalStatus(this.pickField(data, 'maritalStatus', 'Marital Status') || ''),
+            tenantMasterData.getOrCreateEmploymentStatus(this.pickField(data, 'employmentStatus', 'Employment Status') || ''),
+            createLocName ? tenantMasterData.findLocationByName(createLocName) : Promise.resolve(null),
+            tenantMasterData.getOrCreateWorkingHoursPolicy(this.pickField(data, 'workingHoursPolicy', 'Working Hours Policy', 'working_hours_policy', 'Policy') || ''),
+            tenantMasterData.getOrCreateLeavesPolicy(this.pickField(data, 'leavesPolicy', 'Leaves Policy', 'leaves_policy') || ''),
+            tenantMasterData.getOrCreateAllocation(this.pickField(data, 'allocation', 'Allocation') || ''),
+            tenantMasterData.getOrCreateQualification(this.pickField(data, 'qualification', 'Qualification') || ''),
+            tenantMasterData.getOrCreateInstitute(this.pickField(data, 'institute', 'Institute') || ''),
         ]);
+
+        if (createLocName && !locId) {
+            throw new Error(`Location '${createLocName}' does not exist in master data.`);
+        }
 
         let gradeId = resolvedGradeId;
         if (!gradeId) {
@@ -442,9 +749,9 @@ export class EmployeeUploadProcessor {
             leavesPolicyId = firstLeaves ? firstLeaves.id : await tenantMasterData.getOrCreateLeavesPolicy('Standard Policy');
         }
 
-        const rawState = data.state || data.province || data.State || data.Province || data['State'] || data['Province/State'] || 'Sindh';
+        const rawState = this.pickField(data, 'state', 'province', 'State', 'Province', 'State/Province', 'Province/State') || 'Sindh';
         const [subDeptId, resolvedStateId] = await Promise.all([
-            tenantMasterData.getOrCreateSubDepartment(data.subDepartment || data['Sub Department'], deptId),
+            tenantMasterData.getOrCreateSubDepartment(this.pickField(data, 'subDepartment', 'Sub Department', 'Sub-Department') || '', deptId),
             countryId ? tenantMasterData.getOrCreateState(rawState, countryId) : null,
         ]);
 
@@ -454,7 +761,7 @@ export class EmployeeUploadProcessor {
             stateId = firstState ? firstState.id : null;
         }
 
-        const rawCity = data.city || data.City || data['City'] || 'Karachi';
+        const rawCity = this.pickField(data, 'city', 'City') || 'Karachi';
         let cityId = (stateId && rawCity && countryId) ? await tenantMasterData.getOrCreateCity(rawCity, stateId, countryId) : null;
         if (!cityId) {
             const firstCity = await prisma.city.findFirst();
@@ -462,40 +769,48 @@ export class EmployeeUploadProcessor {
         }
 
         // CNIC formatting and extraction
-        const rawCnic = data.cnicNumber ?? data['CNIC Number'] ?? data['CNIC'] ?? data['cnic'] ?? data['CNICNumber'] ?? '';
-        let cnicString = String(rawCnic).trim();
-        if (!cnicString || cnicString === 'undefined' || cnicString === 'null') {
-            const rowEmpId = String(data.employeeId || data.employeeID || data['Employee ID'] || record.row);
+        let cnicString = this.pickField(data, 'cnicNumber', 'CNIC Number', 'CNIC', 'cnic', 'CNICNumber') || '';
+        if (!cnicString) {
+            const rowEmpId = this.pickField(data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID') || String(record.row);
             const digitsOnly = (rowEmpId + record.row).replace(/\D/g, '').padEnd(13, '0').slice(0, 13);
             cnicString = `${digitsOnly.slice(0, 5)}-${digitsOnly.slice(5, 12)}-${digitsOnly.slice(12, 13)}`;
         }
 
+        const passingYearRaw = this.pickField(data, 'passingYear', 'Passing Year');
+        const gradeCgpa = this.pickField(data, 'grade', 'Grade/CGPA');
+        const statusVal = this.pickField(data, 'status', 'Status');
+
         return {
-            employeeName: String(data.employeeName || data['Employee Name'] || data.name || 'Unnamed Employee'),
-            fatherHusbandName: data.fatherHusbandName || data['Father / Husband Name'] || data['Father/Husband Name'] || '',
-            attendanceId: (data.attendanceId || data['Attendance ID']) ? String(data.attendanceId || data['Attendance ID']) : String(data.employeeId || data.employeeID || data['Employee ID'] || ''),
+            employeeName: this.pickField(data, 'employeeName', 'Employee Name', 'name') || 'Unnamed Employee',
+            fatherHusbandName: this.pickField(data, 'fatherHusbandName', 'Father / Husband Name', 'Father/Husband Name', 'Father/Husband') || '',
+            attendanceId: this.pickField(data, 'attendanceId', 'Attendance ID') || this.pickField(data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID') || '',
             cnicNumber: cnicString,
-            cnicExpiryDate: data.cnicExpiryDate ? new Date(data.cnicExpiryDate) : null,
-            joiningDate: data.joiningDate ? new Date(data.joiningDate) : new Date(),
-            dateOfBirth: data.dateOfBirth ? new Date(data.dateOfBirth) : null,
-            gender: data.gender || 'male',
-            contactNumber: String(data.contactNumber || data['Contact Number'] || ''),
-            personalEmail: (data.personalEmail || data['Personal Email']) ? String(data.personalEmail || data['Personal Email']).trim() : null,
-            officialEmail: (data.officialEmail || data['Official Email']) ? String(data.officialEmail || data['Official Email']).trim() : null,
-            currentAddress: data.currentAddress || data['Current Address'] || null,
-            permanentAddress: data.permanentAddress || data['Permanent Address'] || null,
-            employeeSalary: (() => {
-                const raw = data.employeeSalary ?? data['Employee Salary'] ?? data['employee_salary'] ?? data['EmployeeSalary'] ?? data['Salary'] ?? data.salary ?? data['salary'] ?? data['Compensation'] ?? data['compensation'];
-                if (raw === undefined || raw === null || raw === '') return 0;
-                // Clean formatted strings like "38,000.00" -> 38000.00
-                const cleaned = String(raw).replace(/,/g, '').trim();
-                const num = Number(cleaned);
-                return isNaN(num) ? 0 : num;
-            })(),
-            bankName: (data.bankName ?? data['Bank Name']) ? String(data.bankName ?? data['Bank Name']).trim() : null,
-            accountNumber: (data.accountNumber ?? data['Account Number']) ? String(data.accountNumber ?? data['Account Number']).trim() : null,
-            accountTitle: (data.accountTitle ?? data['Account Title']) ? String(data.accountTitle ?? data['Account Title']).trim() : null,
-            status: 'active',
+            cnicExpiryDate: this.parseDateValue(this.pickRawField(data, 'cnicExpiryDate', 'CNIC Expiry Date', 'CNIC Expiry')),
+            lifetimeCnic: this.parseYesNo(this.pickRawField(data, 'lifetimeCnic', 'Lifetime CNIC')) ?? false,
+            joiningDate: this.parseDateValue(this.pickRawField(data, 'joiningDate', 'Joining Date', 'Joining-Date')) || new Date(),
+            probationExpiryDate: this.parseDateValue(this.pickRawField(data, 'probationExpiryDate', 'Probation Expiry Date', 'Probation Expiry')),
+            dateOfBirth: this.parseDateValue(this.pickRawField(data, 'dateOfBirth', 'Date of Birth', 'Date-Of-Birth')),
+            gender: this.pickField(data, 'gender', 'Gender') || 'male',
+            contactNumber: this.pickField(data, 'contactNumber', 'Contact Number') || '',
+            emergencyContactNumber: this.pickField(data, 'emergencyContactNumber', 'Emergency Contact', 'Emergency Contact Number') ?? null,
+            emergencyContactPerson: this.pickField(data, 'emergencyContactPerson', 'Emergency Person', 'Emergency Contact Person') ?? null,
+            personalEmail: this.pickField(data, 'personalEmail', 'Personal Email') ?? null,
+            officialEmail: this.pickField(data, 'officialEmail', 'Official Email') ?? null,
+            area: this.pickField(data, 'area', 'Area') ?? null,
+            currentAddress: this.pickField(data, 'currentAddress', 'Current Address') ?? null,
+            permanentAddress: this.pickField(data, 'permanentAddress', 'Permanent Address') ?? null,
+            daysOff: this.pickField(data, 'daysOff', 'Days Off') ?? null,
+            reportingManager: this.pickField(data, 'reportingManager', 'Reporting Manager') ?? null,
+            allowRemoteAttendance: this.parseYesNo(this.pickRawField(data, 'allowRemoteAttendance', 'Remote Attendance')) ?? false,
+            overtimeApplicable: this.parseYesNo(this.pickRawField(data, 'overtimeApplicable', 'Overtime')) ?? false,
+            eobi: this.parseYesNo(this.pickRawField(data, 'eobi', 'EOBI')) ?? false,
+            eobiNumber: this.pickField(data, 'eobiNumber', 'EOBI Number') ?? null,
+            providentFund: this.parseYesNo(this.pickRawField(data, 'providentFund', 'Provident Fund')) ?? false,
+            employeeSalary: this.parseSalaryValue(data) ?? 0,
+            bankName: this.pickField(data, 'bankName', 'Bank Name') ?? null,
+            accountNumber: this.pickField(data, 'accountNumber', 'Account Number') ?? null,
+            accountTitle: this.pickField(data, 'accountTitle', 'Account Title') ?? null,
+            status: statusVal ? statusVal.toLowerCase() : 'active',
             department: deptId ? { connect: { id: deptId } } : undefined,
             subDepartment: subDeptId ? { connect: { id: subDeptId } } : undefined,
             designation: designationId ? { connect: { id: designationId } } : undefined,
@@ -509,13 +824,13 @@ export class EmployeeUploadProcessor {
             country: countryId ? { connect: { id: countryId } } : undefined,
             state: stateId ? { connect: { id: stateId } } : undefined,
             city: cityId ? { connect: { id: cityId } } : undefined,
-            nationality: data.nationality || data.Nationality || 'Pakistani',
+            nationality: this.pickField(data, 'nationality', 'Nationality') || 'Pakistani',
             qualifications: qualificationId ? [
                 {
                     qualification: { connect: { id: qualificationId } },
                     institute: instituteId ? { connect: { id: instituteId } } : undefined,
-                    year: data.passingYear || data['Passing Year'] ? parseInt(data.passingYear || data['Passing Year'], 10) : null,
-                    grade: (data.grade || data['Grade/CGPA']) ? String(data.grade || data['Grade/CGPA']) : null,
+                    year: passingYearRaw ? parseInt(passingYearRaw, 10) : null,
+                    grade: gradeCgpa ?? null,
                     city: cityId ? { connect: { id: cityId } } : undefined,
                     state: stateId ? { connect: { id: stateId } } : undefined
                 }
@@ -525,8 +840,8 @@ export class EmployeeUploadProcessor {
 
     private async checkDbUniqueness(records: ParsedRecord[], prisma: PrismaService): Promise<any[]> {
         const errors: any[] = [];
-        const emails = records.map(r => String(r.data.officialEmail || r.data['Official Email'] || '').trim()).filter(Boolean);
-        const cnics = records.map(r => String(r.data.cnicNumber || r.data['CNIC Number'] || '').trim()).filter(Boolean);
+        const emails = records.map(r => this.pickField(r.data, 'officialEmail', 'Official Email')).filter(Boolean) as string[];
+        const cnics = records.map(r => this.pickField(r.data, 'cnicNumber', 'CNIC Number', 'CNIC', 'cnic', 'CNICNumber')).filter(Boolean) as string[];
 
         if (emails.length === 0 && cnics.length === 0) return [];
 
@@ -546,9 +861,10 @@ export class EmployeeUploadProcessor {
 
         for (const record of records) {
             const data = record.data;
-            const empId = String(data.employeeId || data.employeeID || data['Employee ID'] || '');
-            const email = String(data.officialEmail || data['Official Email'] || '').trim().toLowerCase();
-            const cnic = String(data.cnicNumber || data['CNIC Number'] || '').trim();
+            const empId = this.pickField(data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID') || '';
+            const email = (this.pickField(data, 'officialEmail', 'Official Email') || '').toLowerCase();
+            const cnic = this.pickField(data, 'cnicNumber', 'CNIC Number', 'CNIC', 'cnic', 'CNICNumber') || '';
+            const empName = this.pickField(data, 'employeeName', 'Employee Name', 'name');
 
             if (email && emailConflicts.has(email) && emailConflicts.get(email) !== empId) {
                 errors.push({
@@ -557,7 +873,7 @@ export class EmployeeUploadProcessor {
                     value: email,
                     reason: ` Email is already in use by another employee `,
                     employeeId: empId,
-                    employeeName: data.employeeName || data['Employee Name']
+                    employeeName: empName
                 });
             }
 
@@ -568,11 +884,32 @@ export class EmployeeUploadProcessor {
                     value: cnic,
                     reason: ` CNIC is already registered to another employee `,
                     employeeId: empId,
-                    employeeName: data.employeeName || data['Employee Name']
+                    employeeName: empName
                 });
             }
         }
 
+        return errors;
+    }
+
+    private async checkLocationExistence(records: ParsedRecord[], tenantMasterData: MasterDataService): Promise<any[]> {
+        const errors: any[] = [];
+        for (const record of records) {
+            const locName = this.pickField(record.data, 'branch', 'Branch', 'Branch/Location', 'location', 'Location');
+            if (!locName) continue;
+
+            const locId = await tenantMasterData.findLocationByName(locName);
+            if (!locId) {
+                errors.push({
+                    row: record.row,
+                    field: 'Location',
+                    value: locName,
+                    reason: `Location '${locName}' does not exist in master data.`,
+                    employeeId: this.pickField(record.data, 'employeeId', 'employeeID', 'Employee ID', 'EmployeeID') || '',
+                    employeeName: this.pickField(record.data, 'employeeName', 'Employee Name', 'name'),
+                });
+            }
+        }
         return errors;
     }
 }
