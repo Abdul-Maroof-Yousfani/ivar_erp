@@ -229,11 +229,21 @@ function ViewEmployeeAttendanceDetailPage() {
     }
   }, [user, isAdmin]);
 
-  const { multiSelectProps } = useEmployeeDropdown({
+  const [allEmployeesMode, setAllEmployeesMode] = useState(
+    searchParams.get("allEmployees") === "true",
+  );
+
+  const { selectAllEmployees, multiSelectProps } = useEmployeeDropdown({
     departmentId: filters.department,
     subDepartmentId: filters.subDepartment,
     selectedIds: filters.employeeIds,
   });
+
+  const handleSelectAllEmployees = async () => {
+    const { ids, isAllInScope } = await selectAllEmployees();
+    setAllEmployeesMode(isAllInScope);
+    updateFilters({ employeeIds: ids });
+  };
 
   const [editingRecord, setEditingRecord] = useState<{
     rowKey: string;
@@ -526,7 +536,7 @@ function ViewEmployeeAttendanceDetailPage() {
   };
 
   const canSearch = isAdmin()
-    ? filters.employeeIds.length > 0 || filters.department !== "all"
+    ? filters.employeeIds.length > 0 || filters.department !== "all" || allEmployeesMode
     : filters.employeeIds.length > 0;
 
   const handleSearch = async () => {
@@ -549,12 +559,16 @@ function ViewEmployeeAttendanceDetailPage() {
       setCollapsedEmployees({});
       setEmployeeSearchQuery("");
 
+      const sendAllFlag = allEmployeesMode && filters.department === "all";
       const result = await getAttendances({
         employeeId:
-          filters.employeeIds.length > 0 ? filters.employeeIds.join(",") : undefined,
+          !allEmployeesMode && filters.employeeIds.length > 0
+            ? filters.employeeIds.join(",")
+            : undefined,
         departmentId: filters.department !== "all" ? filters.department : undefined,
         subDepartmentId:
           filters.subDepartment !== "all" ? filters.subDepartment : undefined,
+        allEmployees: sendAllFlag || undefined,
         dateFrom: dateRange.from,
         dateTo: dateRange.to,
       });
@@ -570,7 +584,9 @@ function ViewEmployeeAttendanceDetailPage() {
       const params = new URLSearchParams();
       if (filters.department !== "all") params.set("department", filters.department);
       if (filters.subDepartment !== "all") params.set("subDepartment", filters.subDepartment);
-      if (filters.employeeIds.length > 0) {
+      if (sendAllFlag) {
+        params.set("allEmployees", "true");
+      } else if (!allEmployeesMode && filters.employeeIds.length > 0) {
         params.set("employeeId", filters.employeeIds.join(","));
       }
       params.set("fromDate", dateRange.from.toISOString());
@@ -1312,6 +1328,7 @@ function ViewEmployeeAttendanceDetailPage() {
                       ]}
                       value={filters.department}
                       onValueChange={(value) => {
+                        setAllEmployeesMode(false);
                         updateFilters({
                           department: value || "all",
                           subDepartment: "all",
@@ -1340,6 +1357,7 @@ function ViewEmployeeAttendanceDetailPage() {
                       ]}
                       value={filters.subDepartment}
                       onValueChange={(value) => {
+                        setAllEmployeesMode(false);
                         updateFilters({
                           subDepartment: value || "all",
                           employeeIds: [],
@@ -1375,11 +1393,17 @@ function ViewEmployeeAttendanceDetailPage() {
                     <MultiSelect
                       options={multiSelectProps.options}
                       value={filters.employeeIds}
-                      onValueChange={(values) => updateFilters({ employeeIds: values })}
+                      onValueChange={(values) => {
+                        setAllEmployeesMode(false);
+                        updateFilters({ employeeIds: values });
+                      }}
                       onSearch={multiSelectProps.onSearch}
                       onLoadMore={multiSelectProps.onLoadMore}
                       hasMore={multiSelectProps.hasMore}
                       isLoading={multiSelectProps.isLoading}
+                      onSelectAll={handleSelectAllEmployees}
+                      totalCount={multiSelectProps.totalCount}
+                      isSelectingAll={multiSelectProps.isSelectingAll}
                       maxDisplayedItems={2}
                       placeholder={
                         filters.department !== "all"
@@ -1392,7 +1416,7 @@ function ViewEmployeeAttendanceDetailPage() {
                           ? "Loading employees..."
                           : "No employees found"
                       }
-                      showSelectAll={false}
+                      showSelectAll={true}
                     />
                   )}
                 </div>
@@ -1463,6 +1487,7 @@ function ViewEmployeeAttendanceDetailPage() {
               <Button
                 variant="ghost"
                 onClick={() => {
+                  setAllEmployeesMode(false);
                   setFilters({
                     department: "all",
                     subDepartment: "all",

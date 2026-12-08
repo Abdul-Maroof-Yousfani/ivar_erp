@@ -363,4 +363,32 @@ describe('AttendanceService - list (single and multiple employees)', () => {
     expect(res.data).toHaveLength(1);
     expect(res.data[0].employee.employeeId).toBe('EMP-001');
   });
+
+  it('supports allEmployees=true without employeeId or departmentId', async () => {
+    prisma.employee.findMany.mockResolvedValue([
+      {
+        id: 'emp-uuid-1',
+        employeeId: 'EMP-001',
+        employeeName: 'Alice',
+        departmentId: null,
+        subDepartmentId: null,
+        workingHoursPolicyId: null,
+        joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const res = await service.list({
+      allEmployees: true,
+      dateFrom: new Date('2026-12-01T00:00:00.000Z'),
+      dateTo: new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    expect(res.status).toBe(true);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: 'active' },
+      }),
+    );
+    expect(res.data).toHaveLength(1);
+  });
 });

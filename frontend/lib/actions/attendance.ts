@@ -39,6 +39,7 @@ export async function getAttendances(filters?: {
   employeeId?: string;
   departmentId?: string;
   subDepartmentId?: string;
+  allEmployees?: boolean;
   dateFrom?: Date | string;
   dateTo?: Date | string;
   status?: string;
@@ -48,6 +49,7 @@ export async function getAttendances(filters?: {
     if (filters?.employeeId) params.append('employeeId', filters.employeeId);
     if (filters?.departmentId) params.append('departmentId', filters.departmentId);
     if (filters?.subDepartmentId) params.append('subDepartmentId', filters.subDepartmentId);
+    if (filters?.allEmployees) params.append('allEmployees', 'true');
     if (filters?.dateFrom) {
       const date = filters.dateFrom instanceof Date 
         ? `${filters.dateFrom.getFullYear()}-${String(filters.dateFrom.getMonth() + 1).padStart(2, '0')}-${String(filters.dateFrom.getDate()).padStart(2, '0')}`

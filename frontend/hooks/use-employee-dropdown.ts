@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useDebounce } from "@/hooks/use-debounce";
 import {
   getEmployeesForDropdown,
+  getAllEmployeesForDropdown,
   type EmployeeDropdownOption,
 } from "@/lib/actions/employee";
 import type { MultiSelectOption } from "@/components/ui/multi-select";
@@ -36,6 +37,7 @@ export function useEmployeeDropdown({
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [isSelectingAll, setIsSelectingAll] = useState(false);
   const [totalCount, setTotalCount] = useState(0);
   const filterKeyRef = useRef("");
 
@@ -135,6 +137,55 @@ export function useEmployeeDropdown({
     }
   };
 
+  const selectAllEmployees = async (): Promise<{
+    ids: string[];
+    isAllInScope: boolean;
+  }> => {
+    let matchedIds: string[];
+    if (!hasMore) {
+      matchedIds = searchResults.map((emp) => emp.id);
+    } else {
+      setIsSelectingAll(true);
+      try {
+        const result = await getAllEmployeesForDropdown({
+          departmentId: normalizedDepartmentId,
+          subDepartmentId: normalizedSubDepartmentId,
+          search: debouncedSearch || undefined,
+          providentFund: providentFundOnly || undefined,
+        });
+
+        if (result.status && result.data) {
+          setKnownEmployees((prev) => {
+            const next = new Map(prev);
+            result.data!.forEach((emp) => next.set(emp.id, emp));
+            return next;
+          });
+          matchedIds = result.data.map((emp) => emp.id);
+        } else {
+          if (result.message) toast.error(result.message);
+          matchedIds = searchResults.map((emp) => emp.id);
+        }
+      } catch (error) {
+        console.error("Error selecting all employees:", error);
+        toast.error("Failed to select all employees");
+        matchedIds = searchResults.map((emp) => emp.id);
+      } finally {
+        setIsSelectingAll(false);
+      }
+    }
+
+    if (debouncedSearch) {
+      return {
+        ids: Array.from(new Set([...selectedIds, ...matchedIds])),
+        isAllInScope: false,
+      };
+    }
+    return {
+      ids: matchedIds,
+      isAllInScope: true,
+    };
+  };
+
   const getEmployee = (id: string) => knownEmployees.get(id);
 
   const isInitialLoading = loading && page === 1 && searchResults.length === 0;
@@ -145,15 +196,19 @@ export function useEmployeeDropdown({
     totalCount,
     loading,
     isInitialLoading,
+    isSelectingAll,
     hasMore,
     getEmployee,
     knownEmployees,
+    selectAllEmployees,
     multiSelectProps: {
       options,
       onSearch: setSearchInput,
       onLoadMore: handleLoadMore,
       hasMore,
       isLoading: loading,
+      totalCount,
+      isSelectingAll,
     },
   };
 }

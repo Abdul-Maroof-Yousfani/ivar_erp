@@ -18,6 +18,7 @@ export class AttendanceService {
     employeeId?: string;
     departmentId?: string;
     subDepartmentId?: string;
+    allEmployees?: boolean;
     dateFrom?: Date;
     dateTo?: Date;
     status?: string;
@@ -33,9 +34,9 @@ export class AttendanceService {
         (filters?.subDepartmentId && filters.subDepartmentId !== 'all'),
     );
 
-    // If employee(s) or department filter and date range are provided, generate merged daily calendars
+    // If employee(s), allEmployees, or department filter and date range are provided, generate merged daily calendars
     if (
-      (employeeIds.length > 0 || hasDepartmentFilter) &&
+      (employeeIds.length > 0 || hasDepartmentFilter || filters?.allEmployees) &&
       filters?.dateFrom &&
       filters?.dateTo
     ) {

@@ -59,6 +59,7 @@ export class AttendanceController {
   @ApiQuery({ name: 'employeeId', required: false })
   @ApiQuery({ name: 'departmentId', required: false })
   @ApiQuery({ name: 'subDepartmentId', required: false })
+  @ApiQuery({ name: 'allEmployees', required: false })
   @ApiQuery({ name: 'dateFrom', required: false })
   @ApiQuery({ name: 'dateTo', required: false })
   @ApiQuery({ name: 'status', required: false })
@@ -66,6 +67,7 @@ export class AttendanceController {
     @Query('employeeId') employeeId?: string,
     @Query('departmentId') departmentId?: string,
     @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('allEmployees') allEmployees?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
     @Query('status') status?: string,
@@ -74,6 +76,7 @@ export class AttendanceController {
       employeeId,
       departmentId,
       subDepartmentId,
+      allEmployees: allEmployees === 'true',
       dateFrom: dateFrom ? new Date(dateFrom) : undefined,
       dateTo: dateTo ? new Date(dateTo) : undefined,
       status,
