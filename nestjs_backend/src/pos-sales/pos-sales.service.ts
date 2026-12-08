@@ -11,6 +11,7 @@ import {
   CreatePosSalesOrderDto,
   CreateSalesOrderDto,
 } from './dto/create-sales-order.dto';
+import { ReconcileOmsOrderDto } from './dto/reconcile-oms-order.dto';
 import { StockLedgerService } from '../warehouse/stock-ledger/stock-ledger.service';
 import { MovementType, Prisma } from '@prisma/client';
 import { FbrService } from './fbr.service';
@@ -193,13 +194,12 @@ export class PosSalesService implements OnModuleInit {
   }
 
   // ─── Lookup items by barcode / SKU (for POS scanner) ──────────────
-  async lookupItem(query: string, locationId: string) {
+  async lookupItem(query: string, locationId: string, includeAll = false) {
     const searchTerm = query.trim();
     if (!searchTerm)
       return { status: false, message: 'Search query is required' };
 
-    // ── Step 1: text-match items first (selective, small result set) ──
-    // Exact matches on barCode/sku/itemId are boosted by ordering them first.
+    // ── Step 1: text-match items first (exact barCode match prioritized) ──
     const items = await this.prisma.item.findMany({
       where: {
         isActive: true,
@@ -212,7 +212,7 @@ export class PosSalesService implements OnModuleInit {
           { description: { contains: searchTerm, mode: 'insensitive' } },
         ],
       },
-      take: 20,
+      take: 25,
       include: {
         brand: true,
         size: true,
@@ -222,9 +222,23 @@ export class PosSalesService implements OnModuleInit {
 
     if (!items.length) return { status: true, data: [] };
 
-    // ── Step 2: check stock only for the matched items (≤20 IDs) ──
-    // Single enrichForPos call handles both ledger + inventoryItem fallback.
+    // Prioritize exact barcode matches at the top
+    const termLower = searchTerm.toLowerCase();
+    items.sort((a, b) => {
+      const aExactBc = (a.barCode || '').toLowerCase() === termLower ? 1 : 0;
+      const bExactBc = (b.barCode || '').toLowerCase() === termLower ? 1 : 0;
+      if (aExactBc !== bExactBc) return bExactBc - aExactBc;
+      const aStartsBc = (a.barCode || '').toLowerCase().startsWith(termLower) ? 1 : 0;
+      const bStartsBc = (b.barCode || '').toLowerCase().startsWith(termLower) ? 1 : 0;
+      return bStartsBc - aStartsBc;
+    });
+
+    // ── Step 2: check stock only for the matched items ──
     const enriched = await this.enrichForPos(items, locationId);
+
+    if (includeAll) {
+      return { status: true, data: enriched };
+    }
 
     // Return only items that are actually in stock at this location
     return { status: true, data: enriched.filter((i) => i.stockQty > 0) };
@@ -1370,6 +1384,14 @@ export class PosSalesService implements OnModuleInit {
       };
     }
 
+    if (order.isRedFlagged) {
+      return {
+        status: false,
+        message:
+          'Order has a Red Flag item mismatch. Please fix & reconcile items before submitting to FBR.',
+      };
+    }
+
     const itemsData = order.items.map((i) => ({
       itemId: i.itemId,
       quantity: Number(i.quantity),
@@ -1447,6 +1469,7 @@ export class PosSalesService implements OnModuleInit {
 
     const whereCondition: Prisma.SalesOrderWhereInput = {
       status: { notIn: ['hold', 'hold_expired', 'hold_cancelled'] },
+      isRedFlagged: false,
       OR: [
         { fbrStatus: { not: 'SYNCED' } },
         { fbrInvoiceNumber: null },
@@ -1537,6 +1560,7 @@ export class PosSalesService implements OnModuleInit {
 
     const whereCondition: Prisma.SalesOrderWhereInput = {
       status: { notIn: ['hold', 'hold_expired', 'hold_cancelled'] },
+      isRedFlagged: false,
       OR: [
         { fbrStatus: { not: 'SYNCED' } },
         { fbrInvoiceNumber: null },
@@ -2195,6 +2219,7 @@ export class PosSalesService implements OnModuleInit {
       search?: string;
       merchantId?: string;
       paymentMethod?: string;
+      redFlaggedOnly?: boolean;
     },
     locationId?: string | string[],
   ) {
@@ -2225,6 +2250,12 @@ export class PosSalesService implements OnModuleInit {
 
     if (filters?.paymentMethod) {
       where.paymentMethod = filters.paymentMethod;
+    }
+
+    const baseWhereWithoutRedFlag = { ...where };
+
+    if (filters?.redFlaggedOnly) {
+      where.isRedFlagged = true;
     }
 
     // ── Handle search (by order/return/refund/claim/fbr number, customer, item barcode/SKU) ──
@@ -2288,7 +2319,7 @@ export class PosSalesService implements OnModuleInit {
     //     where.cashierUserId = user.id;
     // }
 
-    const [rawOrders, total] = await Promise.all([
+    const [rawOrders, total, redFlagCount] = await Promise.all([
       this.prisma.salesOrder.findMany({
         where,
         skip,
@@ -2344,6 +2375,12 @@ export class PosSalesService implements OnModuleInit {
         },
       }),
       this.prisma.salesOrder.count({ where }),
+      this.prisma.salesOrder.count({
+        where: {
+          ...baseWhereWithoutRedFlag,
+          isRedFlagged: true,
+        },
+      }),
     ]);
 
     // ── Fetch returned quantities for ALL orders ──
@@ -2628,7 +2665,13 @@ export class PosSalesService implements OnModuleInit {
     return {
       status: true,
       data: orders,
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        redFlagCount,
+      },
     };
   }
 
@@ -3891,6 +3934,7 @@ export class PosSalesService implements OnModuleInit {
     reason?: string,
     returnLocationId?: string,
     ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+    freeShippingOnShopify?: boolean,
   ) {
     try {
       const result = await this.prisma.$transaction(async (tx) => {
@@ -4335,6 +4379,17 @@ export class PosSalesService implements OnModuleInit {
         // ── Generate Exchange Voucher for refund amount ──
         let exchangeVoucher: any = null;
         if (totalRefundAmount > 0) {
+          let allowFreeShipping = false;
+          if (freeShippingOnShopify && effectiveLocationId) {
+            const returnLoc = await tx.location.findUnique({
+              where: { id: effectiveLocationId },
+              select: { code: true, shortCode: true, name: true },
+            });
+            const codeLower = (returnLoc?.code || returnLoc?.shortCode || '').toLowerCase();
+            const nameLower = (returnLoc?.name || '').toLowerCase();
+            allowFreeShipping = codeLower.includes('oms') || nameLower.includes('order management');
+          }
+
           const voucherResult = await this.voucherService.issueExchangeVoucher(
             {
               faceValue: Math.round(totalRefundAmount * 100) / 100,
@@ -4342,7 +4397,8 @@ export class PosSalesService implements OnModuleInit {
               issuedByLocationId: effectiveLocationId || order.locationId || '',
               issuedByUserId: ctx?.userId,
               customerId: order.customerId || undefined,
-              expiresInDays: 30,
+              expiresInDays: allowFreeShipping ? undefined : 30,
+              freeShippingOnShopify: allowFreeShipping,
             },
             ctx,
           );
@@ -4444,6 +4500,8 @@ export class PosSalesService implements OnModuleInit {
                 code: exchangeVoucher.code,
                 faceValue: exchangeVoucher.faceValue,
                 expiresAt: exchangeVoucher.expiresAt,
+                freeShippingOnShopify: Boolean(exchangeVoucher.freeShippingOnShopify),
+                freeShippingCode: exchangeVoucher.shopifyFreeShippingCode || null,
               }
             : null,
           isCrossLocation: !!(
@@ -4632,13 +4690,13 @@ export class PosSalesService implements OnModuleInit {
           );
         }
 
-        const exchangeVoucher = posReturn.voucherCode
+        const exchangeVoucherRaw = posReturn.voucherCode
           ? await this.prisma.voucher.findFirst({
               where: {
                 code: posReturn.voucherCode,
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true },
+              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
             })
           : await this.prisma.voucher.findFirst({
               where: {
@@ -4646,9 +4704,18 @@ export class PosSalesService implements OnModuleInit {
                 voucherType: 'EXCHANGE',
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true },
+              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
               orderBy: { createdAt: 'desc' },
             });
+        const exchangeVoucher = exchangeVoucherRaw
+          ? {
+              code: exchangeVoucherRaw.code,
+              faceValue: exchangeVoucherRaw.faceValue,
+              expiresAt: exchangeVoucherRaw.expiresAt,
+              freeShippingOnShopify: Boolean(exchangeVoucherRaw.freeShippingOnShopify),
+              freeShippingCode: exchangeVoucherRaw.shopifyFreeShippingCode || null,
+            }
+          : undefined;
 
         return {
           status: true,
@@ -4885,7 +4952,7 @@ export class PosSalesService implements OnModuleInit {
         );
       }
 
-      const exchangeVoucher =
+      const exchangeVoucherRaw =
         type === 'refund'
           ? null
           : await this.prisma.voucher.findFirst({
@@ -4894,9 +4961,18 @@ export class PosSalesService implements OnModuleInit {
                 voucherType: 'EXCHANGE',
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true },
+              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
               orderBy: { createdAt: 'desc' },
             });
+      const exchangeVoucher = exchangeVoucherRaw
+        ? {
+            code: exchangeVoucherRaw.code,
+            faceValue: exchangeVoucherRaw.faceValue,
+            expiresAt: exchangeVoucherRaw.expiresAt,
+            freeShippingOnShopify: Boolean(exchangeVoucherRaw.freeShippingOnShopify),
+            freeShippingCode: exchangeVoucherRaw.shopifyFreeShippingCode || null,
+          }
+        : undefined;
 
       const totalRefundAmt = enrichedItems.reduce(
         (sum, item) => sum + (item.refundAmount || 0),
@@ -7308,6 +7384,396 @@ export class PosSalesService implements OnModuleInit {
         status: true,
         data: updated,
         message: 'Tender updated successfully',
+      };
+    } catch (error: any) {
+      return { status: false, message: error.message };
+    }
+  }
+
+  // ─── Get live Shopify / Courierify reference for an OMS order ─────
+  async getOmsShopifyReference(orderId: string) {
+    const order = await this.prisma.salesOrder.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true,
+        orderNumber: true,
+        referenceNumber: true,
+        notes: true,
+        courierifySnapshot: true,
+      },
+    });
+    if (!order) {
+      return { status: false, message: 'Sales order not found' };
+    }
+
+    const courierifyService = this.getCourierifyService();
+    if (!courierifyService) {
+      return {
+        status: false,
+        message: 'Courierify service is unavailable',
+      };
+    }
+
+    const ref = order.referenceNumber || order.orderNumber;
+    const reference = await courierifyService.getShopifyOrderReference(ref);
+    return {
+      status: true,
+      data: reference,
+    };
+  }
+
+  // ─── Reconcile / Edit OMS Courierify Order & Sync TR/STN ──────────
+  async reconcileOmsOrder(
+    orderId: string,
+    dto: ReconcileOmsOrderDto,
+    ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    const courierifyService = this.getCourierifyService();
+    if (!courierifyService) {
+      return { status: false, message: 'Courierify service is unavailable' };
+    }
+
+    try {
+      const result = await this.prisma.$transaction(
+        async (tx) => {
+          const order = await tx.salesOrder.findUnique({
+            where: { id: orderId },
+            include: {
+              items: {
+                include: {
+                  item: {
+                    select: {
+                      id: true,
+                      sku: true,
+                      barCode: true,
+                      description: true,
+                    },
+                  },
+                },
+              },
+              claims: { select: { id: true } },
+              returns: { select: { id: true } },
+              voucherRedemptions: { select: { id: true, amountUsed: true } },
+            },
+          });
+
+          if (!order) throw new Error('Sales order not found');
+
+          const isCourierifyOrder =
+            order.notes?.includes('Source: Courierify') ||
+            Boolean(order.referenceNumber);
+          if (!isCourierifyOrder) {
+            throw new Error(
+              'Only OMS / Courierify orders can be reconciled via this flow',
+            );
+          }
+
+          if (order.fbrStatus === 'SYNCED' || order.fbrInvoiceNumber) {
+            throw new Error(
+              'Order is already fiscalized with FBR and cannot have its items edited',
+            );
+          }
+
+          if ((order.returns?.length || 0) > 0) {
+            throw new Error(
+              'Order already has a POS return recorded and cannot be edited here',
+            );
+          }
+
+          if ((order.claims?.length || 0) > 0) {
+            throw new Error(
+              'Order has warranty claims linked and cannot be edited here',
+            );
+          }
+
+          const requestedItemIds = Array.from(
+            new Set(dto.items.map((i) => i.itemId)),
+          );
+          const dbItems = await tx.item.findMany({
+            where: { id: { in: requestedItemIds }, isActive: true },
+            select: {
+              id: true,
+              sku: true,
+              barCode: true,
+              description: true,
+              taxRate1: true,
+              hsCodeStr: true,
+              hsCode: { select: { hsCode: true } },
+            },
+          });
+          const itemMap = new Map(dbItems.map((it) => [it.id, it]));
+
+          for (const line of dto.items) {
+            if (!itemMap.has(line.itemId)) {
+              throw new Error(`ERP Item ${line.itemId} not found or inactive`);
+            }
+          }
+
+          // Parse existing notes for fallback delivery charges / discount if omitted
+          const dcMatch = order.notes?.match(
+            /Delivery Charges:\s*Rs\.?\s*([\d.,]+)/i,
+          );
+          const existingDc =
+            dcMatch && dcMatch[1]
+              ? parseFloat(dcMatch[1].replace(/,/g, '')) || 0
+              : 0;
+          const discMatch = order.notes?.match(
+            /Discount:\s*Rs\.?\s*([\d.,]+)/i,
+          );
+          const existingPromoDisc =
+            discMatch && discMatch[1]
+              ? parseFloat(discMatch[1].replace(/,/g, '')) || 0
+              : 0;
+
+          const deliveryCharges =
+            dto.deliveryCharges !== undefined
+              ? Number(dto.deliveryCharges)
+              : existingDc;
+          const promoDiscountGross =
+            dto.promoDiscountGross !== undefined
+              ? Number(dto.promoDiscountGross)
+              : existingPromoDisc;
+
+          const resolvedLines = dto.items.map((line) => {
+            const matched = itemMap.get(line.itemId)!;
+            const qty = Math.max(1, Math.round(Number(line.quantity)));
+            const retailPrice = Number(line.unitPrice);
+            const taxRate = Number(matched.taxRate1 || 18);
+            const taxDivisor = 1 + taxRate / 100;
+            return {
+              item: matched,
+              qty,
+              retailPrice,
+              taxRate,
+              taxDivisor,
+              lineGross: retailPrice * qty,
+            };
+          });
+
+          const {
+            orderSubtotalWOST,
+            orderDiscountWOST,
+            orderTaxAmount,
+            orderGrandTotal,
+            orderItemsData,
+          } = courierifyService.buildOrderItemsFinancials(
+            resolvedLines,
+            promoDiscountGross,
+          );
+
+          const rawVoucher =
+            dto.voucherAmount !== undefined
+              ? Number(dto.voucherAmount)
+              : Number(order.voucherAmount || 0);
+          const voucherAmount = Math.min(rawVoucher, orderGrandTotal);
+
+          const rawTotalOrderAmount = orderGrandTotal + deliveryCharges;
+          const totalOrderAmount =
+            Math.abs(rawTotalOrderAmount - Math.round(rawTotalOrderAmount)) <=
+            0.05
+              ? Math.round(rawTotalOrderAmount)
+              : Math.round(rawTotalOrderAmount * 100) / 100;
+
+          // Preserve advance / prepaid card payment, recompute COD remaining when unpaid/partial
+          const currentCard = Number(order.cardAmount || 0);
+          let nextCash = Number(order.cashAmount || 0);
+          let nextCard = currentCard;
+          let nextTenderType = order.tenderType || 'cash';
+          let nextPaymentStatus = order.paymentStatus || 'unpaid';
+
+          if (order.paymentStatus === 'paid' && currentCard > 0 && nextCash === 0) {
+            nextCard = Math.max(0, Number((totalOrderAmount - voucherAmount).toFixed(2)));
+            nextTenderType = nextCard > 0 ? 'card' : voucherAmount > 0 ? 'voucher' : 'card';
+          } else {
+            const advMatch = order.notes?.match(
+              /Advance Paid:\s*Rs\.?\s*([\d.,]+)/i,
+            );
+            const advancePaid = advMatch
+              ? parseFloat(advMatch[1].replace(/,/g, '')) || 0
+              : currentCard;
+            nextCard = advancePaid;
+            nextCash = Math.max(
+              0,
+              Number((totalOrderAmount - voucherAmount - advancePaid).toFixed(2)),
+            );
+            if (advancePaid > 0 && nextCash > 0) {
+              nextTenderType = 'split';
+              nextPaymentStatus = 'partially_paid';
+            } else if (advancePaid > 0) {
+              nextTenderType = 'card';
+              nextPaymentStatus = 'paid';
+            } else {
+              nextTenderType = nextCash > 0 ? 'cash' : voucherAmount > 0 ? 'voucher' : 'cash';
+              nextPaymentStatus = order.status === 'delivered' ? 'paid' : 'unpaid';
+            }
+          }
+
+          // Replace SalesOrderItem rows
+          await tx.salesOrderItem.deleteMany({
+            where: { salesOrderId: order.id },
+          });
+          await tx.salesOrderItem.createMany({
+            data: orderItemsData.map((it) => ({
+              salesOrderId: order.id,
+              itemId: it.itemId,
+              quantity: it.quantity,
+              unitPrice: new Prisma.Decimal(it.unitPrice),
+              discountPercent: new Prisma.Decimal(it.discountPercent),
+              discountAmount: new Prisma.Decimal(it.discountAmount),
+              taxPercent: new Prisma.Decimal(it.taxPercent),
+              taxAmount: new Prisma.Decimal(it.taxAmount),
+              lineTotal: new Prisma.Decimal(it.lineTotal),
+            })),
+          });
+
+          // Sync linked TR/STNs + StockLedger + InventoryItem
+          const stnSync = await courierifyService.syncReconciledOrderStnTx(tx, {
+            salesOrder: order,
+            reconciledItems: orderItemsData.map((it) => ({
+              itemId: it.itemId,
+              quantity: it.quantity,
+            })),
+            reconciledByUserId: ctx?.userId,
+          });
+
+          // Update notes cleanly
+          let updatedNotes = order.notes || '';
+          if (/Total Order:\s*Rs\.?\s*[\d.,]+/i.test(updatedNotes)) {
+            updatedNotes = updatedNotes.replace(
+              /Total Order:\s*Rs\.?\s*[\d.,]+/i,
+              `Total Order: Rs. ${totalOrderAmount}`,
+            );
+          } else {
+            updatedNotes = `${updatedNotes} | Total Order: Rs. ${totalOrderAmount}`.trim();
+          }
+
+          if (/COD to Collect:\s*Rs\.?\s*[\d.,]+/i.test(updatedNotes)) {
+            updatedNotes = updatedNotes.replace(
+              /COD to Collect:\s*Rs\.?\s*[\d.,]+/i,
+              `COD to Collect: Rs. ${nextCash}`,
+            );
+          } else {
+            updatedNotes = `${updatedNotes} | COD to Collect: Rs. ${nextCash}`.trim();
+          }
+
+          if (deliveryCharges > 0) {
+            if (/Delivery Charges:\s*Rs\.?\s*[\d.,]+/i.test(updatedNotes)) {
+              updatedNotes = updatedNotes.replace(
+                /Delivery Charges:\s*Rs\.?\s*[\d.,]+/i,
+                `Delivery Charges: Rs. ${deliveryCharges}`,
+              );
+            } else {
+              updatedNotes = `${updatedNotes} | Delivery Charges: Rs. ${deliveryCharges}`.trim();
+            }
+          }
+
+          if (stnSync.createdStn && !updatedNotes.includes(stnSync.createdStn)) {
+            updatedNotes = `${updatedNotes} | STN: ${stnSync.createdStn}`;
+          }
+
+          const dateTag = new Date().toISOString().slice(0, 10);
+          const customNote = dto.resolutionNote ? ` (${dto.resolutionNote})` : '';
+          const stnInfo =
+            stnSync.updatedStns.length > 0
+              ? ` | TR/STN: ${stnSync.updatedStns.join(', ')}`
+              : '';
+          updatedNotes = `${updatedNotes} | [RECONCILED ${dateTag}] ${order.items.length} -> ${orderItemsData.length} lines, Total: Rs. ${totalOrderAmount}${stnInfo}${customNote}`.trim();
+
+          const shouldClear = dto.clearRedFlag !== false;
+          const updatedOrder = await tx.salesOrder.update({
+            where: { id: order.id },
+            data: {
+              subtotal: new Prisma.Decimal(orderSubtotalWOST),
+              discountAmount: new Prisma.Decimal(orderDiscountWOST),
+              taxAmount: new Prisma.Decimal(orderTaxAmount),
+              grandTotal: new Prisma.Decimal(totalOrderAmount),
+              voucherAmount:
+                voucherAmount > 0 ? new Prisma.Decimal(voucherAmount) : null,
+              tenderType: nextTenderType,
+              cashAmount: nextCash > 0 ? new Prisma.Decimal(nextCash) : null,
+              cardAmount: nextCard > 0 ? new Prisma.Decimal(nextCard) : null,
+              paymentStatus: nextPaymentStatus,
+              notes: updatedNotes,
+              ...(shouldClear
+                ? {
+                    isRedFlagged: false,
+                    redFlagReason: null,
+                    redFlagResolvedAt: new Date(),
+                    redFlagResolvedById: ctx?.userId || null,
+                  }
+                : {}),
+            },
+            include: {
+              items: {
+                include: {
+                  item: {
+                    include: { size: true, color: true },
+                  },
+                },
+              },
+            },
+          });
+
+          return {
+            updatedOrder,
+            previousItemCount: order.items.length,
+            previousGrandTotal: Number(order.grandTotal),
+            updatedStns: stnSync.updatedStns,
+            createdStn: stnSync.createdStn,
+          };
+        },
+        { maxWait: 20000, timeout: 60000 },
+      );
+
+      runInBackground(
+        'Reconcile OMS Order',
+        this.activityLogs.log({
+          userId: ctx?.userId,
+          action: 'update',
+          module: 'pos-sales',
+          entity: 'SalesOrder',
+          entityId: orderId,
+          description: `Reconciled OMS order ${result.updatedOrder.orderNumber} (Items: ${result.previousItemCount} -> ${result.updatedOrder.items.length}, TR/STN: ${result.updatedStns.join(', ') || 'None'})`,
+          oldValues: JSON.stringify({
+            itemCount: result.previousItemCount,
+            grandTotal: result.previousGrandTotal,
+          }),
+          newValues: JSON.stringify({
+            itemCount: result.updatedOrder.items.length,
+            grandTotal: Number(result.updatedOrder.grandTotal),
+            updatedStns: result.updatedStns,
+          }),
+          ipAddress: ctx?.ipAddress,
+          userAgent: ctx?.userAgent,
+          status: 'success',
+        }),
+      );
+
+      // Optional FBR sync once red flag is cleared and order is dispatched/delivered
+      let fbrSynced = false;
+      if (
+        dto.triggerFbrSync &&
+        !result.updatedOrder.isRedFlagged &&
+        ['booked', 'delivered', 'completed'].includes(
+          String(result.updatedOrder.status || '').toLowerCase(),
+        )
+      ) {
+        const fbrRes = await this.retryFbrSync(orderId).catch(() => null);
+        fbrSynced = Boolean(fbrRes?.status && fbrRes?.data?.fbrInvoiceNumber);
+      }
+
+      return {
+        status: true,
+        data: {
+          order: result.updatedOrder,
+          updatedStns: result.updatedStns,
+          createdStn: result.createdStn,
+          fbrSynced,
+        },
+        message:
+          result.updatedStns.length > 0
+            ? `Order ${result.updatedOrder.orderNumber} & TR/STN (${result.updatedStns.join(', ')}) reconciled successfully`
+            : `Order ${result.updatedOrder.orderNumber} reconciled successfully`,
       };
     } catch (error: any) {
       return { status: false, message: error.message };
