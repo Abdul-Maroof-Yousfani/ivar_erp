@@ -1008,6 +1008,86 @@ export class ShopifyService {
     }
   }
 
+  /**
+   * Fetch Shopify ProductVariant barcodes for a list of variant IDs via REST/GraphQL.
+   * Needed because Shopify Order REST line_items omit `barcode` on the line itself.
+   */
+  async getVariantBarcodes(
+    variantIds: Array<string | number>,
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    const uniqueIds = Array.from(
+      new Set(
+        variantIds
+          .filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
+          .map((v) => String(v).trim()),
+      ),
+    );
+    if (uniqueIds.length === 0 || !this.shopDomain) return result;
+
+    try {
+      const gids = uniqueIds.map((id) =>
+        id.startsWith('gid://') ? id : `gid://shopify/ProductVariant/${id}`,
+      );
+      const data = await this.graphql<{
+        nodes: Array<{ id: string; barcode?: string | null } | null>;
+      }>(
+        `query getVariantBarcodes($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on ProductVariant {
+              id
+              barcode
+            }
+          }
+        }`,
+        { ids: gids },
+      );
+
+      if (Array.isArray(data?.nodes)) {
+        for (const node of data.nodes) {
+          if (node?.id && node.barcode) {
+            const numericId = node.id.split('/').pop() || node.id;
+            result.set(numericId, String(node.barcode).trim());
+            result.set(node.id, String(node.barcode).trim());
+          }
+        }
+        if (result.size > 0) return result;
+      }
+    } catch (err: any) {
+      this.logger.debug(
+        `[Shopify] GraphQL getVariantBarcodes fallback to REST: ${err.message}`,
+      );
+    }
+
+    // REST fallback per variant ID
+    try {
+      const token = await this.getAccessToken();
+      await Promise.all(
+        uniqueIds.map(async (vid) => {
+          const cleanVid = vid.includes('/') ? vid.split('/').pop() || vid : vid;
+          try {
+            const res = await fetch(`${this.baseUrl}/variants/${cleanVid}.json`, {
+              headers: { 'X-Shopify-Access-Token': token },
+            });
+            if (res.ok) {
+              const json: any = await res.json();
+              const bc = json?.variant?.barcode;
+              if (bc) {
+                result.set(cleanVid, String(bc).trim());
+              }
+            }
+          } catch {
+            // ignore single variant failure
+          }
+        }),
+      );
+    } catch (err: any) {
+      this.logger.warn(`[Shopify] REST variant barcode lookup error: ${err.message}`);
+    }
+
+    return result;
+  }
+
   async getOrder(orderIdOrName: string): Promise<any> {
     if (!this.shopDomain) return null;
     try {

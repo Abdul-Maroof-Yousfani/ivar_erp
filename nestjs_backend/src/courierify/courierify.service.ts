@@ -1012,9 +1012,617 @@ export class CourierifyService {
   }
 
   /**
+   * Match Courierify / Shopify line items strictly against ERP Item.barCode.
+   * Never falls back to Item.sku so shared style SKUs cannot silently pick a wrong variant.
+   */
+  async matchOrderLinesByBarcode(rawLines: any[]): Promise<{
+    matchedEntries: Array<{ line: any; matched: any; qty: number }>;
+    unmatchedLines: Array<{
+      title: string | null;
+      variantTitle: string | null;
+      sku: string | null;
+      barcode: string | null;
+      quantity: number;
+      unitPrice: number | null;
+      reason: string;
+    }>;
+  }> {
+    const candidateBarcodes = Array.from(
+      new Set(
+        rawLines
+          .flatMap((l: any) => {
+            const explicitBc =
+              l?.barcode || l?.barCode || l?.item_barcode || l?.variant_barcode;
+            return explicitBc ? [explicitBc] : l?.sku ? [l.sku] : [];
+          })
+          .filter(Boolean)
+          .map((s: any) => String(s).trim()),
+      ),
+    );
+
+    const matchedItems =
+      candidateBarcodes.length > 0
+        ? await this.prisma.item.findMany({
+            where: {
+              isActive: true,
+              barCode: { in: candidateBarcodes, mode: 'insensitive' },
+            },
+            select: {
+              id: true,
+              itemId: true,
+              sku: true,
+              barCode: true,
+              description: true,
+              unitPrice: true,
+              unitCost: true,
+              taxRate1: true,
+              hsCodeStr: true,
+              hsCode: { select: { hsCode: true } },
+              size: { select: { name: true } },
+              color: { select: { name: true } },
+            },
+          })
+        : [];
+
+    const itemLookupByBarcode = new Map<string, any>();
+    for (const it of matchedItems) {
+      if (it.barCode) {
+        itemLookupByBarcode.set(it.barCode.toLowerCase().trim(), it);
+      }
+    }
+
+    const matchedEntries: Array<{ line: any; matched: any; qty: number }> = [];
+    const unmatchedLines: Array<{
+      title: string | null;
+      variantTitle: string | null;
+      sku: string | null;
+      barcode: string | null;
+      quantity: number;
+      unitPrice: number | null;
+      reason: string;
+    }> = [];
+
+    for (const line of rawLines) {
+      const explicitBarcode =
+        line?.barcode ||
+        line?.barCode ||
+        line?.item_barcode ||
+        line?.variant_barcode;
+      const barcodeKey = explicitBarcode
+        ? String(explicitBarcode).toLowerCase().trim()
+        : null;
+      const skuKey = line?.sku ? String(line.sku).toLowerCase().trim() : null;
+
+      // Strict barcode match against Item.barCode (only try sku against Item.barCode if explicit barcode absent)
+      let matched = barcodeKey ? itemLookupByBarcode.get(barcodeKey) : null;
+      if (!matched && !barcodeKey && skuKey) {
+        matched = itemLookupByBarcode.get(skuKey);
+      }
+
+      const qty = Number(line?.quantity ?? line?.current_quantity ?? 1) || 1;
+      if (!matched) {
+        unmatchedLines.push({
+          title: line?.title || line?.name || null,
+          variantTitle: line?.variantTitle || line?.variant_title || null,
+          sku: line?.sku ? String(line.sku).trim() : null,
+          barcode: explicitBarcode ? String(explicitBarcode).trim() : null,
+          quantity: qty,
+          unitPrice:
+            line?.unitPrice !== undefined && line?.unitPrice !== null
+              ? Number(line.unitPrice)
+              : line?.price !== undefined && line?.price !== null
+                ? Number(line.price)
+                : null,
+          reason: explicitBarcode
+            ? 'BARCODE_NOT_FOUND_IN_ERP'
+            : 'MISSING_BARCODE',
+        });
+        continue;
+      }
+
+      matchedEntries.push({
+        line,
+        matched,
+        qty,
+      });
+    }
+
+    return { matchedEntries, unmatchedLines };
+  }
+
+  /**
+   * Evaluate whether a Courierify OMS order should be red-flagged based on items.count,
+   * total quantity, and skipped/unmatched barcode lines.
+   */
+  evaluateRedFlag(params: {
+    orderData: any;
+    rawLines: any[];
+    matchedEntries: Array<{ line: any; matched: any; qty: number }>;
+    unmatchedLines: Array<{
+      title: string | null;
+      variantTitle: string | null;
+      sku: string | null;
+      barcode: string | null;
+      quantity: number;
+      unitPrice: number | null;
+      reason: string;
+    }>;
+  }) {
+    const { orderData, rawLines, matchedEntries, unmatchedLines } = params;
+    const rawCount = orderData?.items?.count;
+    const hasExplicitCount =
+      rawCount !== undefined && rawCount !== null && !isNaN(Number(rawCount));
+    const expectedItemCount = hasExplicitCount
+      ? Number(rawCount)
+      : rawLines.length;
+    const expectedTotalQty =
+      rawLines.length > 0
+        ? rawLines.reduce((sum, l) => sum + (Number(l?.quantity) || 1), 0)
+        : expectedItemCount;
+
+    const matchedLineCount = matchedEntries.length;
+    const matchedTotalQty = matchedEntries.reduce((sum, e) => sum + e.qty, 0);
+
+    const reasons: string[] = [];
+    if (matchedEntries.length === 0 && (rawLines.length > 0 || expectedItemCount > 0)) {
+      reasons.push(
+        `Zero items matched by barcode in ERP (expected ${expectedItemCount})`,
+      );
+    }
+    if (unmatchedLines.length > 0) {
+      const missed = unmatchedLines
+        .map((u) => u.barcode || u.sku || u.title || 'Unknown')
+        .join(', ');
+      reasons.push(
+        `${unmatchedLines.length} item(s) skipped due to barcode mismatch: ${missed}`,
+      );
+    } else if (
+      hasExplicitCount &&
+      matchedLineCount !== expectedItemCount &&
+      matchedTotalQty !== expectedItemCount
+    ) {
+      reasons.push(
+        `Item count mismatch: Courierify count ${expectedItemCount} vs ERP matched ${matchedLineCount} (qty ${matchedTotalQty})`,
+      );
+    } else if (matchedTotalQty !== expectedTotalQty) {
+      reasons.push(
+        `Item quantity mismatch: Expected qty ${expectedTotalQty} vs ERP matched qty ${matchedTotalQty}`,
+      );
+    }
+
+    const courierifySnapshot = {
+      items: {
+        count: expectedItemCount,
+        summary: orderData?.items?.summary || null,
+        lines: rawLines.map((l: any) => ({
+          title: l?.title || l?.name || null,
+          variantTitle: l?.variantTitle || l?.variant_title || null,
+          sku: l?.sku ? String(l.sku).trim() : null,
+          barcode:
+            l?.barcode ||
+            l?.barCode ||
+            l?.item_barcode ||
+            l?.variant_barcode ||
+            null,
+          quantity: Number(l?.quantity) || 1,
+          unitPrice:
+            l?.unitPrice !== undefined && l?.unitPrice !== null
+              ? Number(l.unitPrice)
+              : l?.price !== undefined && l?.price !== null
+                ? Number(l.price)
+                : null,
+        })),
+      },
+      unmatchedLines,
+      money: orderData?.money || null,
+      discounts: orderData?.discounts || null,
+      capturedAt: new Date().toISOString(),
+    };
+
+    return {
+      isRedFlagged: reasons.length > 0,
+      redFlagReason: reasons.length > 0 ? reasons.join(' | ') : null,
+      expectedItemCount,
+      expectedTotalQty,
+      courierifySnapshot,
+    };
+  }
+
+  /**
+   * Fetch live Shopify order (and Courierify fallback) with real variant barcodes
+   * and run ERP barcode matching for the OMS Reconcile Modal.
+   */
+  async getShopifyOrderReference(orderRef: string) {
+    const cleanRef = String(orderRef || '').trim();
+    if (!cleanRef) {
+      return { shopifyOrder: null, courierifyOrder: null, lines: [] };
+    }
+
+    const [shopifyOrder, courierifyOrder] = await Promise.all([
+      this.shopifyService.getOrder(cleanRef).catch(() => null),
+      this.getOrder(cleanRef).catch(() => null),
+    ]);
+
+    const cfLines: any[] =
+      courierifyOrder?.items?.lines || (courierifyOrder as any)?.lineItems || [];
+
+    const activeShopifyLines: any[] = Array.isArray(shopifyOrder?.line_items)
+      ? shopifyOrder.line_items.filter(
+          (li: any) =>
+            li.current_quantity === undefined || Number(li.current_quantity) > 0,
+        )
+      : [];
+
+    let variantBarcodes = new Map<string, string>();
+    if (activeShopifyLines.length > 0) {
+      const variantIds = activeShopifyLines
+        .map((li: any) => li.variant_id)
+        .filter(Boolean);
+      variantBarcodes = await this.shopifyService.getVariantBarcodes(variantIds);
+    }
+
+    // Build unified reference lines preferring live Shopify lines (since user edits on Shopify),
+    // enriched with Shopify variant barcode or Courierify barcode fallback.
+    let refLines: any[] = [];
+    if (activeShopifyLines.length > 0) {
+      refLines = activeShopifyLines.map((li: any) => {
+        const vid = li.variant_id ? String(li.variant_id) : '';
+        const cfMatch = cfLines.find(
+          (cf: any) =>
+            (li.sku &&
+              cf.sku &&
+              String(cf.sku).trim().toLowerCase() ===
+                String(li.sku).trim().toLowerCase()) ||
+            (li.title &&
+              cf.title &&
+              String(cf.title).trim().toLowerCase() ===
+                String(li.title).trim().toLowerCase()),
+        );
+        const barcode =
+          variantBarcodes.get(vid) ||
+          li.barcode ||
+          cfMatch?.barcode ||
+          cfMatch?.barCode ||
+          null;
+        const qty = Number(li.current_quantity ?? li.quantity ?? 1);
+        const unitPrice = Number(li.price ?? cfMatch?.unitPrice ?? 0);
+        return {
+          title: li.title || li.name,
+          variantTitle: li.variant_title || cfMatch?.variantTitle || null,
+          sku: li.sku || null,
+          barcode,
+          quantity: qty,
+          unitPrice,
+        };
+      });
+    } else if (cfLines.length > 0) {
+      refLines = cfLines.map((cf: any) => ({
+        title: cf.title || cf.name,
+        variantTitle: cf.variantTitle || cf.variant_title || null,
+        sku: cf.sku || null,
+        barcode:
+          cf.barcode || cf.barCode || cf.item_barcode || cf.variant_barcode || null,
+        quantity: Number(cf.quantity ?? 1),
+        unitPrice: Number(cf.unitPrice ?? cf.price ?? 0),
+      }));
+    }
+
+    const { matchedEntries } = await this.matchOrderLinesByBarcode(refLines);
+    const matchedByLine = new Map<any, any>();
+    for (const m of matchedEntries) {
+      matchedByLine.set(m.line, m.matched);
+    }
+
+    const enrichedLines = refLines.map((l) => {
+      const erpItem = matchedByLine.get(l) || null;
+      return {
+        ...l,
+        erpMatched: Boolean(erpItem),
+        erpItem: erpItem
+          ? {
+              id: erpItem.id,
+              itemId: erpItem.itemId,
+              sku: erpItem.sku,
+              barCode: erpItem.barCode,
+              description: erpItem.description,
+              unitPrice: Number(erpItem.unitPrice || 0),
+              taxRate1: Number(erpItem.taxRate1 || 18),
+              size: erpItem.size?.name || null,
+              color: erpItem.color?.name || null,
+            }
+          : null,
+      };
+    });
+
+    const shipping = shopifyOrder
+      ? Number(
+          shopifyOrder.total_shipping_price_set?.shop_money?.amount ??
+            (Array.isArray(shopifyOrder.shipping_lines)
+              ? shopifyOrder.shipping_lines.reduce(
+                  (s: number, l: any) =>
+                    s + Number(l?.discounted_price ?? l?.price ?? 0),
+                  0,
+                )
+              : 0),
+        )
+      : 0;
+
+    const discountBreakdown = shopifyOrder
+      ? this.shopifyService.extractOrderDiscountBreakdown?.(shopifyOrder)
+      : null;
+
+    return {
+      source: shopifyOrder ? 'shopify' : courierifyOrder ? 'courierify' : 'none',
+      orderName: shopifyOrder?.name || courierifyOrder?.orderName || cleanRef,
+      financialStatus:
+        shopifyOrder?.financial_status ||
+        courierifyOrder?.payment?.financialStatus ||
+        null,
+      fulfillmentStatus: shopifyOrder?.fulfillment_status || null,
+      cancelledAt: shopifyOrder?.cancelled_at || null,
+      totalPrice: shopifyOrder
+        ? Number(shopifyOrder.current_total_price ?? shopifyOrder.total_price ?? 0)
+        : Number(courierifyOrder?.money?.total ?? 0),
+      subtotalPrice: shopifyOrder
+        ? Number(
+            shopifyOrder.current_subtotal_price ?? shopifyOrder.subtotal_price ?? 0,
+          )
+        : Number(courierifyOrder?.money?.subtotal ?? 0),
+      totalDiscounts: shopifyOrder
+        ? Number(
+            shopifyOrder.current_total_discounts ??
+              shopifyOrder.total_discounts ??
+              0,
+          )
+        : Number(courierifyOrder?.discounts?.total ?? 0),
+      shippingCharges: shipping,
+      merchandiseDiscount: discountBreakdown?.totalMerchandiseDiscount ?? 0,
+      discountCodes: shopifyOrder
+        ? this.shopifyService.extractDiscountCodesFromOrder(shopifyOrder)
+        : courierifyOrder?.discounts?.codes || [],
+      lines: enrichedLines,
+    };
+  }
+
+  /**
+   * Reconcile linked Outbound/Return TR/STNs + StockLedger + InventoryItem when an OMS order
+   * is manually edited from Sales History. Updates existing TR/STN items in place and posts
+   * immutable StockLedger deltas for WH-KHI and OMS-IV.
+   */
+  async syncReconciledOrderStnTx(
+    tx: any,
+    params: {
+      salesOrder: any;
+      reconciledItems: Array<{ itemId: string; quantity: number }>;
+      reconciledByUserId?: string;
+    },
+  ): Promise<{ updatedStns: string[]; createdStn?: string }> {
+    const { salesOrder, reconciledItems } = params;
+    const omsLocation = await this.resolveOmsLocation(salesOrder.locationId);
+    const warehouseKhi = omsLocation
+      ? await this.resolveWarehouseKhi(omsLocation)
+      : null;
+
+    if (!omsLocation || !warehouseKhi) {
+      throw new BadRequestException(
+        'Target OMS-IV location or source WH-KHI warehouse not found',
+      );
+    }
+
+    const stns = await this.getOrderStns(tx, salesOrder);
+    const outboundStns = stns.filter(
+      (s) => s.transferType === 'WAREHOUSE_TO_OUTLET',
+    );
+    const returnStns = stns.filter(
+      (s) => s.transferType === 'OUTLET_TO_WAREHOUSE',
+    );
+
+    const statusLower = String(salesOrder.status || '').toLowerCase();
+    const isPendingDispatch = ['pending', 'draft'].includes(statusLower);
+    const isReturnedOrCancelled = ['returned', 'cancelled', 'voided'].includes(
+      statusLower,
+    );
+
+    const aggTarget = this.aggregateItemsById(reconciledItems);
+    const targetMap = new Map<string, number>(
+      aggTarget.map((it) => [it.itemId, it.quantity]),
+    );
+
+    const updatedStns: string[] = [];
+    let createdStn: string | undefined = undefined;
+    const auditStamp = new Date().toISOString().slice(0, 10);
+
+    const trackingMatch = String(salesOrder.notes || '').match(
+      /Tracking:\s*([^\s|,]+)/i,
+    );
+    const courierMatch = String(salesOrder.notes || '').match(
+      /Courier:\s*([^|,]+)/i,
+    );
+    const trackingNo = trackingMatch ? trackingMatch[1].trim() : 'Pending';
+    const courierName = courierMatch ? courierMatch[1].trim() : 'Courier';
+    const primaryRef = salesOrder.referenceNumber || salesOrder.orderNumber;
+
+    // Helper: update TransferRequestItem rows of a TransferRequest to match `desiredItems`
+    const replaceTrItems = async (tr: any, desiredItems: Array<{ itemId: string; quantity: number }>) => {
+      await tx.transferRequestItem.deleteMany({
+        where: { transferRequestId: tr.id },
+      });
+      if (desiredItems.length > 0) {
+        await tx.transferRequestItem.createMany({
+          data: desiredItems.map((it) => ({
+            transferRequestId: tr.id,
+            itemId: it.itemId,
+            quantity: new Prisma.Decimal(it.quantity),
+            fulfilledQty: new Prisma.Decimal(it.quantity),
+          })),
+        });
+      }
+      const nextNotes = String(tr.notes || '').includes(`[RECONCILED ${auditStamp}]`)
+        ? tr.notes
+        : `${tr.notes || ''} | [RECONCILED ${auditStamp}]`.trim();
+      await tx.transferRequest.update({
+        where: { id: tr.id },
+        data: { notes: nextNotes },
+      });
+      updatedStns.push(tr.requestNo);
+    };
+
+    // Helper: adjust WH-KHI & OMS-IV StockLedger + InventoryItem by signed outbound delta (+ means more shipped out)
+    const applyOutboundDelta = async (
+      itemId: string,
+      delta: number,
+      stnId: string,
+    ) => {
+      if (delta === 0) return;
+
+      // 1. WH-KHI leg (OUTBOUND if delta > 0, INBOUND reversal if delta < 0)
+      await this.stockLedgerService.createEntry(
+        {
+          itemId,
+          warehouseId: warehouseKhi.id,
+          qty: -delta,
+          movementType:
+            delta > 0 ? MovementType.OUTBOUND : MovementType.INBOUND,
+          referenceType: 'TRANSFER_REQUEST',
+          referenceId: stnId,
+          allowNegativeStock: true,
+        },
+        tx,
+      );
+
+      const whStock = await tx.inventoryItem.findFirst({
+        where: {
+          itemId,
+          warehouseId: warehouseKhi.id,
+          locationId: null,
+          status: 'AVAILABLE',
+        },
+      });
+      if (whStock) {
+        await tx.inventoryItem.update({
+          where: { id: whStock.id },
+          data: { quantity: { increment: -delta } },
+        });
+      } else {
+        await tx.inventoryItem.create({
+          data: {
+            itemId,
+            warehouseId: warehouseKhi.id,
+            locationId: null,
+            quantity: -delta,
+            status: 'AVAILABLE',
+          },
+        });
+      }
+
+      // 2. OMS-IV STN receipt leg
+      await this.stockLedgerService.createEntry(
+        {
+          itemId,
+          warehouseId: warehouseKhi.id,
+          locationId: omsLocation.id,
+          qty: delta,
+          movementType:
+            delta > 0 ? MovementType.INBOUND : MovementType.OUTBOUND,
+          referenceType: 'TRANSFER_REQUEST',
+          referenceId: stnId,
+          allowNegativeStock: true,
+        },
+        tx,
+      );
+
+      // 3. OMS-IV POS_SALE leg (balances STN receipt leg)
+      await this.stockLedgerService.createEntry(
+        {
+          itemId,
+          warehouseId: warehouseKhi.id,
+          locationId: omsLocation.id,
+          qty: -delta,
+          movementType:
+            delta > 0 ? MovementType.OUTBOUND : MovementType.INBOUND,
+          referenceType: 'POS_SALE',
+          referenceId: salesOrder.id,
+          allowNegativeStock: true,
+        },
+        tx,
+      );
+    };
+
+    // Case 1: Pending order (not booked/dispatched yet) -> no STN yet
+    if (isPendingDispatch && outboundStns.length === 0) {
+      return { updatedStns };
+    }
+
+    // Case 2: No Outbound STN exists yet on a booked/delivered order (e.g., 0 items matched initially)
+    if (outboundStns.length === 0 && !isReturnedOrCancelled) {
+      const newStn = await this.executeOutboundStnTx(tx, {
+        salesOrderId: salesOrder.id,
+        primaryRef,
+        courierName,
+        trackingNo,
+        warehouseKhiId: warehouseKhi.id,
+        omsLocationId: omsLocation.id,
+        items: aggTarget,
+      });
+      if (newStn) {
+        createdStn = newStn.requestNo;
+        updatedStns.push(newStn.requestNo);
+      }
+      return { updatedStns, createdStn };
+    }
+
+    // Case 3: Outbound STN exists and order is active (no Return STN)
+    if (outboundStns.length > 0 && returnStns.length === 0 && !isReturnedOrCancelled) {
+      const primaryStn = outboundStns[outboundStns.length - 1];
+      const currentNetMap = this.computeNetDispatchedMap(stns);
+
+      // Compute what primaryStn should hold so sum across all outboundStns == targetMap
+      const otherStnsNet = new Map<string, number>();
+      for (const s of outboundStns) {
+        if (s.id === primaryStn.id) continue;
+        for (const ti of s.items || []) {
+          otherStnsNet.set(
+            ti.itemId,
+            (otherStnsNet.get(ti.itemId) || 0) +
+              Number(ti.fulfilledQty ?? ti.quantity ?? 0),
+          );
+        }
+      }
+
+      const desiredPrimaryItems: Array<{ itemId: string; quantity: number }> = [];
+      for (const [itemId, tQty] of targetMap.entries()) {
+        const rem = Math.max(0, tQty - (otherStnsNet.get(itemId) || 0));
+        if (rem > 0) desiredPrimaryItems.push({ itemId, quantity: rem });
+      }
+      await replaceTrItems(primaryStn, desiredPrimaryItems);
+
+      const allItemIds = new Set<string>([
+        ...currentNetMap.keys(),
+        ...targetMap.keys(),
+      ]);
+      for (const itemId of allItemIds) {
+        const curQty = currentNetMap.get(itemId) || 0;
+        const nextQty = targetMap.get(itemId) || 0;
+        await applyOutboundDelta(itemId, nextQty - curQty, primaryStn.id);
+      }
+      return { updatedStns };
+    }
+
+    // Case 4: Returned / Cancelled order with Return STN(s) -> keep both Outbound & Return STN aligned
+    if (outboundStns.length > 0 && returnStns.length > 0) {
+      const latestOut = outboundStns[outboundStns.length - 1];
+      const latestRet = returnStns[returnStns.length - 1];
+      await replaceTrItems(latestOut, aggTarget);
+      await replaceTrItems(latestRet, aggTarget);
+    }
+
+    return { updatedStns };
+  }
+
+  /**
    * Calculate WOST, promo discount, tax, and line totals for resolved POS lines.
    */
-  private buildOrderItemsFinancials(
+  public buildOrderItemsFinancials(
     resolvedLines: Array<{
       item: any;
       qty: number;
@@ -1964,50 +2572,17 @@ export class CourierifyService {
       price?: number;
     }> = orderData.items?.lines || [];
 
-    if (rawLines.length === 0) {
+    if (rawLines.length === 0 && Number(orderData.items?.count || 0) === 0) {
       return null;
     }
 
-    const candidateCodes = rawLines
-      .flatMap((l: any) => [
-        l.barcode,
-        l.barCode,
-        l.item_barcode,
-        l.variant_barcode,
-        l.sku,
-      ])
-      .filter(Boolean)
-      .map((s: any) => String(s).trim());
+    const { matchedEntries, unmatchedLines } =
+      await this.matchOrderLinesByBarcode(rawLines);
 
-    const matchedItems = await this.prisma.item.findMany({
-      where: {
-        isActive: true,
-        OR: [
-          { barCode: { in: candidateCodes, mode: 'insensitive' } },
-          { sku: { in: candidateCodes, mode: 'insensitive' } },
-          { itemId: { in: candidateCodes, mode: 'insensitive' } },
-        ],
-      },
-      select: {
-        id: true,
-        itemId: true,
-        sku: true,
-        barCode: true,
-        description: true,
-        unitPrice: true,
-        unitCost: true,
-        taxRate1: true,
-        hsCodeStr: true,
-        hsCode: { select: { hsCode: true } },
-      },
-    });
-
-    const itemLookupByBarcode = new Map<string, any>();
-    const itemLookupBySku = new Map<string, any>();
-    for (const it of matchedItems) {
-      if (it.barCode) itemLookupByBarcode.set(it.barCode.toLowerCase().trim(), it);
-      if (it.sku) itemLookupBySku.set(it.sku.toLowerCase().trim(), it);
-      if (it.itemId) itemLookupBySku.set(it.itemId.toLowerCase().trim(), it);
+    for (const u of unmatchedLines) {
+      this.logger.warn(
+        `[Courierify POS] Order ${primaryRef}: Barcode "${u.barcode || 'N/A'}" / SKU "${u.sku || 'N/A'}" did not match any active ERP item by barCode. Line flagged (qty: ${u.quantity}, title: "${u.title || 'N/A'}").`,
+      );
     }
 
     const fallbackBreakdown =
@@ -2134,43 +2709,24 @@ export class CourierifyService {
       promoDiscountGross = merchDiscountTotal;
     }
 
-    const matchedEntries: Array<{ line: any; matched: any; qty: number }> = [];
-    for (const line of rawLines) {
-      const explicitBarcode =
-        (line as any).barcode ||
-        (line as any).barCode ||
-        (line as any).item_barcode ||
-        (line as any).variant_barcode;
-      const barcodeKey = explicitBarcode
-        ? String(explicitBarcode).toLowerCase().trim()
-        : null;
-      const skuKey = line.sku ? String(line.sku).toLowerCase().trim() : null;
-
-      let matched = barcodeKey ? itemLookupByBarcode.get(barcodeKey) : null;
-      if (!matched && skuKey) matched = itemLookupByBarcode.get(skuKey);
-      if (!matched && barcodeKey) matched = itemLookupBySku.get(barcodeKey);
-      if (!matched && skuKey) matched = itemLookupBySku.get(skuKey);
-
-      if (!matched) {
-        this.logger.warn(
-          `[Courierify POS] Order ${primaryRef}: Barcode "${explicitBarcode || 'N/A'}" / SKU "${line.sku || 'N/A'}" does not match any active ERP item. Line skipped (qty: ${line.quantity}, title: "${line.title || 'N/A'}").`,
-        );
-        continue;
-      }
-
-      matchedEntries.push({
-        line,
-        matched,
-        qty: Number(line.quantity) || 1,
-      });
-    }
-
-    if (matchedEntries.length === 0) {
-      this.logger.error(
-        `[Courierify POS] Order ${primaryRef}: ZERO items matched in ERP by barcode/SKU.`,
-      );
-      return null;
-    }
+    let orderSubtotalWOST = 0;
+    let orderDiscountWOST = 0;
+    let orderTaxAmount = 0;
+    let orderGrandTotal = 0;
+    let orderItemsData: Array<{
+      orderItemId?: string;
+      itemId: string;
+      quantity: number;
+      unitPrice: number;
+      discountPercent: number;
+      discountAmount: number;
+      taxPercent: number;
+      taxAmount: number;
+      lineTotal: number;
+      sku: string;
+      description: string;
+      hsCode: string | null;
+    }> = [];
 
     const {
       targetPreDiscountGross,
@@ -2179,40 +2735,55 @@ export class CourierifyService {
       isZeroOrder,
     } = this.computeTargetPreDiscountGross(orderData, totalDiscountGross);
 
-    const resolvedUnitPrices = this.resolveMatchedLinePrices(
-      matchedEntries,
-      matchedEntries.length === rawLines.length,
-      targetPreDiscountGross,
-      effectiveSubtotal > 0,
-      isZeroOrder,
-      totalDiscountGross,
-    );
+    if (matchedEntries.length > 0) {
+      const resolvedUnitPrices = this.resolveMatchedLinePrices(
+        matchedEntries,
+        matchedEntries.length === rawLines.length,
+        targetPreDiscountGross,
+        effectiveSubtotal > 0,
+        isZeroOrder,
+        totalDiscountGross,
+      );
 
-    const resolvedLines = matchedEntries.map(({ matched, qty }, idx) => {
-      const retailPrice = resolvedUnitPrices[idx];
-      const taxRate = Number(matched.taxRate1 || 18);
-      const taxDivisor = 1 + taxRate / 100;
-      return {
-        item: matched,
-        qty,
-        retailPrice,
-        taxRate,
-        taxDivisor,
-        lineGross: retailPrice * qty,
-      };
-    });
+      const resolvedLines = matchedEntries.map(({ matched, qty }, idx) => {
+        const retailPrice = resolvedUnitPrices[idx];
+        const taxRate = Number(matched.taxRate1 || 18);
+        const taxDivisor = 1 + taxRate / 100;
+        return {
+          item: matched,
+          qty,
+          retailPrice,
+          taxRate,
+          taxDivisor,
+          lineGross: retailPrice * qty,
+        };
+      });
 
-    const {
-      orderSubtotalWOST,
-      orderDiscountWOST,
-      orderTaxAmount,
-      orderGrandTotal,
-      orderItemsData,
-    } = this.buildOrderItemsFinancials(resolvedLines, promoDiscountGross);
+      const financials = this.buildOrderItemsFinancials(
+        resolvedLines,
+        promoDiscountGross,
+      );
+      orderSubtotalWOST = financials.orderSubtotalWOST;
+      orderDiscountWOST = financials.orderDiscountWOST;
+      orderTaxAmount = financials.orderTaxAmount;
+      orderGrandTotal = financials.orderGrandTotal;
+      orderItemsData = financials.orderItemsData;
 
-    if (voucherAmount > orderGrandTotal) {
-      voucherAmount = orderGrandTotal;
+      if (voucherAmount > orderGrandTotal) {
+        voucherAmount = orderGrandTotal;
+      }
+    } else {
+      this.logger.error(
+        `[Courierify POS] Order ${primaryRef}: ZERO items matched in ERP by barCode. Order will be created with Red Flag for manual reconciliation.`,
+      );
     }
+
+    const redFlag = this.evaluateRedFlag({
+      orderData,
+      rawLines,
+      matchedEntries,
+      unmatchedLines,
+    });
 
     const rawFinancialStatus = String(
       orderData.payment?.financialStatus || '',
@@ -2242,7 +2813,10 @@ export class CourierifyService {
         ? Math.max(0, Number(orderData.money.total) - netItemsSubtotal)
         : Math.max(0, Number(orderData._shopifyShipping || 0));
 
-    const rawTotalOrderAmount = orderGrandTotal + deliveryCharges;
+    const rawTotalOrderAmount =
+      matchedEntries.length > 0
+        ? orderGrandTotal + deliveryCharges
+        : Number(orderData.money?.total || 0);
     const totalOrderAmount =
       Math.abs(rawTotalOrderAmount - Math.round(rawTotalOrderAmount)) <= 0.05
         ? Math.round(rawTotalOrderAmount)
@@ -2378,6 +2952,8 @@ export class CourierifyService {
       customerPhone,
       customerEmail,
       fullAddress,
+      unmatchedLines,
+      redFlag,
     };
   }
 
@@ -2395,6 +2971,9 @@ export class CourierifyService {
       !omsLocation?.fbrEnabled ||
       !omsLocation?.fbrBposId ||
       !omsLocation?.fbrBearerToken ||
+      posOrder.isRedFlagged ||
+      !resolved.orderItemsData ||
+      resolved.orderItemsData.length === 0 ||
       posOrder.fbrStatus === 'SYNCED' ||
       posOrder.fbrInvoiceNumber
     ) {
@@ -2899,11 +3478,23 @@ export class CourierifyService {
             ? 'paid'
             : resolved.paymentStatus;
 
+        const shouldUpdateRedFlag = !existingOrder.redFlagResolvedAt;
+        const redFlagUpdateData = shouldUpdateRedFlag
+          ? {
+              isRedFlagged: resolved.redFlag.isRedFlagged,
+              redFlagReason: resolved.redFlag.redFlagReason,
+              expectedItemCount: resolved.redFlag.expectedItemCount,
+              expectedTotalQty: resolved.redFlag.expectedTotalQty,
+              courierifySnapshot: resolved.redFlag.courierifySnapshot as any,
+            }
+          : {};
+
         const updatedOrder = await tx.salesOrder.update({
           where: { id: existingOrder.id },
           data: {
             status: targetStatus,
             notes: updatedNotes,
+            ...redFlagUpdateData,
             ...(itemsChanged || financialsChanged
               ? {
                   subtotal: new Prisma.Decimal(resolved.orderSubtotalWOST),
@@ -2958,7 +3549,7 @@ export class CourierifyService {
       );
     }
 
-    if (txResult.outboundStn) {
+    if (txResult.outboundStn && !txResult.updatedOrder.isRedFlagged) {
       await this.syncOmsOrderFbr(txResult.updatedOrder, omsLocation, resolved);
     }
 
@@ -3203,6 +3794,11 @@ export class CourierifyService {
             cardAmount: resolved.resolvedCardAmount
               ? new Prisma.Decimal(resolved.resolvedCardAmount)
               : undefined,
+            isRedFlagged: resolved.redFlag.isRedFlagged,
+            redFlagReason: resolved.redFlag.redFlagReason,
+            expectedItemCount: resolved.redFlag.expectedItemCount,
+            expectedTotalQty: resolved.redFlag.expectedTotalQty,
+            courierifySnapshot: resolved.redFlag.courierifySnapshot as any,
             createdAt: resolved.validOrderDate,
             items: {
               create: resolved.orderItemsData.map((it) => ({
@@ -3220,7 +3816,7 @@ export class CourierifyService {
         });
 
         let stn: any = null;
-        if (shouldCreateStn) {
+        if (shouldCreateStn && resolved.orderItemsData.length > 0) {
           stn = await this.executeOutboundStnTx(tx, {
             salesOrderId: posOrder.id,
             primaryRef,
@@ -3245,11 +3841,11 @@ export class CourierifyService {
     );
 
     this.logger.log(
-      `[Courierify POS] Created POS Order #${createdResult.posOrder.orderNumber} ${createdResult.stn ? `(STN #${createdResult.stn.requestNo})` : '(Pending Shipment - No STN yet)'} for OMS Order #${primaryRef}`,
+      `[Courierify POS] Created POS Order #${createdResult.posOrder.orderNumber} ${createdResult.stn ? `(STN #${createdResult.stn.requestNo})` : '(Pending Shipment - No STN yet)'}${resolved.redFlag.isRedFlagged ? ' [RED FLAGGED]' : ''} for OMS Order #${primaryRef}`,
     );
 
-    // 6. FBR Sync (Non-blocking, only for booked shipments)
-    if (shouldCreateStn) {
+    // 6. FBR Sync (Non-blocking, only for booked, non-red-flagged shipments)
+    if (shouldCreateStn && !resolved.redFlag.isRedFlagged && resolved.orderItemsData.length > 0) {
       await this.syncOmsOrderFbr(createdResult.posOrder, omsLocation, resolved);
     }
 
@@ -3330,69 +3926,20 @@ export class CourierifyService {
       }
 
       if (rawLines.length > 0) {
-        const candidateCodes = rawLines
-          .flatMap((l: any) => [
-            l.barcode,
-            l.barCode,
-            l.item_barcode,
-            l.variant_barcode,
-            l.sku,
-          ])
-          .filter(Boolean)
-          .map((s: any) => String(s).trim());
-
-        const matchedItems = await this.prisma.item.findMany({
-          where: {
-            isActive: true,
-            OR: [
-              { barCode: { in: candidateCodes, mode: 'insensitive' } },
-              { sku: { in: candidateCodes, mode: 'insensitive' } },
-            ],
-          },
-          select: {
-            id: true,
-            sku: true,
-            barCode: true,
-            unitPrice: true,
-            taxRate1: true,
-          },
+        const { matchedEntries } = await this.matchOrderLinesByBarcode(rawLines);
+        const toCreate = matchedEntries.map(({ line, matched, qty }) => {
+          const unitPrice = Number(
+            line.unitPrice ?? line.price ?? matched.unitPrice ?? 0,
+          );
+          return {
+            salesOrderId: existingOrder.id,
+            itemId: matched.id,
+            quantity: qty,
+            unitPrice: new Prisma.Decimal(unitPrice),
+            lineTotal: new Prisma.Decimal(unitPrice * qty),
+            taxPercent: new Prisma.Decimal(Number(matched.taxRate1 || 18)),
+          };
         });
-
-        const bcLookup = new Map<string, any>();
-        const skuLookup = new Map<string, any>();
-        for (const mi of matchedItems) {
-          if (mi.barCode) bcLookup.set(mi.barCode.toLowerCase().trim(), mi);
-          if (mi.sku) skuLookup.set(mi.sku.toLowerCase().trim(), mi);
-        }
-
-        const toCreate: any[] = [];
-        for (const line of rawLines) {
-          const bc =
-            (line as any).barcode ||
-            (line as any).barCode ||
-            (line as any).item_barcode ||
-            (line as any).variant_barcode;
-          const bcKey = bc ? String(bc).toLowerCase().trim() : null;
-          const skKey = line.sku ? String(line.sku).toLowerCase().trim() : null;
-          const matched =
-            (bcKey && bcLookup.get(bcKey)) ||
-            (skKey && bcLookup.get(skKey)) ||
-            (skKey && skuLookup.get(skKey));
-          if (matched) {
-            const qty = Number(line.quantity) || 1;
-            const unitPrice = Number(
-              line.unitPrice ?? line.price ?? matched.unitPrice ?? 0,
-            );
-            toCreate.push({
-              salesOrderId: existingOrder.id,
-              itemId: matched.id,
-              quantity: qty,
-              unitPrice: new Prisma.Decimal(unitPrice),
-              lineTotal: new Prisma.Decimal(unitPrice * qty),
-              taxPercent: new Prisma.Decimal(Number(matched.taxRate1 || 18)),
-            });
-          }
-        }
 
         if (toCreate.length > 0) {
           await this.prisma.salesOrderItem.createMany({ data: toCreate });
@@ -3400,7 +3947,7 @@ export class CourierifyService {
             where: { salesOrderId: existingOrder.id },
           });
           this.logger.log(
-            `[Courierify POS] Successfully backfilled ${items.length} items for order #${primaryRef} via barcode match`,
+            `[Courierify POS] Successfully backfilled ${items.length} items for order #${primaryRef} via strict barcode match`,
           );
         }
       }
