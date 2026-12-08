@@ -3258,6 +3258,17 @@ export class AttendanceService {
   }
 
   /**
+   * Format Date to 12-hour hh:mm AM/PM string
+   */
+  private formatTime12Hour(date: Date): string {
+    const totalHours = date.getHours();
+    const period = totalHours >= 12 ? 'PM' : 'AM';
+    const hours12 = (totalHours % 12 || 12).toString().padStart(2, '0');
+    const minutes = date.getMinutes().toString().padStart(2, '0');
+    return `${hours12}:${minutes} ${period}`;
+  }
+
+  /**
    * Get monthly summary of attendance for a specific employee
    * Grouped by months with present days, absent days, late arrivals, and detailed records
    */
@@ -3387,7 +3398,9 @@ export class AttendanceService {
           records: Array<{
             date: string;
             status: string;
+            isCheckedIn: boolean;
             checkIn: Date | null;
+            checkInTime: string | null;
             checkOut: Date | null;
             lateMinutes: number | null;
             workingHours: string | null;
@@ -3481,10 +3494,17 @@ export class AttendanceService {
           }
         }
 
+        const isCheckedIn = Boolean(checkInVal);
+        const checkInTimeVal = checkInVal
+          ? this.formatTime12Hour(new Date(checkInVal))
+          : null;
+
         monthBucket.records.push({
           date: dateKey,
           status: finalStatus,
+          isCheckedIn,
           checkIn: checkInVal,
+          checkInTime: checkInTimeVal,
           checkOut: checkOutVal,
           lateMinutes: lateMinVal,
           workingHours: workHoursVal,

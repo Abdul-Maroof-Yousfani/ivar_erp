@@ -197,3 +197,62 @@ describe('AttendanceService - Geofence Validation (checkIn / checkOut)', () => {
     expect(service.update).not.toHaveBeenCalled();
   });
 });
+
+describe('AttendanceService - getMonthlySummary', () => {
+  const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
+  let prisma: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: { findUnique: jest.fn() },
+      holiday: { findMany: jest.fn().mockResolvedValue([]) },
+      attendance: { findMany: jest.fn().mockResolvedValue([]) },
+      leaveApplication: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+  });
+
+  it('sets isCheckedIn=true with checkIn timestamp and formatted checkInTime when checked in, and false/null otherwise', async () => {
+    prisma.employee.findUnique.mockResolvedValue({ id: employeeUuid });
+
+    const checkInDate = new Date(2026, 11, 1, 9, 30, 0);
+    const checkOutDate = new Date(2026, 11, 1, 18, 0, 0);
+
+    // Match how getMonthlySummary keys dates via toISOString().split('T')[0]
+    const day1 = new Date(2026, 11, 1);
+    day1.setHours(0, 0, 0, 0);
+
+    prisma.attendance.findMany.mockResolvedValue([
+      {
+        date: day1,
+        status: 'Present',
+        checkIn: checkInDate,
+        checkOut: checkOutDate,
+        lateMinutes: 0,
+        workingHours: '8.50',
+      },
+    ]);
+
+    const res: any = await service.getMonthlySummary({
+      employeeId: employeeUuid,
+      dateFrom: new Date(2026, 11, 1),
+      dateTo: new Date(2026, 11, 2),
+    });
+
+    expect(res.status).toBe(true);
+    expect(res.data).toHaveLength(1);
+    const records = res.data[0].records;
+    expect(records).toHaveLength(2);
+
+    expect(records[0].isCheckedIn).toBe(true);
+    expect(records[0].checkIn).toEqual(checkInDate);
+    expect(records[0].checkInTime).toBe('09:30 AM');
+
+    expect(records[1].isCheckedIn).toBe(false);
+    expect(records[1].checkIn).toBeNull();
+    expect(records[1].checkInTime).toBeNull();
+  });
+});
