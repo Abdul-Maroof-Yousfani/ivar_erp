@@ -32,13 +32,14 @@ import {
 } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { ChevronDown, Download } from "lucide-react";
+import { ChevronDown, FileSpreadsheet, Loader2 } from "lucide-react";
 import { format } from "date-fns";
 import { toast } from "sonner";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { useEmployeeDropdown } from "@/hooks/use-employee-dropdown";
 import { useAuth } from "@/components/providers/auth-provider";
 import { DirectionalTransition } from "@/components/layouts/directional-transition";
+import { getApiBaseUrl } from "@/lib/utils";
 
 interface AttendanceProgressSummaryProps {
   initialData: AttendanceProgress[];
@@ -70,44 +71,6 @@ const COLUMN_OPTIONS = [
   { value: "shortExcessTime", label: "Short Excess Time" },
 ] as const;
 
-type CsvColumnConfig = {
-  header: string;
-  getValue: (row: AttendanceProgressRow) => string | number;
-};
-
-const CSV_COLUMN_MAP: Record<string, CsvColumnConfig[]> = {
-  sNo: [{ header: "#", getValue: (row) => row.sNo }],
-  employee: [{ header: "Employee", getValue: (row) => row.employeeName || "-" }],
-  empDetail: [
-    { header: "Employee ID", getValue: (row) => row.employeeId || "-" },
-    { header: "Department", getValue: (row) => row.departmentName || "-" },
-    { header: "Sub Department", getValue: (row) => row.subDepartmentName || "-" },
-    { header: "Designation", getValue: (row) => row.designationName || "-" },
-  ],
-  days: [{ header: "Days", getValue: (row) => row.days ?? 0 }],
-  scheduleDays: [{ header: "Scheduled Days", getValue: (row) => row.scheduleDays ?? 0 }],
-  offDays: [{ header: "Off Days", getValue: (row) => row.offDays ?? 0 }],
-  present: [{ header: "Present", getValue: (row) => row.present ?? 0 }],
-  presentOnHoliday: [{ header: "Holiday Work", getValue: (row) => row.presentOnHoliday ?? 0 }],
-  leaves: [{ header: "Leaves", getValue: (row) => row.leaves ?? 0 }],
-  absents: [{ header: "Absent", getValue: (row) => row.absents ?? 0 }],
-  late: [{ header: "Late", getValue: (row) => row.late ?? 0 }],
-  halfDay: [{ header: "Half Day", getValue: (row) => row.halfDay ?? 0 }],
-  shortDays: [{ header: "Short Days", getValue: (row) => row.shortDays ?? 0 }],
-  scheduleTime: [{ header: "Scheduled Time", getValue: (row) => row.scheduleTime || "0h" }],
-  actualWorkedTime: [{ header: "Worked Time", getValue: (row) => row.actualWorkedTime || "0h" }],
-  breakTime: [{ header: "Break Time", getValue: (row) => row.breakTime || "0h" }],
-  absentTime: [{ header: "Absent Time", getValue: (row) => row.absentTime || "0h" }],
-  overtimeBeforeTime: [{ header: "OT Before", getValue: (row) => row.overtimeBeforeTime || "0h" }],
-  overtimeAfterTime: [{ header: "OT After", getValue: (row) => row.overtimeAfterTime || "0h" }],
-  shortExcessTime: [{ header: "Short/Excess Time", getValue: (row) => row.shortExcessTime || "0h" }],
-};
-
-function escapeCsvCell(value: string | number | null | undefined): string {
-  const str = String(value ?? "");
-  return `"${str.replace(/"/g, '""')}"`;
-}
-
 export function AttendanceProgressSummary({
   initialData,
   departments: initialDepartments,
@@ -136,6 +99,7 @@ export function AttendanceProgressSummary({
     COLUMN_OPTIONS.map((col) => col.value),
   );
   const [columnPopoverOpen, setColumnPopoverOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
 
   const getInitialDateRange = (): DateRange => {
     const dateFrom = searchParams.get("dateFrom");
@@ -309,43 +273,91 @@ export function AttendanceProgressSummary({
     updateFilters({ employeeIds: newIds });
   };
 
-  const handleExportCSV = () => {
+  const handleExportExcel = async () => {
     if (data.length === 0) {
       toast.error("No data to export");
       return;
     }
 
-    const activeColumns = COLUMN_OPTIONS.filter((col) =>
+    const orderedColumns = COLUMN_OPTIONS.filter((col) =>
       selectedColumns.includes(col.value),
-    ).flatMap((col) => CSV_COLUMN_MAP[col.value] || []);
+    ).map((col) => col.value);
 
-    if (activeColumns.length === 0) {
+    if (orderedColumns.length === 0) {
       toast.error("Please select at least one column to export");
       return;
     }
 
-    const headers = activeColumns.map((col) => escapeCsvCell(col.header));
-    const rows = data.map((row) =>
-      activeColumns.map((col) => escapeCsvCell(col.getValue(row))).join(","),
-    );
+    setIsExporting(true);
+    try {
+      const queryParams = new URLSearchParams();
+      const effectiveEmployeeIds =
+        !isAdmin() && user?.employeeId
+          ? [user.employeeId]
+          : selectedEmployeeIds;
 
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
+      if (effectiveEmployeeIds.length > 0) {
+        queryParams.append("employeeId", effectiveEmployeeIds.join(","));
+      }
+      if (selectedDepartment && selectedDepartment !== "all") {
+        queryParams.append("departmentId", selectedDepartment);
+      }
+      if (selectedSubDepartment && selectedSubDepartment !== "all") {
+        queryParams.append("subDepartmentId", selectedSubDepartment);
+      }
 
-    const fromStr = dateRange.from
-      ? format(dateRange.from, "yyyy-MM-dd")
-      : "start";
-    const toStr = dateRange.to ? format(dateRange.to, "yyyy-MM-dd") : "end";
-    link.download = `attendance_progress_summary_${fromStr}_to_${toStr}.csv`;
+      const fromStr = dateRange.from
+        ? format(dateRange.from, "yyyy-MM-dd")
+        : undefined;
+      const toStr = dateRange.to
+        ? format(dateRange.to, "yyyy-MM-dd")
+        : undefined;
 
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    toast.success("CSV exported successfully");
+      if (fromStr) queryParams.append("dateFrom", fromStr);
+      if (toStr) queryParams.append("dateTo", toStr);
+      queryParams.append("columns", orderedColumns.join(","));
+
+      const baseClean = getApiBaseUrl().replace(/\/+$/, "");
+      const exportUrl = baseClean.endsWith("/api")
+        ? `${baseClean}/attendances/summary/export?${queryParams.toString()}`
+        : `${baseClean}/api/attendances/summary/export?${queryParams.toString()}`;
+
+      const response = await fetch(exportUrl, {
+        method: "GET",
+        credentials: "include",
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData?.message || "Failed to export attendance summary");
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get("content-disposition") || "";
+      const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const fallbackName = `attendance_progress_summary_${fromStr || "start"}_to_${toStr || "end"}.xlsx`;
+      const fileName = filenameMatch?.[1] || fallbackName;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      toast.success(`Exported ${data.length} records to Excel`);
+    } catch (error: unknown) {
+      console.error("Export Excel error:", error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Failed to export attendance summary";
+      toast.error(message);
+    } finally {
+      setIsExporting(false);
+    }
   };
 
   return (
@@ -362,11 +374,16 @@ export function AttendanceProgressSummary({
           </div>
           <Button
             variant="outline"
-            onClick={handleExportCSV}
-            disabled={data.length === 0}
+            onClick={handleExportExcel}
+            disabled={isExporting || data.length === 0}
+            className="border-emerald-600/30 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
           >
-            <Download className="h-4 w-4 mr-2" />
-            Export CSV
+            {isExporting ? (
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-4 w-4 mr-2" />
+            )}
+            {isExporting ? "Exporting..." : "Export Excel"}
           </Button>
         </div>
 
