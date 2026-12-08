@@ -32,7 +32,9 @@ import {
 } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Download } from "lucide-react";
+import { format } from "date-fns";
+import { toast } from "sonner";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { useEmployeeDropdown } from "@/hooks/use-employee-dropdown";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -67,6 +69,44 @@ const COLUMN_OPTIONS = [
   { value: "overtimeAfterTime", label: "Overtime After Time" },
   { value: "shortExcessTime", label: "Short Excess Time" },
 ] as const;
+
+type CsvColumnConfig = {
+  header: string;
+  getValue: (row: AttendanceProgressRow) => string | number;
+};
+
+const CSV_COLUMN_MAP: Record<string, CsvColumnConfig[]> = {
+  sNo: [{ header: "#", getValue: (row) => row.sNo }],
+  employee: [{ header: "Employee", getValue: (row) => row.employeeName || "-" }],
+  empDetail: [
+    { header: "Employee ID", getValue: (row) => row.employeeId || "-" },
+    { header: "Department", getValue: (row) => row.departmentName || "-" },
+    { header: "Sub Department", getValue: (row) => row.subDepartmentName || "-" },
+    { header: "Designation", getValue: (row) => row.designationName || "-" },
+  ],
+  days: [{ header: "Days", getValue: (row) => row.days ?? 0 }],
+  scheduleDays: [{ header: "Scheduled Days", getValue: (row) => row.scheduleDays ?? 0 }],
+  offDays: [{ header: "Off Days", getValue: (row) => row.offDays ?? 0 }],
+  present: [{ header: "Present", getValue: (row) => row.present ?? 0 }],
+  presentOnHoliday: [{ header: "Holiday Work", getValue: (row) => row.presentOnHoliday ?? 0 }],
+  leaves: [{ header: "Leaves", getValue: (row) => row.leaves ?? 0 }],
+  absents: [{ header: "Absent", getValue: (row) => row.absents ?? 0 }],
+  late: [{ header: "Late", getValue: (row) => row.late ?? 0 }],
+  halfDay: [{ header: "Half Day", getValue: (row) => row.halfDay ?? 0 }],
+  shortDays: [{ header: "Short Days", getValue: (row) => row.shortDays ?? 0 }],
+  scheduleTime: [{ header: "Scheduled Time", getValue: (row) => row.scheduleTime || "0h" }],
+  actualWorkedTime: [{ header: "Worked Time", getValue: (row) => row.actualWorkedTime || "0h" }],
+  breakTime: [{ header: "Break Time", getValue: (row) => row.breakTime || "0h" }],
+  absentTime: [{ header: "Absent Time", getValue: (row) => row.absentTime || "0h" }],
+  overtimeBeforeTime: [{ header: "OT Before", getValue: (row) => row.overtimeBeforeTime || "0h" }],
+  overtimeAfterTime: [{ header: "OT After", getValue: (row) => row.overtimeAfterTime || "0h" }],
+  shortExcessTime: [{ header: "Short/Excess Time", getValue: (row) => row.shortExcessTime || "0h" }],
+};
+
+function escapeCsvCell(value: string | number | null | undefined): string {
+  const str = String(value ?? "");
+  return `"${str.replace(/"/g, '""')}"`;
+}
 
 export function AttendanceProgressSummary({
   initialData,
@@ -269,10 +309,49 @@ export function AttendanceProgressSummary({
     updateFilters({ employeeIds: newIds });
   };
 
+  const handleExportCSV = () => {
+    if (data.length === 0) {
+      toast.error("No data to export");
+      return;
+    }
+
+    const activeColumns = COLUMN_OPTIONS.filter((col) =>
+      selectedColumns.includes(col.value),
+    ).flatMap((col) => CSV_COLUMN_MAP[col.value] || []);
+
+    if (activeColumns.length === 0) {
+      toast.error("Please select at least one column to export");
+      return;
+    }
+
+    const headers = activeColumns.map((col) => escapeCsvCell(col.header));
+    const rows = data.map((row) =>
+      activeColumns.map((col) => escapeCsvCell(col.getValue(row))).join(","),
+    );
+
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+
+    const fromStr = dateRange.from
+      ? format(dateRange.from, "yyyy-MM-dd")
+      : "start";
+    const toStr = dateRange.to ? format(dateRange.to, "yyyy-MM-dd") : "end";
+    link.download = `attendance_progress_summary_${fromStr}_to_${toStr}.csv`;
+
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success("CSV exported successfully");
+  };
+
   return (
     <DirectionalTransition>
       <div className="space-y-6 w-full max-w-full overflow-x-hidden">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-2xl font-bold tracking-tight">
               View Employee Attendance Progress Summary
@@ -281,6 +360,14 @@ export function AttendanceProgressSummary({
               View detailed attendance progress for employees
             </p>
           </div>
+          <Button
+            variant="outline"
+            onClick={handleExportCSV}
+            disabled={data.length === 0}
+          >
+            <Download className="h-4 w-4 mr-2" />
+            Export CSV
+          </Button>
         </div>
 
         <Card>
