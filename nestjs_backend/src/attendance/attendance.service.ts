@@ -16,38 +16,87 @@ export class AttendanceService {
 
   async list(filters?: {
     employeeId?: string;
+    departmentId?: string;
+    subDepartmentId?: string;
     dateFrom?: Date;
     dateTo?: Date;
     status?: string;
   }) {
-    // If employeeId and date range are provided, generate a merged daily calendar
-    if (filters?.employeeId && filters?.dateFrom && filters?.dateTo) {
-      // Fetch employee details
-      const employee = await this.prisma.employee.findUnique({
-        where: { id: filters.employeeId },
+    const employeeIds = filters?.employeeId
+      ? filters.employeeId
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : [];
+    const hasDepartmentFilter = Boolean(
+      (filters?.departmentId && filters.departmentId !== 'all') ||
+        (filters?.subDepartmentId && filters.subDepartmentId !== 'all'),
+    );
+
+    // If employee(s) or department filter and date range are provided, generate merged daily calendars
+    if (
+      (employeeIds.length > 0 || hasDepartmentFilter) &&
+      filters?.dateFrom &&
+      filters?.dateTo
+    ) {
+      const employeeWhere: any = {};
+      if (employeeIds.length === 1) {
+        employeeWhere.id = employeeIds[0];
+      } else if (employeeIds.length > 1) {
+        employeeWhere.id = { in: employeeIds };
+      } else {
+        employeeWhere.status = 'active';
+      }
+      if (filters?.departmentId && filters.departmentId !== 'all') {
+        employeeWhere.departmentId = filters.departmentId;
+      }
+      if (filters?.subDepartmentId && filters.subDepartmentId !== 'all') {
+        employeeWhere.subDepartmentId = filters.subDepartmentId;
+      }
+
+      const employees = await this.prisma.employee.findMany({
+        where: employeeWhere,
         select: {
           id: true,
           employeeId: true,
           employeeName: true,
+          departmentId: true,
+          subDepartmentId: true,
           workingHoursPolicyId: true,
           joiningDate: true,
         },
+        orderBy: { employeeName: 'asc' },
       });
 
-      if (employee) {
-        const fromDate = new Date(filters.dateFrom);
-        fromDate.setUTCHours(0, 0, 0, 0);
-        const toDate = new Date(filters.dateTo);
-        toDate.setUTCHours(23, 59, 59, 999);
+      if (employees.length === 0) {
+        return { status: true, data: [] };
+      }
 
-        // Fetch raw attendance records
-        const attendances = await this.prisma.attendance.findMany({
+      const empIds = employees.map((e) => e.id);
+      const fromDate = new Date(filters.dateFrom);
+      fromDate.setUTCHours(0, 0, 0, 0);
+      const toDate = new Date(filters.dateTo);
+      toDate.setUTCHours(23, 59, 59, 999);
+
+      const deptIds = [
+        ...new Set(employees.map((e) => e.departmentId).filter(Boolean)),
+      ] as string[];
+      const subDeptIds = [
+        ...new Set(employees.map((e) => e.subDepartmentId).filter(Boolean)),
+      ] as string[];
+
+      const [
+        attendances,
+        holidays,
+        approvedLeaves,
+        policyAssignments,
+        departments,
+        subDepartments,
+      ] = await Promise.all([
+        this.prisma.attendance.findMany({
           where: {
-            employeeId: employee.id,
-            date: {
-              gte: fromDate,
-              lte: toDate,
-            },
+            employeeId: { in: empIds },
+            date: { gte: fromDate, lte: toDate },
           },
           include: {
             employee: {
@@ -61,48 +110,121 @@ export class AttendanceService {
               },
             },
           },
-        });
-
-        // Fetch holidays in the date range
-        const holidays = await this.prisma.holiday.findMany({
+        }),
+        this.prisma.holiday.findMany({
           where: { status: 'active' },
-        });
-
-        // Fetch approved leaves for this employee in the range
-        const approvedLeaves = await this.prisma.leaveApplication.findMany({
+        }),
+        this.prisma.leaveApplication.findMany({
           where: {
-            employeeId: employee.id,
+            employeeId: { in: empIds },
             status: 'approved',
             fromDate: { lte: toDate },
             toDate: { gte: fromDate },
           },
-        });
+        }),
+        this.prisma.workingHoursPolicyAssignment.findMany({
+          where: {
+            employeeId: { in: empIds },
+            startDate: { lte: toDate },
+            endDate: { gte: fromDate },
+          },
+        }),
+        deptIds.length > 0
+          ? this.prisma.department.findMany({
+              where: { id: { in: deptIds } },
+              select: { id: true, name: true },
+            })
+          : Promise.resolve([] as Array<{ id: string; name: string }>),
+        subDeptIds.length > 0
+          ? this.prisma.subDepartment.findMany({
+              where: { id: { in: subDeptIds } },
+              select: { id: true, name: true },
+            })
+          : Promise.resolve([] as Array<{ id: string; name: string }>),
+      ]);
 
-        // Fetch policy assignments and policy details
-        const policyAssignments =
-          await this.prisma.workingHoursPolicyAssignment.findMany({
-            where: {
-              employeeId: employee.id,
-              startDate: { lte: toDate },
-              endDate: { gte: fromDate },
-            },
-          });
+      const policyIds = [
+        ...new Set([
+          ...employees.map((e) => e.workingHoursPolicyId),
+          ...policyAssignments.map((a) => a.workingHoursPolicyId),
+        ]),
+      ].filter(Boolean) as string[];
 
-        const policyIds = [
-          ...new Set([
-            employee.workingHoursPolicyId,
-            ...policyAssignments.map((a) => a.workingHoursPolicyId),
-          ]),
-        ].filter(Boolean) as string[];
+      const policies =
+        policyIds.length > 0
+          ? await this.prisma.workingHoursPolicy.findMany({
+              where: { id: { in: policyIds } },
+            })
+          : [];
 
-        const policies = await this.prisma.workingHoursPolicy.findMany({
-          where: { id: { in: policyIds } },
-        });
+      const policiesMap = new Map(policies.map((p) => [p.id, p]));
+      const deptMap = new Map<string, string>(
+        departments.map((d) => [d.id, d.name]),
+      );
+      const subDeptMap = new Map<string, string>(
+        subDepartments.map((sd) => [sd.id, sd.name]),
+      );
 
-        const policiesMap = new Map(policies.map((p) => [p.id, p]));
+      const attendancesByEmp = new Map<string, typeof attendances>();
+      attendances.forEach((att) => {
+        const list = attendancesByEmp.get(att.employeeId) || [];
+        list.push(att);
+        attendancesByEmp.set(att.employeeId, list);
+      });
+
+      const leavesByEmp = new Map<string, typeof approvedLeaves>();
+      approvedLeaves.forEach((leave) => {
+        const list = leavesByEmp.get(leave.employeeId) || [];
+        list.push(leave);
+        leavesByEmp.set(leave.employeeId, list);
+      });
+
+      const assignmentsByEmp = new Map<string, typeof policyAssignments>();
+      policyAssignments.forEach((assignment) => {
+        const list = assignmentsByEmp.get(assignment.employeeId) || [];
+        list.push(assignment);
+        assignmentsByEmp.set(assignment.employeeId, list);
+      });
+
+      const dayNames = [
+        'sunday',
+        'monday',
+        'tuesday',
+        'wednesday',
+        'thursday',
+        'friday',
+        'saturday',
+      ];
+
+      const isDayOff = (date: Date, policy: any): boolean => {
+        const dayName = dayNames[date.getUTCDay()];
+        let isOff = date.getUTCDay() === 0 || date.getUTCDay() === 6;
+        if (policy) {
+          const dayOverride = this.getDayOverrideConfig(policy, dayName);
+          if (dayOverride) {
+            isOff =
+              dayOverride.enabled === false || dayOverride.dayType === 'off';
+          } else {
+            isOff = policy.isDefault
+              ? dayName === 'saturday' || dayName === 'sunday'
+              : false;
+          }
+        }
+        return isOff;
+      };
+
+      const toUtcKey = (d: Date) =>
+        `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+
+      const mergedRecords: any[] = [];
+
+      for (const employee of employees) {
+        const empAttendances = attendancesByEmp.get(employee.id) || [];
+        const empLeaves = leavesByEmp.get(employee.id) || [];
+        const empAssignments = assignmentsByEmp.get(employee.id) || [];
 
         const getPolicyForDateInMemory = (date: Date) => {
-          const assignment = policyAssignments.find((a) => {
+          const assignment = empAssignments.find((a) => {
             const start = new Date(a.startDate);
             const end = new Date(a.endDate);
             start.setHours(0, 0, 0, 0);
@@ -114,81 +236,75 @@ export class AttendanceService {
           return policyId ? policiesMap.get(policyId) : null;
         };
 
-        const isDayOff = (date: Date, policy: any): boolean => {
-          const dayNames = [
-            'sunday',
-            'monday',
-            'tuesday',
-            'wednesday',
-            'thursday',
-            'friday',
-            'saturday',
-          ];
-          const dayName = dayNames[date.getUTCDay()];
-
-          let isOff = date.getUTCDay() === 0 || date.getUTCDay() === 6; // default Sat/Sun
-          if (policy) {
-            const dayOverride = this.getDayOverrideConfig(policy, dayName);
-            if (dayOverride) {
-              isOff = dayOverride.enabled === false || dayOverride.dayType === 'off';
-            } else {
-              isOff = policy.isDefault
-                ? dayName === 'saturday' || dayName === 'sunday'
-                : false;
-            }
-          }
-          return isOff;
-        };
-
-        // Create a map of attendance by normalized date for O(1) lookup
-        const attendanceMap = new Map<string, (typeof attendances)[0]>();
-        attendances.forEach((att) => {
-          const attDate = new Date(att.date);
-          const dateKey = `${attDate.getUTCFullYear()}-${String(attDate.getUTCMonth() + 1).padStart(2, '0')}-${String(attDate.getUTCDate()).padStart(2, '0')}`;
-          attendanceMap.set(dateKey, att);
+        const attendanceMap = new Map<string, (typeof empAttendances)[0]>();
+        empAttendances.forEach((att) => {
+          attendanceMap.set(toUtcKey(new Date(att.date)), att);
         });
 
-        const mergedRecords: any[] = [];
+        const employeeInfo = {
+          id: employee.id,
+          employeeId: employee.employeeId,
+          employeeName: employee.employeeName,
+          departmentId: employee.departmentId,
+          departmentName: employee.departmentId
+            ? deptMap.get(employee.departmentId) || null
+            : null,
+          subDepartmentId: employee.subDepartmentId,
+          subDepartmentName: employee.subDepartmentId
+            ? subDeptMap.get(employee.subDepartmentId) || null
+            : null,
+          workingHoursPolicyId: employee.workingHoursPolicyId,
+        };
+
+        const joiningDateKey = employee.joiningDate
+          ? toUtcKey(new Date(employee.joiningDate))
+          : null;
+
         const currentDate = new Date(fromDate);
 
         while (currentDate <= toDate) {
-          const dateKey = `${currentDate.getUTCFullYear()}-${String(currentDate.getUTCMonth() + 1).padStart(2, '0')}-${String(currentDate.getUTCDate()).padStart(2, '0')}`;
+          const dateKey = toUtcKey(currentDate);
+          const matchingHoliday = this.findHolidayForUtcDate(
+            holidays,
+            currentDate,
+          );
+          const policy = getPolicyForDateInMemory(currentDate);
+          const isWeeklyOffDay = isDayOff(currentDate, policy);
 
-          // Check if employee had joined yet
-          if (employee.joiningDate) {
-            const jd = new Date(employee.joiningDate);
-            const joiningDateKey = `${jd.getUTCFullYear()}-${String(jd.getUTCMonth() + 1).padStart(2, '0')}-${String(jd.getUTCDate()).padStart(2, '0')}`;
-            if (dateKey < joiningDateKey) {
-              mergedRecords.push({
-                id: null,
-                employeeId: employee.id,
-                date: new Date(currentDate),
-                status: 'not-joined',
-                isRemote: false,
-                checkIn: null,
-                checkOut: null,
-                notes: 'Not Joined Yet',
-                employee: {
-                  id: employee.id,
-                  employeeId: employee.employeeId,
-                  employeeName: employee.employeeName,
-                },
-              });
-              currentDate.setUTCDate(currentDate.getUTCDate() + 1);
-              continue;
-            }
+          if (joiningDateKey && dateKey < joiningDateKey) {
+            mergedRecords.push({
+              id: null,
+              employeeId: employee.id,
+              date: new Date(currentDate),
+              status: 'not-joined',
+              isRemote: false,
+              checkIn: null,
+              checkOut: null,
+              notes: 'Not Joined Yet',
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              employee: employeeInfo,
+            });
+            currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+            continue;
           }
 
           const existingAtt = attendanceMap.get(dateKey);
 
           if (existingAtt) {
-            mergedRecords.push(existingAtt);
+            mergedRecords.push({
+              ...existingAtt,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              employee: employeeInfo,
+            });
           } else {
             let virtualStatus = 'absent';
             let notes: null | string = null;
 
-            // 1. Check for approved leave
-            const leave = approvedLeaves.find((l) => {
+            const leave = empLeaves.find((l) => {
               const leaveStart = new Date(l.fromDate);
               leaveStart.setHours(0, 0, 0, 0);
               const leaveEnd = new Date(l.toDate);
@@ -199,23 +315,11 @@ export class AttendanceService {
             if (leave) {
               virtualStatus = 'leave';
               notes = leave.reasonForLeave || 'Approved Leave';
-            } else {
-              // 2. Check for holiday (matched by UTC month-day since holidays are recurring annually)
-              const matchingHoliday = this.findHolidayForUtcDate(
-                holidays,
-                currentDate,
-              );
-
-              if (matchingHoliday) {
-                virtualStatus = 'holiday';
-                notes = matchingHoliday.name || 'Holiday';
-              } else {
-                // 3. Check for weekend/weekly-off
-                const policy = getPolicyForDateInMemory(currentDate);
-                if (isDayOff(currentDate, policy)) {
-                  virtualStatus = 'weekly-off';
-                }
-              }
+            } else if (matchingHoliday) {
+              virtualStatus = 'holiday';
+              notes = matchingHoliday.name || 'Holiday';
+            } else if (isWeeklyOffDay) {
+              virtualStatus = 'weekly-off';
             }
 
             mergedRecords.push({
@@ -226,37 +330,45 @@ export class AttendanceService {
               isRemote: false,
               checkIn: null,
               checkOut: null,
-              notes: notes,
-              employee: {
-                id: employee.id,
-                employeeId: employee.employeeId,
-                employeeName: employee.employeeName,
-              },
+              notes,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              employee: employeeInfo,
             });
           }
 
           currentDate.setUTCDate(currentDate.getUTCDate() + 1);
         }
-
-        // Apply status filter if provided
-        let filteredRecords = mergedRecords;
-        if (filters.status) {
-          filteredRecords = mergedRecords.filter(
-            (r) => r.status.toLowerCase() === filters.status!.toLowerCase(),
-          );
-        }
-
-        // Sort descending by date
-        filteredRecords.sort(
-          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-        );
-
-        return { status: true, data: filteredRecords };
       }
+
+      let filteredRecords = mergedRecords;
+      if (filters.status) {
+        filteredRecords = mergedRecords.filter(
+          (r) => r.status.toLowerCase() === filters.status!.toLowerCase(),
+        );
+      }
+
+      filteredRecords.sort((a, b) => {
+        if (employees.length > 1) {
+          const nameCmp = (a.employee?.employeeName || '').localeCompare(
+            b.employee?.employeeName || '',
+          );
+          if (nameCmp !== 0) return nameCmp;
+          return new Date(a.date).getTime() - new Date(b.date).getTime();
+        }
+        return new Date(b.date).getTime() - new Date(a.date).getTime();
+      });
+
+      return { status: true, data: filteredRecords };
     }
 
     const where: any = {};
-    if (filters?.employeeId) where.employeeId = filters.employeeId;
+    if (employeeIds.length === 1) {
+      where.employeeId = employeeIds[0];
+    } else if (employeeIds.length > 1) {
+      where.employeeId = { in: employeeIds };
+    }
     if (filters?.dateFrom || filters?.dateTo) {
       where.date = {};
       if (filters.dateFrom) where.date.gte = filters.dateFrom;

@@ -256,3 +256,111 @@ describe('AttendanceService - getMonthlySummary', () => {
     expect(records[1].checkInTime).toBeNull();
   });
 });
+
+describe('AttendanceService - list (single and multiple employees)', () => {
+  let prisma: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: { findMany: jest.fn() },
+      attendance: { findMany: jest.fn().mockResolvedValue([]) },
+      holiday: { findMany: jest.fn().mockResolvedValue([]) },
+      leaveApplication: { findMany: jest.fn().mockResolvedValue([]) },
+      workingHoursPolicyAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      workingHoursPolicy: { findMany: jest.fn().mockResolvedValue([]) },
+      department: { findMany: jest.fn().mockResolvedValue([]) },
+      subDepartment: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+  });
+
+  it('generates merged daily records for multiple comma-separated employeeIds with department info', async () => {
+    const emp1 = {
+      id: 'emp-uuid-1',
+      employeeId: 'EMP-001',
+      employeeName: 'Alice',
+      departmentId: 'dept-1',
+      subDepartmentId: null,
+      workingHoursPolicyId: null,
+      joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+    };
+    const emp2 = {
+      id: 'emp-uuid-2',
+      employeeId: 'EMP-002',
+      employeeName: 'Bob',
+      departmentId: 'dept-1',
+      subDepartmentId: null,
+      workingHoursPolicyId: null,
+      joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+    };
+
+    prisma.employee.findMany.mockResolvedValue([emp1, emp2]);
+    prisma.department.findMany.mockResolvedValue([{ id: 'dept-1', name: 'Engineering' }]);
+    prisma.attendance.findMany.mockResolvedValue([
+      {
+        id: 'att-1',
+        employeeId: emp1.id,
+        date: new Date('2026-12-01T00:00:00.000Z'),
+        status: 'present',
+        checkIn: new Date('2026-12-01T09:00:00.000Z'),
+        checkOut: new Date('2026-12-01T17:00:00.000Z'),
+        workingHours: 8,
+        overtimeHours: 0,
+        notes: null,
+      },
+    ]);
+
+    const res = await service.list({
+      employeeId: 'emp-uuid-1,emp-uuid-2',
+      dateFrom: new Date('2026-12-01T00:00:00.000Z'),
+      dateTo: new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    expect(res.status).toBe(true);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ['emp-uuid-1', 'emp-uuid-2'] } },
+      }),
+    );
+    expect(res.data).toHaveLength(4);
+    expect(res.data[0].employee.employeeName).toBe('Alice');
+    expect(res.data[0].employee.departmentName).toBe('Engineering');
+    expect(res.data[0].status).toBe('present');
+    expect(res.data[1].employee.employeeName).toBe('Alice');
+    expect(res.data[1].status).toBe('absent');
+    expect(res.data[2].employee.employeeName).toBe('Bob');
+    expect(res.data[2].status).toBe('absent');
+  });
+
+  it('supports departmentId filter without explicit employeeId', async () => {
+    prisma.employee.findMany.mockResolvedValue([
+      {
+        id: 'emp-uuid-1',
+        employeeId: 'EMP-001',
+        employeeName: 'Alice',
+        departmentId: 'dept-1',
+        subDepartmentId: null,
+        workingHoursPolicyId: null,
+        joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const res = await service.list({
+      departmentId: 'dept-1',
+      dateFrom: new Date('2026-12-01T00:00:00.000Z'),
+      dateTo: new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    expect(res.status).toBe(true);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: 'active', departmentId: 'dept-1' },
+      }),
+    );
+    expect(res.data).toHaveLength(1);
+    expect(res.data[0].employee.employeeId).toBe('EMP-001');
+  });
+});

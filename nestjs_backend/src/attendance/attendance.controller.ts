@@ -57,17 +57,23 @@ export class AttendanceController {
   @Permissions('hr.attendance.view')
   @ApiOperation({ summary: 'List attendances' })
   @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'subDepartmentId', required: false })
   @ApiQuery({ name: 'dateFrom', required: false })
   @ApiQuery({ name: 'dateTo', required: false })
   @ApiQuery({ name: 'status', required: false })
   async list(
     @Query('employeeId') employeeId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
     @Query('status') status?: string,
   ) {
     return this.service.list({
       employeeId,
+      departmentId,
+      subDepartmentId,
       dateFrom: dateFrom ? new Date(dateFrom) : undefined,
       dateTo: dateTo ? new Date(dateTo) : undefined,
       status,
