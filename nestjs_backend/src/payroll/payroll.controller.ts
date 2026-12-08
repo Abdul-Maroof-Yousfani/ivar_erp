@@ -5,9 +5,11 @@ import {
   Get,
   Param,
   Query,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { PayrollService } from './payroll.service';
+import { PayrollReportExportService } from './payroll-report-export.service';
 import {
   ApiTags,
   ApiOperation,
@@ -22,7 +24,10 @@ import { PreviewPayrollDto, ConfirmPayrollDto } from './dto/payroll.dto';
 @ApiTags('Payroll')
 @Controller('api')
 export class PayrollController {
-  constructor(private readonly payrollService: PayrollService,) {}
+  constructor(
+    private readonly payrollService: PayrollService,
+    private readonly payrollReportExportService: PayrollReportExportService,
+  ) {}
 
   @Post('payroll/preview')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -89,6 +94,43 @@ export class PayrollController {
       subDepartmentId,
       employeeId,
     });
+  }
+
+  @Get('payroll/report/export')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @Permissions('hr.payroll.read', 'hr.salary-sheet.read')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Export payroll report as formatted Excel salary sheet' })
+  @ApiResponse({ status: 200, description: 'Returns Excel (.xlsx) salary sheet' })
+  async exportPayrollReportExcel(
+    @Query('month') month?: string,
+    @Query('year') year?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('employeeId') employeeId?: string,
+    @Query('locationId') locationId?: string,
+    @Query('search') search?: string,
+    @Res() res?: any,
+  ) {
+    try {
+      await this.payrollReportExportService.streamSalarySheetExcel(
+        {
+          month,
+          year,
+          departmentId,
+          subDepartmentId,
+          employeeId,
+          locationId,
+          search,
+        },
+        res,
+      );
+    } catch (error: any) {
+      res.status(500).send({
+        status: false,
+        message: error?.message || 'Failed to export payroll report',
+      });
+    }
   }
 
   @Get('payroll/:id')

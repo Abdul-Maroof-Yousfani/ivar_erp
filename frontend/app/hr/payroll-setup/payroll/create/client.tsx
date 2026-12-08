@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useTransition, startTransition, addTransitionType } from "react";
+import { useState, useEffect, useTransition, useMemo, addTransitionType } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -18,38 +18,49 @@ import {
     CardHeader,
     CardTitle,
 } from "@/components/ui/card";
-import {
-    Table,
-    TableBody,
-    TableCell,
-    TableHead,
-    TableHeader,
-    TableRow,
-} from "@/components/ui/table";
 import { Input } from "@/components/ui/input";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
 import { MultiSelect } from "@/components/ui/multi-select";
-import { PolicyTimeline } from "@/components/ui/policy-timeline";
 import { toast } from "sonner";
-import { ArrowLeft, Loader2, Play, CheckCircle, Undo, Search } from "lucide-react";
-import Link from "next/link";
+import { Loader2, Play, CheckCircle, Undo, Search } from "lucide-react";
 import {
     getSubDepartmentsByDepartment,
     type Department,
     type SubDepartment,
 } from "@/lib/actions/department";
+import { type AllowanceHead } from "@/lib/actions/allowance";
 import { previewPayroll, confirmPayroll } from "@/lib/actions/payroll";
 import { getAllEmployeesForDropdown, type EmployeeDropdownOption } from "@/lib/actions/employee";
 import { useEmployeeDropdown } from "@/hooks/use-employee-dropdown";
+import { type BreakupAmountItem } from "../report/columns";
+import { buildSalarySheet, formatSheetNumber, type SalarySheetInputRow } from "../report/salary-sheet";
+import { SalarySheetTable } from "../report/salary-sheet-table";
+
+interface PreviewPayrollRow extends SalarySheetInputRow {
+    basicSalary: number;
+    totalAllowances: number;
+    totalDeductions: number;
+    attendanceDeduction: number;
+    loanDeduction: number;
+    advanceSalaryDeduction: number;
+    providentFundDeduction: number;
+    taxDeduction: number;
+    overtimeAmount: number;
+    bonusAmount: number;
+    grossSalary: number;
+    netSalary: number;
+}
 
 interface GeneratePayrollClientProps {
     initialDepartments: Department[];
+    initialAllowanceHeads?: AllowanceHead[];
     initialEmployees?: EmployeeDropdownOption[];
     currentUserId: string;
 }
 
 export function GeneratePayrollClient({
     initialDepartments,
+    initialAllowanceHeads = [],
     currentUserId,
 }: GeneratePayrollClientProps) {
     const router = useRouter();
@@ -59,7 +70,7 @@ export function GeneratePayrollClient({
     const [subDepartments, setSubDepartments] = useState<SubDepartment[]>([]);
     const [loadingSubDepartments, setLoadingSubDepartments] = useState(false);
     const [step, setStep] = useState<"select" | "preview">("select");
-    const [previewData, setPreviewData] = useState<any[]>([]);
+    const [previewData, setPreviewData] = useState<PreviewPayrollRow[]>([]);
     const [searchQuery, setSearchQuery] = useState("");
     const [sandwichDeductionEnabled, setSandwichDeductionEnabled] = useState<Record<string, boolean>>({});
 
@@ -105,18 +116,6 @@ export function GeneratePayrollClient({
         fetchSubDepartments();
     }, [formData.department]);
 
-    // Initialize sandwich deduction state when preview data loads
-    useEffect(() => {
-        if (previewData.length > 0) {
-            const initialState: Record<string, boolean> = {};
-            previewData.forEach(row => {
-                // Default: enabled (apply sandwich deduction)
-                initialState[row.employeeId] = true;
-            });
-            setSandwichDeductionEnabled(initialState);
-        }
-    }, [previewData]);
-
     // Filter employees count is handled server-side via useEmployeeDropdown
 
     const handleEmployeeSelectionChange = (selectedIds: string[]) => {
@@ -156,7 +155,13 @@ export function GeneratePayrollClient({
                 });
 
                 if (result.status) {
-                    setPreviewData(result.data);
+                    const rows = (result.data || []) as PreviewPayrollRow[];
+                    const initialSandwich: Record<string, boolean> = {};
+                    rows.forEach((row) => {
+                        initialSandwich[row.employeeId] = true;
+                    });
+                    setSandwichDeductionEnabled(initialSandwich);
+                    setPreviewData(rows);
                     setStep("preview");
                     toast.success("Payroll preview generated. Please review and confirm.");
                 } else {
@@ -169,59 +174,24 @@ export function GeneratePayrollClient({
         });
     };
 
-    const handleInputChange = (index: number, field: string, value: string) => {
-        const updatedData = [...previewData];
-        updatedData[index][field] = parseFloat(value) || 0;
-
-        // Recalculate Gross and Net
-        // Simple logic: Gross = Basic + Allowances + Overtime + Bonus
-        // Net = Gross - Deductions - Tax - Attendance - Loan - Advance - EOBI - PF
-        // Note: Deductions field here is `totalDeductions` which usually means AdHoc deductions.
-        // Total Deductions Sum = totalDeductions + tax + attendance + loan + advance + eobi + pf
-
-        const row = updatedData[index];
-        // Recalculate bonusAmount from bonusBreakup if it exists, otherwise use the existing value
-        const calculatedBonusAmount = row.bonusBreakup && row.bonusBreakup.length > 0
-            ? row.bonusBreakup.reduce((sum: number, b: any) => sum + (b.amount || 0), 0)
-            : (row.bonusAmount || 0);
-        row.bonusAmount = calculatedBonusAmount;
-        // Recalculate overtimeAmount from overtimeBreakup if it exists, otherwise use the existing value
-        const calculatedOvertimeAmount = row.overtimeBreakup && row.overtimeBreakup.length > 0
-            ? row.overtimeBreakup.reduce((sum: number, ot: any) => sum + (ot.amount || 0), 0)
-            : (row.overtimeAmount || 0);
-        row.overtimeAmount = calculatedOvertimeAmount;
-        // Calculate gross salary: Sum of salary breakup components + allowances + overtime + bonus
-        const salaryBreakupTotal = row.salaryBreakup && row.salaryBreakup.length > 0
-            ? row.salaryBreakup.reduce((sum: number, component: any) => sum + (component.amount || 0), 0)
-            : (row.basicSalary || 0);
-        // Gross is calculated after attendance deduction
-        row.grossSalary = salaryBreakupTotal - row.attendanceDeduction + row.totalAllowances + calculatedOvertimeAmount + calculatedBonusAmount;
-
-        // Attendance is omitted here since it's already deducted from gross
-        const totalDed = row.totalDeductions + row.taxDeduction + row.loanDeduction + row.advanceSalaryDeduction + row.providentFundDeduction;
-        row.netSalary = row.grossSalary - totalDed;
-
-        setPreviewData(updatedData);
-    };
-
     const handleSandwichToggle = (index: number, enabled: boolean) => {
         const updatedData = [...previewData];
         const row = updatedData[index];
-        
+
         if (row.attendanceBreakup?.sandwichAbsent) {
-            const sandwichAmount = enabled ? row.attendanceBreakup.sandwichAbsent.amount : 0;
-            const regularAmount = row.attendanceBreakup.absent.amount || 0;
-            const lateAmount = row.attendanceBreakup.late.amount || 0;
-            const halfDayAmount = row.attendanceBreakup.halfDay.amount || 0;
-            const shortDayAmount = row.attendanceBreakup.shortDay.amount || 0;
-            const shortHoursAmount = row.attendanceBreakup.shortHours?.amount || 0;
-            
-            // Attendance deduction is handled in handleRecalculate or handleSandwichToggle
+            const sandwichAmount = enabled ? Number(row.attendanceBreakup.sandwichAbsent.amount || 0) : 0;
+            const regularAmount = Number(row.attendanceBreakup.absent?.amount || 0);
+            const lateAmount = Number(row.attendanceBreakup.late?.amount || 0);
+            const halfDayAmount = Number(row.attendanceBreakup.halfDay?.amount || 0);
+            const shortDayAmount = Number(row.attendanceBreakup.shortDay?.amount || 0);
+            const shortHoursAmount = Number(row.attendanceBreakup.shortHours?.amount || 0);
+
+            // Attendance deduction is handled in handleSandwichToggle
             row.attendanceDeduction = regularAmount + sandwichAmount + lateAmount + halfDayAmount + shortDayAmount + shortHoursAmount;
-            
+
             // Recalculate gross salary
             const salaryBreakupTotal = row.salaryBreakup && row.salaryBreakup.length > 0
-                ? row.salaryBreakup.reduce((sum: number, component: any) => sum + (component.amount || 0), 0)
+                ? row.salaryBreakup.reduce((sum: number, component: BreakupAmountItem) => sum + Number(component.amount || 0), 0)
                 : (row.basicSalary || 0);
             row.grossSalary = salaryBreakupTotal - row.attendanceDeduction + row.totalAllowances + row.overtimeAmount + row.bonusAmount;
 
@@ -273,8 +243,34 @@ export function GeneratePayrollClient({
         });
     };
 
+    const filteredPreviewData = useMemo(() => {
+        if (!searchQuery.trim()) return previewData;
+        const query = searchQuery.trim().toLowerCase();
+        return previewData.filter(
+            (row) =>
+                row.employeeName?.toLowerCase().includes(query) ||
+                row.employeeCode?.toLowerCase().includes(query) ||
+                (typeof row.employee?.department === "string"
+                    ? row.employee.department
+                    : row.employee?.department?.name || ""
+                )
+                    .toLowerCase()
+                    .includes(query)
+        );
+    }, [previewData, searchQuery]);
+
+    const previewSalarySheet = useMemo(
+        () =>
+            buildSalarySheet(
+                filteredPreviewData as SalarySheetInputRow[],
+                formData.monthYear,
+                initialAllowanceHeads
+            ),
+        [filteredPreviewData, formData.monthYear, initialAllowanceHeads]
+    );
+
     return (
-        <div className="max-w-6xl mx-auto pb-10">
+        <div className={step === "preview" ? "w-full mx-auto pb-10" : "max-w-6xl mx-auto pb-10"}>
             {step === "select" ? (
                 <form onSubmit={handlePreview} className="space-y-6">
                     <Card className="border-0 shadow-lg bg-card">
@@ -433,288 +429,87 @@ export function GeneratePayrollClient({
                             </Button>
                         </div>
                     </CardHeader>
-                    <CardContent>
-                        <div className="rounded-md border overflow-x-auto">
-                            <Table>
-                                <TableHeader>
-                                    <TableRow>
-                                        <TableHead className="w-[50px]">S.No</TableHead>
-                                        <TableHead className="w-[150px]">Employee</TableHead>
-                                        <TableHead>Emp Details</TableHead>
-                                        <TableHead>Salary/Allowances</TableHead>
-                                        <TableHead>Tax</TableHead>
-                                        <TableHead>Deductions</TableHead>
-                                        <TableHead>Net Salary</TableHead>
-                                        <TableHead>Account No</TableHead>
-                                        <TableHead>Payment Mode</TableHead>
-                                    </TableRow>
-                                </TableHeader>
-                                <TableBody>
-                                    {previewData
-                                        .filter((row) => {
-                                            if (!searchQuery) return true;
-                                            const query = searchQuery.toLowerCase();
-                                            return (
-                                                row.employeeName?.toLowerCase().includes(query) ||
-                                                row.employeeCode?.toLowerCase().includes(query)
-                                            );
-                                        })
-                                        .map((row, index) => {
-                                            const salaryBreakupTotal = row.salaryBreakup && row.salaryBreakup.length > 0
-                                                ? row.salaryBreakup.reduce((sum: number, component: any) => sum + (component.amount || 0), 0)
-                                                : (row.basicSalary || 0);
-                                            const deductionBreakupTotal = (row.deductionBreakup || []).reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
-                                            const annualTax = (row.taxBreakup?.fixedAmountTax || 0) + (row.taxBreakup?.percentageTax || 0);
+                    <CardContent className="space-y-4 pt-4">
+                        <SalarySheetTable
+                            sheetTitle={previewSalarySheet.sheetTitle}
+                            totalCount={previewSalarySheet.rows.length}
+                            allowanceColumns={previewSalarySheet.allowanceColumns}
+                            hasBonus={previewSalarySheet.hasBonus}
+                            hasLeaveEncashment={previewSalarySheet.hasLeaveEncashment}
+                            rows={previewSalarySheet.rows}
+                            totals={previewSalarySheet.totals}
+                            emptyMessage="No employees match your search."
+                            renderNameExtra={(sheetRow) =>
+                                sheetRow.raw.hasZeroAttendance ? (
+                                    <div className="mt-1 px-1.5 py-0.5 bg-red-50 border border-red-200 rounded text-[10px] text-red-700 font-semibold whitespace-normal">
+                                        {sheetRow.raw.zeroAttendanceMessage || "No attendance record found"}
+                                    </div>
+                                ) : null
+                            }
+                            renderLeavesDeductionExtra={(sheetRow) => {
+                                const sandwichCount = Number(
+                                    sheetRow.raw.attendanceBreakup?.sandwichAbsent?.count || 0
+                                );
+                                if (sandwichCount <= 0) return null;
+                                const previewIndex = previewData.findIndex(
+                                    (p) => p.employeeId === sheetRow.raw.employeeId
+                                );
+                                if (previewIndex === -1) return null;
+                                const isEnabled =
+                                    sandwichDeductionEnabled[sheetRow.raw.employeeId] ?? true;
+                                return (
+                                    <label
+                                        htmlFor={`sandwich-${sheetRow.raw.employeeId}`}
+                                        className="mt-1 flex items-center justify-end gap-1.5 text-[10px] font-medium text-amber-700 cursor-pointer"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            id={`sandwich-${sheetRow.raw.employeeId}`}
+                                            checked={isEnabled}
+                                            onChange={(e) => {
+                                                const checked = e.target.checked;
+                                                setSandwichDeductionEnabled((prev) => ({
+                                                    ...prev,
+                                                    [sheetRow.raw.employeeId]: checked,
+                                                }));
+                                                handleSandwichToggle(previewIndex, checked);
+                                            }}
+                                            className="w-3 h-3 cursor-pointer"
+                                        />
+                                        <span>Sandwich ({sandwichCount}d)</span>
+                                    </label>
+                                );
+                            }}
+                        />
 
-                                            return (
-                                                <TableRow key={row.employeeId}>
-                                                    <TableCell>{index + 1}</TableCell>
-                                                    <TableCell className="font-medium">
-                                                        <div>({row.employeeCode}) {row.employeeName}</div>
-                                                        {/* Zero Attendance Warning */}
-                                                        {row.hasZeroAttendance && (
-                                                            <div className="mt-1 px-2 py-1 bg-red-50 border border-red-200 rounded text-[10px] text-red-700 font-semibold">
-                                                                ⚠️ {row.zeroAttendanceMessage || 'No attendance record found'}
-                                                            </div>
-                                                        )}
-                                                    </TableCell>
-                                                    <TableCell>
-                                                        <div className="text-[10px] space-y-0.5 min-w-[200px]">
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">Country:</span>
-                                                                <span className="text-right">{row.employee?.country?.name}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">Province:</span>
-                                                                <span className="text-right">{row.employee?.state?.name}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">City:</span>
-                                                                <span className="text-right">{row.employee?.city?.name}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">Station:</span>
-                                                                <span className="text-right">{row.employee?.branch?.name}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">Dept:</span>
-                                                                <span className="text-right">{row.employee?.department?.name}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">Sub-Dept:</span>
-                                                                <span className="text-right">{row.employee?.subDepartment?.name || "-"}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-start gap-2">
-                                                                <span className="font-bold shrink-0">Designation:</span>
-                                                                <span className="text-right">{row.employee?.designation?.name}</span>
-                                                            </div>
-                                                            {row.policyAssignments && row.policyAssignments.length > 0 && (
-                                                                <div className="mt-2 pt-2 border-t">
-                                                                    <PolicyTimeline
-                                                                        assignments={row.policyAssignments}
-                                                                        defaultPolicy={row.workingHoursPolicy}
-                                                                        monthYear={formData.monthYear}
-                                                                    />
-                                                                </div>
-                                                            )}
-                                                        </div>
-                                                    </TableCell>
-                                                    <TableCell>
-                                                        <div className="text-[10px] space-y-0.5 min-w-[200px]">
-                                                            {row.salaryBreakup?.map((b: any) => (
-                                                                <div key={b.id} className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">{b.name}:</span>
-                                                                    <span className="text-right">{Math.round(Number(b.amount || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                            ))}
-                                                            {row.allowanceBreakup?.map((a: any) => (
-                                                                <div key={a.id} className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">{a.name}:</span>
-                                                                    <span className={`text-right ${a.isForfeited ? "text-destructive" : ""}`}>
-                                                                        {Math.round(Number(a.amount || 0)).toLocaleString()}
-                                                                        {a.isForfeited && " (Forfeited)"}
-                                                                    </span>
-                                                                </div>
-                                                            ))}
-                                                            {row.overtimeAmount > 0 && (
-                                                                <div className="space-y-0.5">
-                                                                    <div className="flex justify-between items-center gap-2">
-                                                                        <span className="font-bold shrink-0">Overtime:</span>
-                                                                        <span className="text-right">{Math.round(Number(row.overtimeAmount || 0)).toLocaleString()}</span>
-                                                                    </div>
-                                                                    {row.overtimeBreakup
-                                                                        ?.filter((ot: any) => ot.type === "monthly_surplus")
-                                                                        .map((ot: any) => (
-                                                                            <div key={ot.id} className="flex justify-between items-center gap-2 text-[9px] text-emerald-700 pl-2">
-                                                                                <span>{ot.title} (+{ot.weekdayHours}h):</span>
-                                                                                <span>{Math.round(Number(ot.amount || 0)).toLocaleString()}</span>
-                                                                            </div>
-                                                                        ))}
-                                                                </div>
-                                                            )}
-                                                            {row.bonusAmount > 0 && (
-                                                                <div className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">Bonus:</span>
-                                                                    <span className="text-right">{Math.round(Number(row.bonusAmount || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                            )}
-                                                            {row.leaveEncashmentAmount > 0 && (
-                                                                <div className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">Leave Encashment:</span>
-                                                                    <span className="text-right">{Math.round(Number(row.leaveEncashmentAmount || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                            )}
-                                                            <div className="border-t border-gray-200 mt-1 pt-1 font-bold bg-gray-50 flex justify-between items-center gap-2">
-                                                                <span className="shrink-0">Gross:</span>
-                                                                <span className="text-right">
-                                                                    {Math.round(Number(row.grossSalary || 0)).toLocaleString()}
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                    </TableCell>
-                                                    <TableCell>
-                                                        <div className="text-[10px] space-y-0.5 min-w-[160px]">
-                                                            <div className="flex justify-between items-center gap-2">
-                                                                <span className="font-bold shrink-0">Taxable:</span>
-                                                                <span className="text-right">{Math.round(Number(row.taxBreakup?.taxableIncome || 0)).toLocaleString()}</span>
-                                                            </div>
-                                                            {row.taxBreakup?.fixedAmountTax > 0 && (
-                                                                <div className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">Fixed Tax:</span>
-                                                                    <span className="text-right">{Math.round(Number(row.taxBreakup?.fixedAmountTax || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                            )}
-                                                            {row.taxBreakup?.percentageTax > 0 && (
-                                                                <div className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">% Tax:</span>
-                                                                    <span className="text-right">{Math.round(Number(row.taxBreakup?.percentageTax || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                            )}
-                                                            <div className="flex justify-between items-center gap-2">
-                                                                <span className="font-bold shrink-0">Annual Tax:</span>
-                                                                <span className="text-right">{Math.round(Number(annualTax || 0)).toLocaleString()}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-center gap-2 font-bold border-t pt-1 bg-gray-50">
-                                                                <span className="shrink-0">Monthly Tax:</span>
-                                                                <span className="text-right">
-                                                                    {Math.round(Number(row.taxDeduction || 0)).toLocaleString()}
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                    </TableCell>
-                                                    <TableCell>
-                                                        <div className="text-[10px] space-y-0.5 min-w-[160px]">
-                                                            <div className="flex justify-between items-center gap-2">
-                                                                <span className="font-bold shrink-0">PF:</span>
-                                                                <span className="text-right">{Math.round(Number(row.providentFundDeduction || 0)).toLocaleString()}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-center gap-2">
-                                                                <span className="font-bold shrink-0">Advance:</span>
-                                                                <span className="text-right">{Math.round(Number(row.advanceSalaryDeduction || 0)).toLocaleString()}</span>
-                                                            </div>
-                                                            <div className="flex justify-between items-center gap-2">
-                                                                <span className="font-bold shrink-0">Loan:</span>
-                                                                <span className="text-right">{Math.round(Number(row.loanDeduction || 0)).toLocaleString()}</span>
-                                                            </div>
-                                                            {row.deductionBreakup?.map((d: any) => (
-                                                                <div key={d.id} className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">{d.name}:</span>
-                                                                    <span className="text-right">{Math.round(Number(d.amount || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                            ))}
-                                                            
-                                                            {/* Attendance Deduction with Sandwich Control */}
-                                                            <div className="space-y-1">
-                                                                <div className="flex justify-between items-center gap-2">
-                                                                    <span className="font-bold shrink-0">Attendance <span className="text-[8px] text-gray-500 font-normal">(cut from Gross)</span>:</span>
-                                                                    <span className="text-right">{Math.round(Number(row.attendanceDeduction || 0)).toLocaleString()}</span>
-                                                                </div>
-                                                                {row.attendanceBreakup?.shortHours?.shortHours > 0 && (
-                                                                    <div className="flex justify-between items-center gap-2 text-[9px] text-amber-700 pl-2">
-                                                                        <span>Short Hours ({row.attendanceBreakup.shortHours.workedHours}/{row.attendanceBreakup.shortHours.expectedHours}h, -{row.attendanceBreakup.shortHours.shortHours}h):</span>
-                                                                        <span>{Math.round(Number(row.attendanceBreakup.shortHours.amount || 0)).toLocaleString()}</span>
-                                                                    </div>
-                                                                )}
-                                                                
-                                                                {/* Show sandwich breakdown if exists */}
-                                                                {row.attendanceBreakup?.sandwichAbsent?.count > 0 && (
-                                                                    <div className="ml-2 p-2 bg-amber-50 border border-amber-200 rounded">
-                                                                        <div className="flex items-center gap-2 mb-1">
-                                                                            <input
-                                                                                type="checkbox"
-                                                                                id={`sandwich-${row.employeeId}`}
-                                                                                checked={sandwichDeductionEnabled[row.employeeId] ?? true}
-                                                                                onChange={(e) => {
-                                                                                    setSandwichDeductionEnabled(prev => ({
-                                                                                        ...prev,
-                                                                                        [row.employeeId]: e.target.checked
-                                                                                    }));
-                                                                                    handleSandwichToggle(index, e.target.checked);
-                                                                                }}
-                                                                                className="w-3 h-3 cursor-pointer"
-                                                                            />
-                                                                            <label 
-                                                                                htmlFor={`sandwich-${row.employeeId}`}
-                                                                                className="text-[9px] font-semibold text-amber-700 cursor-pointer"
-                                                                            >
-                                                                                Apply Sandwich Deduction
-                                                                            </label>
-                                                                        </div>
-                                                                        <div className="text-[9px] text-amber-600 space-y-0.5">
-                                                                            <div className="flex justify-between">
-                                                                                <span>Regular Absent:</span>
-                                                                                <span>{row.attendanceBreakup.absent.count} days</span>
-                                                                            </div>
-                                                                            <div className="flex justify-between">
-                                                                                <span>Sandwich Absent:</span>
-                                                                                <span>{row.attendanceBreakup.sandwichAbsent.count} days</span>
-                                                                            </div>
-                                                                            <div className="flex justify-between font-bold border-t border-amber-300 pt-0.5">
-                                                                                <span>Sandwich Amount:</span>
-                                                                                <span>
-                                                                                    {sandwichDeductionEnabled[row.employeeId] 
-                                                                                        ? Math.round(row.attendanceBreakup.sandwichAbsent.amount).toLocaleString()
-                                                                                        : '0 (Waived)'}
-                                                                                </span>
-                                                                            </div>
-                                                                        </div>
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                            
-                                                            <div className="border-t border-gray-200 mt-1 pt-1 font-bold bg-gray-50 flex justify-between items-center gap-2">
-                                                                <span className="shrink-0">Total:</span>
-                                                                <span className="text-right">
-                                                                    {Math.round(
-                                                                        Number(row.loanDeduction || 0) +
-                                                                        Number(row.advanceSalaryDeduction || 0) +
-                                                                        Number(row.providentFundDeduction || 0) +
-                                                                        Number(row.taxDeduction || 0) +
-                                                                        deductionBreakupTotal
-                                                                    ).toLocaleString()}
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                    </TableCell>
-                                                    <TableCell className="font-bold text-green-600">
-                                                        {Math.round(Number(row.netSalary || 0)).toLocaleString()}
-                                                    </TableCell>
-                                                    <TableCell>{row.accountNumber || "-"}</TableCell>
-                                                    <TableCell>{row.paymentMode || "Bank Transfer"}</TableCell>
-                                                </TableRow>
-                                            );
-                                        })}
-                                </TableBody>
-                            </Table>
-                        </div>
-                        <div className="mt-4 flex justify-end">
-                            <div className="text-right">
-                                <div className="text-sm text-muted-foreground">Total Payout</div>
-                                <div className="text-2xl font-bold">
-                                    {previewData.reduce((acc, curr) => acc + (curr.netSalary || 0), 0).toLocaleString()}
+                        {previewSalarySheet.rows.length > 0 && (
+                            <div className="mt-4 p-4 bg-muted/40 border rounded-md grid grid-cols-2 md:grid-cols-4 gap-4">
+                                <div>
+                                    <p className="text-sm text-muted-foreground">Total Base Salary</p>
+                                    <p className="text-xl font-bold tabular-nums">
+                                        {formatSheetNumber(previewSalarySheet.totals.baseSalary)}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-muted-foreground">Total Salary</p>
+                                    <p className="text-xl font-bold tabular-nums">
+                                        {formatSheetNumber(previewSalarySheet.totals.totalSalary, false, 2)}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-muted-foreground">Total Deductions</p>
+                                    <p className="text-xl font-bold text-destructive tabular-nums">
+                                        {formatSheetNumber(previewSalarySheet.totals.totalDeductions)}
+                                    </p>
+                                </div>
+                                <div>
+                                    <p className="text-sm text-muted-foreground">Total Payout</p>
+                                    <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                        {formatSheetNumber(previewSalarySheet.totals.finalNetSalary)}
+                                    </p>
                                 </div>
                             </div>
-                        </div>
+                        )}
                     </CardContent>
                 </Card>
             )}
