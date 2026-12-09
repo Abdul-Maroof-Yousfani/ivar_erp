@@ -10,6 +10,10 @@ export interface Voucher {
     code: string;
     voucherType: VoucherType;
     faceValue: number;
+    baseValue?: number;
+    bonusPercent?: number;
+    bonusAmount?: number;
+    bonusReason?: string;
     discount?: number;
     description?: string;
     customerId?: string;

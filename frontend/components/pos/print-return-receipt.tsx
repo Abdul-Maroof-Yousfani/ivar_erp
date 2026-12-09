@@ -129,6 +129,9 @@ export interface PrintReturnReceiptProps {
   exchangeVoucher?: {
     code: string;
     faceValue: number;
+    baseValue?: number;
+    bonusPercent?: number;
+    bonusAmount?: number;
     expiresAt: string;
     freeShippingOnShopify?: boolean;
     freeShippingCode?: string | null;
@@ -458,6 +461,9 @@ interface ReturnBodyProps {
   exchangeVoucher?: {
     code: string;
     faceValue: number;
+    baseValue?: number;
+    bonusPercent?: number;
+    bonusAmount?: number;
     expiresAt: string;
     freeShippingOnShopify?: boolean;
     freeShippingCode?: string | null;
@@ -754,7 +760,19 @@ function ReturnBody({
           <p className="font-black text-[13px] tracking-widest">
             {exchangeVoucher.code}
           </p>
-          <p>
+          {(exchangeVoucher.bonusAmount ?? 0) > 0 && (
+            <div className="text-[8px] space-y-0 px-2">
+              <div className="flex justify-between">
+                <span>Return Base:</span>
+                <span>Rs. {fmt(Number(exchangeVoucher.baseValue ?? refundTotal))}</span>
+              </div>
+              <div className="flex justify-between font-semibold">
+                <span>Added Bonus (+{exchangeVoucher.bonusPercent ?? 0}%):</span>
+                <span>+Rs. {fmt(Number(exchangeVoucher.bonusAmount))}</span>
+              </div>
+            </div>
+          )}
+          <p className="font-bold">
             Rs. {fmt(Number(exchangeVoucher.faceValue))}
             {exchangeVoucher.expiresAt &&
             fmtExpiryDate(exchangeVoucher.expiresAt)

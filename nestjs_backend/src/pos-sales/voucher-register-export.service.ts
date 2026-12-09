@@ -29,6 +29,9 @@ export interface VoucherRegisterItem {
   outletName: string;
   baseCashMemo: string;
   validTill: string;
+  baseValue: number;
+  bonusPercent: number;
+  bonusAmount: number;
   discountAmount: number;
   faceValue: number;
   settledInCashMemo: string;
@@ -41,6 +44,7 @@ export interface VoucherRegisterReportResult {
   kpis: {
     totalVouchers: number;
     totalAmount: number;
+    totalBonusAmount: number;
     totalDiscount: number;
     totalSettledAmount: number;
     typeBreakdown: Record<string, number>;
@@ -191,14 +195,22 @@ export class VoucherRegisterExportService {
     const typeBreakdown: Record<string, number> = {};
 
     let totalAmount = 0;
+    let totalBonusAmount = 0;
     let totalDiscount = 0;
     let totalSettledAmount = 0;
 
     for (const v of vouchers) {
       const faceValue = Number(v.faceValue || 0);
+      const bonusPercent = Number((v as any).bonusPercent || 0);
+      const bonusAmount = Number((v as any).bonusAmount || 0);
+      const baseValue =
+        (v as any).baseValue != null
+          ? Number((v as any).baseValue)
+          : Math.max(0, faceValue - bonusAmount);
       const discountVal = Number(v.discount || 0);
 
       totalAmount += faceValue;
+      totalBonusAmount += bonusAmount;
       totalDiscount += discountVal;
 
       const vType = v.voucherType || 'GIFT';
@@ -281,6 +293,9 @@ export class VoucherRegisterExportService {
         outletName,
         baseCashMemo,
         validTill: validTillStr,
+        baseValue,
+        bonusPercent,
+        bonusAmount,
         discountAmount: discountVal,
         faceValue,
         settledInCashMemo,
@@ -294,6 +309,7 @@ export class VoucherRegisterExportService {
       kpis: {
         totalVouchers: items.length,
         totalAmount: Math.round(totalAmount * 100) / 100,
+        totalBonusAmount: Math.round(totalBonusAmount * 100) / 100,
         totalDiscount: Math.round(totalDiscount * 100) / 100,
         totalSettledAmount: Math.round(totalSettledAmount * 100) / 100,
         typeBreakdown,
