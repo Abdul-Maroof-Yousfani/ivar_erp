@@ -32,23 +32,53 @@ export class AllowanceHeadService {
     return { status: true, data: item };
   }
 
+  private normalizeSlabs(
+    slabs?: { minSalary: number; maxSalary?: number | null; amount: number }[],
+  ) {
+    if (!Array.isArray(slabs) || slabs.length === 0) return null;
+    return slabs
+      .map((s) => ({
+        minSalary: Number(s.minSalary) || 0,
+        maxSalary:
+          s.maxSalary !== undefined && s.maxSalary !== null && s.maxSalary !== ('' as any)
+            ? Number(s.maxSalary)
+            : null,
+        amount: Number(s.amount) || 0,
+      }))
+      .sort((a, b) => a.minSalary - b.minSalary);
+  }
+
   async create(
     body: {
       name: string;
       calculationType?: string;
       amount?: number;
       percentage?: number;
+      slabs?: { minSalary: number; maxSalary?: number | null; amount: number }[];
       status?: string;
     },
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
+      const calculationType = body.calculationType ?? 'Amount';
       const created = await this.prisma.allowanceHead.create({
         data: {
           name: body.name,
-          calculationType: body.calculationType ?? 'Amount',
-          amount: body.amount ? Number(body.amount) : null,
-          percentage: body.percentage ? Number(body.percentage) : null,
+          calculationType,
+          amount:
+            calculationType === 'Amount' && body.amount !== undefined && body.amount !== null
+              ? Number(body.amount)
+              : null,
+          percentage:
+            calculationType === 'Percentage' &&
+            body.percentage !== undefined &&
+            body.percentage !== null
+              ? Number(body.percentage)
+              : null,
+          slabs:
+            calculationType === 'Slab'
+              ? (this.normalizeSlabs(body.slabs) as any)
+              : null,
           status: body.status || 'active',
           createdById: ctx.userId,
         },
@@ -96,6 +126,7 @@ export class AllowanceHeadService {
       calculationType?: string;
       amount?: number;
       percentage?: number;
+      slabs?: { minSalary: number; maxSalary?: number | null; amount: number }[];
       status?: string;
     }[],
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
@@ -103,14 +134,29 @@ export class AllowanceHeadService {
     if (!items?.length) return { status: false, message: 'No items to create' };
     try {
       const result = await this.prisma.allowanceHead.createMany({
-        data: items.map((item) => ({
-          name: item.name,
-          calculationType: item.calculationType ?? 'Amount',
-          amount: item.amount ? Number(item.amount) : null,
-          percentage: item.percentage ? Number(item.percentage) : null,
-          status: item.status || 'active',
-          createdById: ctx.userId,
-        })),
+        data: items.map((item) => {
+          const calculationType = item.calculationType ?? 'Amount';
+          return {
+            name: item.name,
+            calculationType,
+            amount:
+              calculationType === 'Amount' && item.amount !== undefined && item.amount !== null
+                ? Number(item.amount)
+                : null,
+            percentage:
+              calculationType === 'Percentage' &&
+              item.percentage !== undefined &&
+              item.percentage !== null
+                ? Number(item.percentage)
+                : null,
+            slabs:
+              calculationType === 'Slab'
+                ? (this.normalizeSlabs(item.slabs) as any)
+                : null,
+            status: item.status || 'active',
+            createdById: ctx.userId,
+          };
+        }),
         skipDuplicates: true,
       });
       const response = { status: true, data: result };
@@ -156,6 +202,7 @@ export class AllowanceHeadService {
       calculationType?: string;
       amount?: number;
       percentage?: number;
+      slabs?: { minSalary: number; maxSalary?: number | null; amount: number }[];
       status?: string;
     },
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
@@ -171,16 +218,27 @@ export class AllowanceHeadService {
         calculationType?: string;
         amount?: number | null;
         percentage?: number | null;
+        slabs?: any;
         status?: string;
       } = { name: body.name };
       if (body.calculationType !== undefined)
         updateData.calculationType = body.calculationType;
-      if (body.amount !== undefined)
-        updateData.amount = body.amount ? Number(body.amount) : null;
-      if (body.percentage !== undefined)
-        updateData.percentage = body.percentage
-          ? Number(body.percentage)
-          : null;
+      if (body.calculationType === 'Slab') {
+        updateData.amount = null;
+        updateData.percentage = null;
+        if (body.slabs !== undefined) {
+          updateData.slabs = this.normalizeSlabs(body.slabs);
+        }
+      } else {
+        if (body.amount !== undefined)
+          updateData.amount = body.amount !== null ? Number(body.amount) : null;
+        if (body.percentage !== undefined)
+          updateData.percentage =
+            body.percentage !== null ? Number(body.percentage) : null;
+        if (body.calculationType !== undefined) {
+          updateData.slabs = null;
+        }
+      }
       if (body.status !== undefined) updateData.status = body.status;
       const updated = await this.prisma.allowanceHead.update({
         where: { id },
@@ -232,6 +290,7 @@ export class AllowanceHeadService {
       calculationType?: string;
       amount?: number;
       percentage?: number;
+      slabs?: { minSalary: number; maxSalary?: number | null; amount: number }[];
       status?: string;
     }[],
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
@@ -239,21 +298,28 @@ export class AllowanceHeadService {
     if (!items?.length) return { status: false, message: 'No items to update' };
     try {
       for (const item of items) {
-        const updateData: {
-          name: string;
-          calculationType?: string;
-          amount?: number | null;
-          percentage?: number | null;
-          status?: string;
-        } = { name: item.name };
+        const updateData: any = { name: item.name };
         if (item.calculationType !== undefined)
           updateData.calculationType = item.calculationType;
-        if (item.amount !== undefined)
-          updateData.amount = item.amount ? Number(item.amount) : null;
-        if (item.percentage !== undefined)
-          updateData.percentage = item.percentage
-            ? Number(item.percentage)
-            : null;
+        if (item.calculationType === 'Slab') {
+          updateData.amount = null;
+          updateData.percentage = null;
+          if (item.slabs !== undefined) {
+            updateData.slabs = this.normalizeSlabs(item.slabs);
+          }
+        } else {
+          if (item.amount !== undefined)
+            updateData.amount = item.amount ? Number(item.amount) : null;
+          if (item.percentage !== undefined)
+            updateData.percentage = item.percentage
+              ? Number(item.percentage)
+              : null;
+          if (item.slabs !== undefined) {
+            updateData.slabs = item.slabs
+              ? this.normalizeSlabs(item.slabs)
+              : null;
+          }
+        }
         if (item.status !== undefined) updateData.status = item.status;
         await this.prisma.allowanceHead.update({
           where: { id: item.id },

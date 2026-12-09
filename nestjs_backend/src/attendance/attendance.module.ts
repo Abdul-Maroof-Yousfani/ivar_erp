@@ -9,6 +9,7 @@ import { AttendanceBulkUploadService } from './attendance-bulk-upload.service';
 import { AttendanceValidatorService } from '../common/services/attendance-validator.service';
 import { AttendanceUploadEventsService } from './attendance-upload-events.service';
 import { AttendanceUploadProcessor } from '../queue/processors/attendance-upload.processor';
+import { AttendanceSummaryExportService } from './attendance-summary-export.service';
 
 @Module({
   imports: [
@@ -26,7 +27,8 @@ import { AttendanceUploadProcessor } from '../queue/processors/attendance-upload
     AttendanceValidatorService,
     AttendanceUploadEventsService,
     AttendanceUploadProcessor,
+    AttendanceSummaryExportService,
   ],
-  exports: [AttendanceService, AttendanceBulkUploadService],
+  exports: [AttendanceService, AttendanceBulkUploadService, AttendanceSummaryExportService],
 })
 export class AttendanceModule {}

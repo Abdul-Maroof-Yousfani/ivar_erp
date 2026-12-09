@@ -22,6 +22,7 @@ import {
   ApiBody,
 } from '@nestjs/swagger';
 import {
+  BulkCreatePolicyAssignmentDto,
   CreateWorkingHoursPolicyDto,
   UpdateWorkingHoursPolicyDto,
 } from './dto/working-hours-policy.dto';
@@ -119,6 +120,20 @@ export class WorkingHoursPolicyController {
   @ApiOperation({ summary: 'Get policy assignments for employee' })
   async getEmployeeAssignments(@Param('employeeId') employeeId: string) {
     return this.service.getEmployeeAssignments(employeeId);
+  }
+
+  @Post('working-hours-policy-assignments/bulk')
+  @Permissions('hr.working-hour-policy.assign')
+  @ApiOperation({ summary: 'Bulk create policy assignments for multiple employees or a department' })
+  async bulkCreateAssignments(
+    @Body() body: BulkCreatePolicyAssignmentDto,
+    @Req() req,
+  ) {
+    return this.service.bulkCreateAssignments(body, {
+      userId: req.user?.userId,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
   }
 
   @Post('working-hours-policy-assignments')

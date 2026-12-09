@@ -23,6 +23,8 @@ model RequestForwardingApprovalLevel {
   specificEmployeeId String?
   departmentId       String?
   subDepartmentId    String?
+  minDays            Int?
+  maxDays            Int?
   createdAt          DateTime                       @default(now())
   updatedAt          DateTime                       @updatedAt
   configuration      RequestForwardingConfiguration @relation(fields: [configurationId], references: [id], onDelete: Cascade)

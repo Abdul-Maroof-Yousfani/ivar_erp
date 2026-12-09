@@ -32,11 +32,14 @@ import {
 } from "@/components/ui/popover";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, FileSpreadsheet, Loader2 } from "lucide-react";
+import { format } from "date-fns";
+import { toast } from "sonner";
 import { MultiSelect } from "@/components/ui/multi-select";
 import { useEmployeeDropdown } from "@/hooks/use-employee-dropdown";
 import { useAuth } from "@/components/providers/auth-provider";
 import { DirectionalTransition } from "@/components/layouts/directional-transition";
+import { getApiBaseUrl } from "@/lib/utils";
 
 interface AttendanceProgressSummaryProps {
   initialData: AttendanceProgress[];
@@ -96,6 +99,7 @@ export function AttendanceProgressSummary({
     COLUMN_OPTIONS.map((col) => col.value),
   );
   const [columnPopoverOpen, setColumnPopoverOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
 
   const getInitialDateRange = (): DateRange => {
     const dateFrom = searchParams.get("dateFrom");
@@ -269,10 +273,97 @@ export function AttendanceProgressSummary({
     updateFilters({ employeeIds: newIds });
   };
 
+  const handleExportExcel = async () => {
+    if (data.length === 0) {
+      toast.error("No data to export");
+      return;
+    }
+
+    const orderedColumns = COLUMN_OPTIONS.filter((col) =>
+      selectedColumns.includes(col.value),
+    ).map((col) => col.value);
+
+    if (orderedColumns.length === 0) {
+      toast.error("Please select at least one column to export");
+      return;
+    }
+
+    setIsExporting(true);
+    try {
+      const queryParams = new URLSearchParams();
+      const effectiveEmployeeIds =
+        !isAdmin() && user?.employeeId
+          ? [user.employeeId]
+          : selectedEmployeeIds;
+
+      if (effectiveEmployeeIds.length > 0) {
+        queryParams.append("employeeId", effectiveEmployeeIds.join(","));
+      }
+      if (selectedDepartment && selectedDepartment !== "all") {
+        queryParams.append("departmentId", selectedDepartment);
+      }
+      if (selectedSubDepartment && selectedSubDepartment !== "all") {
+        queryParams.append("subDepartmentId", selectedSubDepartment);
+      }
+
+      const fromStr = dateRange.from
+        ? format(dateRange.from, "yyyy-MM-dd")
+        : undefined;
+      const toStr = dateRange.to
+        ? format(dateRange.to, "yyyy-MM-dd")
+        : undefined;
+
+      if (fromStr) queryParams.append("dateFrom", fromStr);
+      if (toStr) queryParams.append("dateTo", toStr);
+      queryParams.append("columns", orderedColumns.join(","));
+
+      const baseClean = getApiBaseUrl().replace(/\/+$/, "");
+      const exportUrl = baseClean.endsWith("/api")
+        ? `${baseClean}/attendances/summary/export?${queryParams.toString()}`
+        : `${baseClean}/api/attendances/summary/export?${queryParams.toString()}`;
+
+      const response = await fetch(exportUrl, {
+        method: "GET",
+        credentials: "include",
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData?.message || "Failed to export attendance summary");
+      }
+
+      const blob = await response.blob();
+      const disposition = response.headers.get("content-disposition") || "";
+      const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
+      const fallbackName = `attendance_progress_summary_${fromStr || "start"}_to_${toStr || "end"}.xlsx`;
+      const fileName = filenameMatch?.[1] || fallbackName;
+
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+
+      toast.success(`Exported ${data.length} records to Excel`);
+    } catch (error: unknown) {
+      console.error("Export Excel error:", error);
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Failed to export attendance summary";
+      toast.error(message);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   return (
     <DirectionalTransition>
       <div className="space-y-6 w-full max-w-full overflow-x-hidden">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="text-2xl font-bold tracking-tight">
               View Employee Attendance Progress Summary
@@ -281,6 +372,19 @@ export function AttendanceProgressSummary({
               View detailed attendance progress for employees
             </p>
           </div>
+          <Button
+            variant="outline"
+            onClick={handleExportExcel}
+            disabled={isExporting || data.length === 0}
+            className="border-emerald-600/30 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
+          >
+            {isExporting ? (
+              <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+            ) : (
+              <FileSpreadsheet className="h-4 w-4 mr-2" />
+            )}
+            {isExporting ? "Exporting..." : "Export Excel"}
+          </Button>
         </div>
 
         <Card>

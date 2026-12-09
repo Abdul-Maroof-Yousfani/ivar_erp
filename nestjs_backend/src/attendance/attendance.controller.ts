@@ -34,9 +34,12 @@ import {
 import {
   CreateAttendanceDto,
   UpdateAttendanceDto,
+  CheckInDto,
+  CheckOutDto,
 } from './dto/create-attendance.dto';
 import { AttendanceBulkUploadService } from './attendance-bulk-upload.service';
 import { AttendanceUploadEventsService } from './attendance-upload-events.service';
+import { AttendanceSummaryExportService } from './attendance-summary-export.service';
 
 @ApiTags('Attendance')
 @ApiBearerAuth()
@@ -49,23 +52,33 @@ export class AttendanceController {
     private service: AttendanceService,
     private bulkUploadService: AttendanceBulkUploadService,
     private eventsService: AttendanceUploadEventsService,
+    private summaryExportService: AttendanceSummaryExportService,
   ) {}
 
   @Get('attendances')
   @Permissions('hr.attendance.view')
   @ApiOperation({ summary: 'List attendances' })
   @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'subDepartmentId', required: false })
+  @ApiQuery({ name: 'allEmployees', required: false })
   @ApiQuery({ name: 'dateFrom', required: false })
   @ApiQuery({ name: 'dateTo', required: false })
   @ApiQuery({ name: 'status', required: false })
   async list(
     @Query('employeeId') employeeId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('allEmployees') allEmployees?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
     @Query('status') status?: string,
   ) {
     return this.service.list({
       employeeId,
+      departmentId,
+      subDepartmentId,
+      allEmployees: allEmployees === 'true',
       dateFrom: dateFrom ? new Date(dateFrom) : undefined,
       dateTo: dateTo ? new Date(dateTo) : undefined,
       status,
@@ -94,6 +107,44 @@ export class AttendanceController {
       dateFrom: dateFrom ? new Date(dateFrom) : undefined,
       dateTo: dateTo ? new Date(dateTo) : undefined,
     });
+  }
+
+  @Get('attendances/summary/export')
+  @Permissions('hr.attendance.summary')
+  @ApiOperation({ summary: 'Export attendance progress summary as styled Excel (.xlsx)' })
+  @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'subDepartmentId', required: false })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({ name: 'columns', required: false })
+  async exportSummaryExcel(
+    @Query('employeeId') employeeId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('columns') columns?: string,
+    @Res() res?: any,
+  ) {
+    try {
+      await this.summaryExportService.streamSummaryExcel(
+        {
+          employeeId,
+          departmentId,
+          subDepartmentId,
+          dateFrom,
+          dateTo,
+          columns,
+        },
+        res,
+      );
+    } catch (error: any) {
+      res.status(500).send({
+        status: false,
+        message: error?.message || 'Failed to export attendance summary',
+      });
+    }
   }
 
   @Get('attendances/monthly-summary')
@@ -156,7 +207,7 @@ export class AttendanceController {
   @Post('attendances/check-in')
   @Permissions('hr.attendance.create')
   @ApiOperation({ summary: 'Check in attendance' })
-  async checkIn(@Body() body: any, @Req() req: any) {
+  async checkIn(@Body() body: CheckInDto, @Req() req: any) {
     return this.service.checkIn(body, {
       userId: req.user?.userId,
       ipAddress: req.ip,
@@ -167,7 +218,7 @@ export class AttendanceController {
   @Post('attendances/check-out')
   @Permissions('hr.attendance.update')
   @ApiOperation({ summary: 'Check out attendance' })
-  async checkOut(@Body() body: any, @Req() req: any) {
+  async checkOut(@Body() body: CheckOutDto, @Req() req: any) {
     return this.service.checkOut(body, {
       userId: req.user?.userId,
       ipAddress: req.ip,

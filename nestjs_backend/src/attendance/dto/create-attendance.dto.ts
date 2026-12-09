@@ -185,3 +185,66 @@ export class UpdateAttendanceDto {
   @IsString()
   approvedBy?: string;
 }
+
+class AttendancePunchBaseDto {
+  @ApiProperty({ example: 'emp-uuid' })
+  @IsNotEmpty()
+  @IsString()
+  employeeId: string;
+
+  @ApiPropertyOptional({ example: 'Office' })
+  @IsOptional()
+  @IsString()
+  location?: string;
+
+  @ApiPropertyOptional({ example: 24.8450603 })
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  latitude?: number;
+
+  @ApiPropertyOptional({ example: 67.0982435 })
+  @IsOptional()
+  @IsNumber()
+  @Type(() => Number)
+  longitude?: number;
+
+  @ApiPropertyOptional({ example: 'Notes' })
+  @IsOptional()
+  @IsString()
+  notes?: string;
+
+  // Accepted for legacy mobile client compatibility; ignored by server-time enforcement
+  @ApiPropertyOptional({
+    description: 'Ignored; server time is always used',
+    deprecated: true,
+  })
+  @IsOptional()
+  @IsString()
+  date?: string;
+}
+
+export class CheckInDto extends AttendancePunchBaseDto {
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  isRemote?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'Ignored; server time is always used',
+    deprecated: true,
+  })
+  @IsOptional()
+  @IsString()
+  checkInTime?: string;
+}
+
+export class CheckOutDto extends AttendancePunchBaseDto {
+  @ApiPropertyOptional({
+    description: 'Ignored; server time is always used',
+    deprecated: true,
+  })
+  @IsOptional()
+  @IsString()
+  checkOutTime?: string;
+}

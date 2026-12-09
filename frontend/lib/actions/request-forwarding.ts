@@ -10,6 +10,8 @@ export interface ApprovalLevel {
   specificEmployeeId?: string | null;
   departmentId?: string | null;
   subDepartmentId?: string | null;
+  minDays?: number | null;
+  maxDays?: number | null;
   specificEmployee?: {
     id: string;
     employeeId: string;
@@ -38,10 +40,12 @@ export interface RequestForwardingConfiguration {
 export interface CreateApprovalLevel {
   level: number;
   approverType: string;
-  departmentHeadMode?: string;
+  departmentHeadMode?: string | null;
   specificEmployeeId?: string | null;
   departmentId?: string | null;
   subDepartmentId?: string | null;
+  minDays?: number | null;
+  maxDays?: number | null;
 }
 
 export interface CreateRequestForwardingData {

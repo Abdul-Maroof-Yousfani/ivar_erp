@@ -57,6 +57,7 @@ export default function CreateWorkingHoursPolicyPage() {
   const [lateDeductionType, setLateDeductionType] = useState("");
   const [applyDeductionAfterLates, setApplyDeductionAfterLates] = useState("");
   const [lateDeductionPercent, setLateDeductionPercent] = useState("");
+  const [monthlyRequiredHours, setMonthlyRequiredHours] = useState("");
 
   // Deductions For Half-Day
   const [halfDayDeductionType, setHalfDayDeductionType] = useState("");
@@ -73,6 +74,7 @@ export default function CreateWorkingHoursPolicyPage() {
   // Overtime Rates
   const [overtimeRate, setOvertimeRate] = useState("");
   const [gazzetedOvertimeRate, setGazzetedOvertimeRate] = useState("");
+  const [otStartsAt, setOtStartsAt] = useState("");
 
   // Day-wise Overrides
   const [dayOverrides, setDayOverrides] = useState<{
@@ -509,7 +511,7 @@ export default function CreateWorkingHoursPolicyPage() {
       }
     }
 
-    const shortDayMins = calculateShortDayMins();
+    const shortDayMins = shortDayValue ? calculateShortDayMins() : null;
 
     const formData = {
       name: policyName.trim(),
@@ -521,12 +523,22 @@ export default function CreateWorkingHoursPolicyPage() {
       halfDayStartTime: halfDayStartTime || null,
       lateStartTime: lateStartTime || null,
       lateDeductionType: lateDeductionType || null,
-      applyDeductionAfterLates: applyDeductionAfterLates
-        ? parseInt(applyDeductionAfterLates)
-        : null,
-      lateDeductionPercent: lateDeductionPercent
-        ? parseFloat(lateDeductionPercent)
-        : null,
+      applyDeductionAfterLates:
+        lateDeductionType === "monthly-hours"
+          ? null
+          : applyDeductionAfterLates
+            ? parseInt(applyDeductionAfterLates)
+            : null,
+      lateDeductionPercent:
+        lateDeductionType === "monthly-hours"
+          ? null
+          : lateDeductionPercent
+            ? parseFloat(lateDeductionPercent)
+            : null,
+      monthlyRequiredHours:
+        lateDeductionType === "monthly-hours" && monthlyRequiredHours
+          ? parseFloat(monthlyRequiredHours)
+          : null,
       halfDayDeductionType: halfDayDeductionType || null,
       applyDeductionAfterHalfDays: applyDeductionAfterHalfDays
         ? parseInt(applyDeductionAfterHalfDays)
@@ -547,6 +559,7 @@ export default function CreateWorkingHoursPolicyPage() {
         gazzetedOvertimeRate && gazzetedOvertimeRate !== "0"
           ? parseFloat(gazzetedOvertimeRate)
           : null,
+      otStartsAt: otStartsAt || null,
       dayOverrides: groupDayOverrides(),
     };
 
@@ -579,6 +592,7 @@ export default function CreateWorkingHoursPolicyPage() {
     setLateDeductionType("");
     setApplyDeductionAfterLates("");
     setLateDeductionPercent("");
+    setMonthlyRequiredHours("");
     setHalfDayDeductionType("");
     setApplyDeductionAfterHalfDays("");
     setHalfDayDeductionAmount("");
@@ -587,6 +601,7 @@ export default function CreateWorkingHoursPolicyPage() {
     setShortDayDeductionAmount("");
     setOvertimeRate("");
     setGazzetedOvertimeRate("");
+    setOtStartsAt("");
     setDayOverrides({
       monday: {
         enabled: true,
@@ -776,20 +791,50 @@ export default function CreateWorkingHoursPolicyPage() {
                   )}
                 </div>
                 <div className="space-y-2">
-                  <Label>Half Day Start Time</Label>
+                  <div className="flex items-center justify-between">
+                    <Label>Arrival Half-Day Time</Label>
+                    {halfDayStartTime && (
+                      <button
+                        type="button"
+                        onClick={() => setHalfDayStartTime("")}
+                        className="text-xs text-muted-foreground hover:text-foreground"
+                        disabled={isPending}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                   <TimePicker
                     value={halfDayStartTime}
                     onChange={setHalfDayStartTime}
                     disabled={isPending}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Optional: e.g. 12:00 PM — arrival after this time is marked as Half Day.
+                  </p>
                 </div>
                 <div className="space-y-2">
-                  <Label>Late Start Time</Label>
+                  <div className="flex items-center justify-between">
+                    <Label>Late Start Time</Label>
+                    {lateStartTime && (
+                      <button
+                        type="button"
+                        onClick={() => setLateStartTime("")}
+                        className="text-xs text-muted-foreground hover:text-foreground"
+                        disabled={isPending}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                   <TimePicker
                     value={lateStartTime}
                     onChange={setLateStartTime}
                     disabled={isPending}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Optional: grace cutoff — arrival after this time counts as Late.
+                  </p>
                 </div>
               </div>
             </div>
@@ -1089,65 +1134,123 @@ export default function CreateWorkingHoursPolicyPage() {
               </h3>
 
               {/* Late Deduction */}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 border rounded-lg">
-                <div className="space-y-2">
-                  <Label>Late Deduction Type</Label>
-                  <Select
-                    value={lateDeductionType || undefined}
-                    onValueChange={(value) => {
-                      if (value === "__none__") {
-                        setLateDeductionType("");
-                        setLateDeductionPercent("");
-                        setApplyDeductionAfterLates("");
-                      } else {
-                        setLateDeductionType(value);
-                      }
-                    }}
-                    disabled={isPending}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select Deduction Type" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="__none__">
-                        Select Deduction Type
-                      </SelectItem>
-                      <SelectItem value="percentage">
-                        Deduct as Percentage
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Apply Deduction After (Number of Lates)</Label>
-                  <Select
-                    value={applyDeductionAfterLates}
-                    onValueChange={setApplyDeductionAfterLates}
-                    disabled={isPending}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {[1, 2, 3, 4, 5].map((num) => (
-                        <SelectItem key={num} value={num.toString()}>
-                          After {num} Late{num > 1 ? "s" : ""}
+              <div className="p-4 border rounded-lg space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label>Late / Shortfall Deduction Type</Label>
+                    <Select
+                      value={lateDeductionType || undefined}
+                      onValueChange={(value) => {
+                        if (value === "__none__") {
+                          setLateDeductionType("");
+                          setLateDeductionPercent("");
+                          setApplyDeductionAfterLates("");
+                          setMonthlyRequiredHours("");
+                        } else {
+                          setLateDeductionType(value);
+                          if (value === "every-3-lates" && !lateDeductionPercent) {
+                            setLateDeductionPercent("100");
+                          }
+                          if (value === "monthly-hours") {
+                            setLateDeductionPercent("");
+                            setApplyDeductionAfterLates("");
+                          }
+                        }
+                      }}
+                      disabled={isPending}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select Deduction Type" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">
+                          Select Deduction Type
                         </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                        <SelectItem value="percentage">
+                          Deduct as Percentage (Per Late)
+                        </SelectItem>
+                        <SelectItem value="every-3-lates">
+                          1 Day Salary Every 3 Lates
+                        </SelectItem>
+                        <SelectItem value="monthly-hours">
+                          Monthly Working Hours Shortfall
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {lateDeductionType === "monthly-hours" ? (
+                    <div className="space-y-2 md:col-span-2">
+                      <Label>Required Monthly Hours (Optional)</Label>
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        placeholder="Leave blank for Auto (Shift Hours × Working Days)"
+                        value={monthlyRequiredHours}
+                        onChange={(e) => setMonthlyRequiredHours(e.target.value)}
+                        disabled={isPending}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-2">
+                        <Label>Apply Deduction After (Number of Lates)</Label>
+                        <Select
+                          value={applyDeductionAfterLates || undefined}
+                          onValueChange={setApplyDeductionAfterLates}
+                          disabled={isPending}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="0">
+                              None (Count from 1st Late)
+                            </SelectItem>
+                            {[1, 2, 3, 4, 5].map((num) => (
+                              <SelectItem key={num} value={num.toString()}>
+                                After {num} Late{num > 1 ? "s" : ""}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label>
+                          {lateDeductionType === "every-3-lates"
+                            ? "Deduction Percent (Per 3 Lates)"
+                            : "Late Deduction Percent"}
+                        </Label>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          placeholder={
+                            lateDeductionType === "every-3-lates"
+                              ? "100 = 1 day salary"
+                              : "Enter percentage"
+                          }
+                          value={lateDeductionPercent}
+                          onChange={(e) => setLateDeductionPercent(e.target.value)}
+                          disabled={isPending || !lateDeductionType}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
-                <div className="space-y-2">
-                  <Label>Late Deduction Percent</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    placeholder="Enter percentage"
-                    value={lateDeductionPercent}
-                    onChange={(e) => setLateDeductionPercent(e.target.value)}
-                    disabled={isPending || !lateDeductionType}
-                  />
-                </div>
+                {lateDeductionType === "every-3-lates" && (
+                  <p className="text-xs text-muted-foreground">
+                    {applyDeductionAfterLates && parseInt(applyDeductionAfterLates) > 0
+                      ? `First ${applyDeductionAfterLates} late${parseInt(applyDeductionAfterLates) > 1 ? "s" : ""} exempted; then ${lateDeductionPercent || "100"}% of 1 day salary deducted for every 3 lates after that (e.g. ${parseInt(applyDeductionAfterLates) + 3}th, ${parseInt(applyDeductionAfterLates) + 6}th...).`
+                      : `Deducts ${lateDeductionPercent || "100"}% of 1 day salary on every 3 lates (3rd, 6th, 9th...).`}
+                  </p>
+                )}
+                {lateDeductionType === "monthly-hours" && (
+                  <p className="text-xs text-muted-foreground">
+                    {monthlyRequiredHours
+                      ? `Requires ${monthlyRequiredHours} working hours/month (adjusted for paid leaves, absents & mid-month joining). Short hours are deducted at the shift hourly rate, and extra hours above required hours count as overtime (when Overtime Rate is set).`
+                      : "Auto-calculates required monthly hours from daily shift hours × working days (excluding holidays, off days, leaves & absents). Short hours are deducted at the shift hourly rate, and extra hours count as overtime (when Overtime Rate is set)."}
+                  </p>
+                )}
               </div>
 
               {/* Half-Day Deduction */}
@@ -1183,7 +1286,7 @@ export default function CreateWorkingHoursPolicyPage() {
                 <div className="space-y-2">
                   <Label>Apply Deduction After (Number of Half-Days)</Label>
                   <Select
-                    value={applyDeductionAfterHalfDays}
+                    value={applyDeductionAfterHalfDays || undefined}
                     onValueChange={setApplyDeductionAfterHalfDays}
                     disabled={isPending}
                   >
@@ -1191,6 +1294,9 @@ export default function CreateWorkingHoursPolicyPage() {
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="0">
+                        None (From 1st Half-Day)
+                      </SelectItem>
                       {[1, 2, 3, 4, 5].map((num) => (
                         <SelectItem key={num} value={num.toString()}>
                           After {num} Half-Day{num > 1 ? "s" : ""}
@@ -1245,7 +1351,7 @@ export default function CreateWorkingHoursPolicyPage() {
                 <div className="space-y-2">
                   <Label>Apply Deduction After (Number of Short-Days)</Label>
                   <Select
-                    value={applyDeductionAfterShortDays}
+                    value={applyDeductionAfterShortDays || undefined}
                     onValueChange={setApplyDeductionAfterShortDays}
                     disabled={isPending}
                   >
@@ -1253,6 +1359,9 @@ export default function CreateWorkingHoursPolicyPage() {
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="0">
+                        None (From 1st Short-Day)
+                      </SelectItem>
                       {[1, 2, 3, 4, 5].map((num) => (
                         <SelectItem key={num} value={num.toString()}>
                           After {num} Short-Day{num > 1 ? "s" : ""}
@@ -1278,7 +1387,7 @@ export default function CreateWorkingHoursPolicyPage() {
             {/* Overtime Rates Section */}
             <div className="space-y-4">
               <h3 className="text-lg font-semibold">Overtime Rates</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
                   <Label>Overtime Rate</Label>
                   <Select
@@ -1297,6 +1406,9 @@ export default function CreateWorkingHoursPolicyPage() {
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Leave empty or select None if regular overtime should not be counted.
+                  </p>
                 </div>
                 <div className="space-y-2">
                   <Label>Gazzeted Overtime Rate</Label>
@@ -1316,6 +1428,32 @@ export default function CreateWorkingHoursPolicyPage() {
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Leave empty or select None if holiday/off-day overtime should not be counted.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label>Overtime Starts At</Label>
+                    {otStartsAt && (
+                      <button
+                        type="button"
+                        onClick={() => setOtStartsAt("")}
+                        className="text-xs text-muted-foreground hover:text-foreground"
+                        disabled={isPending}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <TimePicker
+                    value={otStartsAt}
+                    onChange={setOtStartsAt}
+                    disabled={isPending}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Optional: e.g. 06:00 PM for 9 AM–5 PM shift. Leave empty if overtime should not be counted.
+                  </p>
                 </div>
               </div>
             </div>

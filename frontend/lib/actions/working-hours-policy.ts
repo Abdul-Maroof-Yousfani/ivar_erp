@@ -13,6 +13,7 @@ export interface WorkingHoursPolicy {
   lateDeductionType?: string | null;
   applyDeductionAfterLates?: number | null;
   lateDeductionPercent?: number | null;
+  monthlyRequiredHours?: number | null;
   halfDayDeductionType?: string | null;
   applyDeductionAfterHalfDays?: number | null;
   halfDayDeductionAmount?: number | null;
@@ -21,6 +22,7 @@ export interface WorkingHoursPolicy {
   shortDayDeductionAmount?: number | null;
   overtimeRate?: number | null;
   gazzetedOvertimeRate?: number | null;
+  otStartsAt?: string | null;
   dayOverrides?:
   | Array<{
     days: string[];
@@ -101,6 +103,7 @@ export async function createWorkingHoursPolicy(data: {
   lateDeductionType?: string | null;
   applyDeductionAfterLates?: number | null;
   lateDeductionPercent?: number | null;
+  monthlyRequiredHours?: number | null;
   halfDayDeductionType?: string | null;
   applyDeductionAfterHalfDays?: number | null;
   halfDayDeductionAmount?: number | null;
@@ -109,6 +112,7 @@ export async function createWorkingHoursPolicy(data: {
   shortDayDeductionAmount?: number | null;
   overtimeRate?: number | null;
   gazzetedOvertimeRate?: number | null;
+  otStartsAt?: string | null;
   status?: string;
   dayOverrides?:
   | Array<{
@@ -164,6 +168,7 @@ export async function updateWorkingHoursPolicy(id: string, data: {
   lateDeductionType?: string | null;
   applyDeductionAfterLates?: number | null;
   lateDeductionPercent?: number | null;
+  monthlyRequiredHours?: number | null;
   halfDayDeductionType?: string | null;
   applyDeductionAfterHalfDays?: number | null;
   halfDayDeductionAmount?: number | null;
@@ -172,6 +177,7 @@ export async function updateWorkingHoursPolicy(id: string, data: {
   shortDayDeductionAmount?: number | null;
   overtimeRate?: number | null;
   gazzetedOvertimeRate?: number | null;
+  otStartsAt?: string | null;
   status?: string;
   dayOverrides?:
   | Array<{
@@ -292,6 +298,26 @@ export async function getPolicyAssignments(filters?: { employeeId?: string; poli
     };
   }
 }
+const formatLocalDate = (d: string | Date): string => {
+  if (!(d instanceof Date)) return d;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+export interface BulkPolicyAssignmentResult {
+  created: PolicyAssignment[];
+  skipped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    reason: string;
+  }>;
+  summary: {
+    total: number;
+    createdCount: number;
+    skippedCount: number;
+  };
+}
+
 // Create policy assignment
 export async function createPolicyAssignment(data: {
   employeeId: string;
@@ -303,8 +329,8 @@ export async function createPolicyAssignment(data: {
   try {
     const payload = {
       ...data,
-      startDate: data.startDate instanceof Date ? data.startDate.toISOString() : data.startDate,
-      endDate: data.endDate instanceof Date ? data.endDate.toISOString() : data.endDate,
+      startDate: formatLocalDate(data.startDate),
+      endDate: formatLocalDate(data.endDate),
     };
     const res = await authFetch(`/working-hours-policy-assignments`, {
       method: 'POST',
@@ -320,6 +346,44 @@ export async function createPolicyAssignment(data: {
     return { status: false, message: error instanceof Error ? error.message : 'Failed to create policy assignment' };
   }
 }
+
+// Bulk create policy assignments for multiple employees or a department
+export async function bulkCreatePolicyAssignments(data: {
+  employeeIds?: string[];
+  departmentId?: string;
+  subDepartmentId?: string;
+  workingHoursPolicyId: string;
+  startDate: string | Date;
+  endDate: string | Date;
+  notes?: string;
+}): Promise<{ status: boolean; data?: BulkPolicyAssignmentResult; message?: string }> {
+  try {
+    const payload = {
+      ...data,
+      startDate: formatLocalDate(data.startDate),
+      endDate: formatLocalDate(data.endDate),
+    };
+    const res = await authFetch(`/working-hours-policy-assignments/bulk`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errorData = res.data || { message: 'Failed to assign policy' };
+      return {
+        status: false,
+        data: errorData.data,
+        message: errorData.message || `HTTP error! status: ${res.status}`,
+      };
+    }
+    return res.data;
+  } catch (error) {
+    console.error('Error bulk creating policy assignments:', error);
+    return {
+      status: false,
+      message: error instanceof Error ? error.message : 'Failed to assign policy',
+    };
+  }
+}
 // Update policy assignment
 export async function updatePolicyAssignment(
   id: string,
@@ -332,10 +396,10 @@ export async function updatePolicyAssignment(
   try {
     const payload: any = { ...data };
     if (data.startDate) {
-      payload.startDate = data.startDate instanceof Date ? data.startDate.toISOString() : data.startDate;
+      payload.startDate = formatLocalDate(data.startDate);
     }
     if (data.endDate) {
-      payload.endDate = data.endDate instanceof Date ? data.endDate.toISOString() : data.endDate;
+      payload.endDate = formatLocalDate(data.endDate);
     }
     const res = await authFetch(`/working-hours-policy-assignments/${id}`, {
       method: 'PUT',

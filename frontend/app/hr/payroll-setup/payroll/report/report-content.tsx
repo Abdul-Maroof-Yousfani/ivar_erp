@@ -1,35 +1,56 @@
 "use client";
 
-import { useState, useTransition, useMemo } from "react";
-import DataTable from "@/components/common/data-table";
-import { columns, type PayrollReportRow } from "./columns";
+import { useState, useTransition, useMemo, useEffect, useCallback, useRef } from "react";
+import { type PayrollReportRow } from "./columns";
+import { buildSalarySheet, formatSheetNumber } from "./salary-sheet";
+import { SalarySheetTable } from "./salary-sheet-table";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
-import { Printer, Download, Search, Loader2 } from "lucide-react";
+import {
+    Printer,
+    FileSpreadsheet,
+    Search,
+    Loader2,
+    X,
+    ChevronFirst,
+    ChevronLeft,
+    ChevronRight,
+    ChevronLast,
+} from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import { getPayrollReport } from "@/lib/actions/payroll";
+import { type AllowanceHead } from "@/lib/actions/allowance";
 import { Department, SubDepartment, getSubDepartmentsByDepartment } from "@/lib/actions/department";
 import { EmployeeSelect } from "@/components/employees/employee-select";
 import { Autocomplete } from "@/components/ui/autocomplete";
 import { useAuth } from "@/components/providers/auth-provider";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { getApiBaseUrl } from "@/lib/utils";
 
 interface ReportContentProps {
     initialDepartments: Department[];
+    initialAllowanceHeads?: AllowanceHead[];
 }
 
-export function ReportContent({ initialDepartments }: ReportContentProps) {
+export function ReportContent({
+    initialDepartments,
+    initialAllowanceHeads = [],
+}: ReportContentProps) {
     const { user, isAdmin, hasPermission } = useAuth();
     const router = useRouter();
     const [isPending, startTransition] = useTransition();
+    const [isExporting, setIsExporting] = useState(false);
     const [data, setData] = useState<PayrollReportRow[]>([]);
     const [subDepartments, setSubDepartments] = useState<SubDepartment[]>([]);
     const [loadingSubDepartments, setLoadingSubDepartments] = useState(false);
+    const [employeeSearch, setEmployeeSearch] = useState("");
+    const [pageIndex, setPageIndex] = useState(0);
+    const [pageSize, setPageSize] = useState<number>(25);
 
     // If user is not admin and doesn't have create permission, redirect or restrict view
     const canViewAll = isAdmin() || hasPermission("payroll.create");
@@ -47,6 +68,8 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
         monthYear: format(new Date(), "yyyy-MM"),
         employeeId: "all",
     });
+
+    const hasAutoLoadedRef = useRef(false);
 
     const handleDepartmentChange = async (val: string) => {
         setFilters(prev => ({ ...prev, departmentId: val, subDepartmentId: "all", employeeId: "all" }));
@@ -67,16 +90,16 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
         }
     };
 
-    const handleSearch = () => {
+    const fetchReport = useCallback((silent = false) => {
         startTransition(async () => {
             if (!filters.monthYear) {
-                toast.error("Please select a month/year");
+                if (!silent) toast.error("Please select a month/year");
                 return;
             }
 
             // Enforce employee restriction in search
             const effectiveEmployeeId = !canViewAll && user?.employeeId ? user.employeeId : filters.employeeId;
-            
+
             try {
                 const [year, month] = filters.monthYear.split("-");
                 const result = await getPayrollReport({
@@ -90,166 +113,204 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
                 if (result.status && result.data) {
                     // Double check data filtering on client side
                     const filteredData = !canViewAll && user?.employeeId
-                        ? result.data.filter(row => row.employee?.id === user.employeeId || row.employeeId === user.employeeId)
+                        ? result.data.filter((row: PayrollReportRow) => row.employee?.id === user.employeeId || row.employeeId === user.employeeId)
                         : result.data;
-                    
+
                     setData(filteredData);
-                    
-                    if (filteredData.length === 0) {
-                        toast.info("No records found for the selected filters.");
-                    } else {
-                        toast.success(`Found ${filteredData.length} records`);
+                    setPageIndex(0);
+
+                    if (!silent) {
+                        if (filteredData.length === 0) {
+                            toast.info("No records found for the selected filters.");
+                        } else {
+                            toast.success(`Found ${filteredData.length} records`);
+                        }
                     }
                 } else {
                     console.error("Failed to fetch data:", result.message);
-                    toast.error("Failed to fetch report data");
+                    if (!silent) toast.error("Failed to fetch report data");
                     setData([]);
                 }
             } catch (error) {
                 console.error("Search error:", error);
-                toast.error("Failed to fetch report data");
+                if (!silent) toast.error("Failed to fetch report data");
                 setData([]);
             }
         });
-    };
+    }, [filters, canViewAll, user]);
 
-    const totals = useMemo(() => {
-        return data.reduce((acc, curr) => {
-            const rowGross = Number(curr.grossSalary || 0);
-            const deductionBreakupTotal = (curr.deductionBreakup || []).reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
-            const rowDeductions =
-                Number(curr.attendanceDeduction || 0) +
-                Number(curr.loanDeduction || 0) +
-                Number(curr.advanceSalaryDeduction || 0) +
-                Number(curr.providentFundDeduction || 0) +
-                Number(curr.taxDeduction || 0) +
-                deductionBreakupTotal;
+    useEffect(() => {
+        if (user && canViewAll && !hasAutoLoadedRef.current) {
+            hasAutoLoadedRef.current = true;
+            fetchReport(true);
+        }
+    }, [user, canViewAll, fetchReport]);
 
-            return {
-                grossSalary: acc.grossSalary + rowGross,
-                netSalary: acc.netSalary + Number(curr.netSalary || 0),
-                totalDeductions: acc.totalDeductions + rowDeductions,
-                taxDeduction: acc.taxDeduction + Number(curr.taxDeduction || 0),
-            };
-        }, { grossSalary: 0, netSalary: 0, totalDeductions: 0, taxDeduction: 0 });
-    }, [data]);
+    const handleSearch = () => fetchReport(false);
+
+    const filteredRawData = useMemo(() => {
+        const term = employeeSearch.trim().toLowerCase();
+        if (!term) return data;
+        return data.filter((row) => {
+            const empName = (row.employee?.employeeName || "").toLowerCase();
+            const empCode = (row.employee?.employeeId || "").toLowerCase();
+            const deptName = (row.employee?.department?.name || "").toLowerCase();
+            return empName.includes(term) || empCode.includes(term) || deptName.includes(term);
+        });
+    }, [data, employeeSearch]);
+
+    const salarySheet = useMemo(
+        () => buildSalarySheet(filteredRawData, filters.monthYear, initialAllowanceHeads),
+        [filteredRawData, filters.monthYear, initialAllowanceHeads]
+    );
+
+    const totalCount = salarySheet.rows.length;
+    const effectivePageSize = pageSize === -1 ? Math.max(totalCount, 1) : pageSize;
+    const totalPages = Math.max(1, Math.ceil(totalCount / effectivePageSize));
+    const safePageIndex = Math.min(pageIndex, totalPages - 1);
+
+    const visibleRows = useMemo(() => {
+        if (pageSize === -1) return salarySheet.rows;
+        const start = safePageIndex * effectivePageSize;
+        return salarySheet.rows.slice(start, start + effectivePageSize);
+    }, [salarySheet.rows, pageSize, safePageIndex, effectivePageSize]);
 
     const handlePrint = () => {
-        if (data.length === 0) {
+        if (salarySheet.rows.length === 0) {
             toast.error("No data to print");
             return;
         }
-        const printWindow = window.open('', '_blank');
+        const printWindow = window.open("", "_blank");
         if (!printWindow) return;
+
+        const { sheetTitle, allowanceColumns, hasBonus, hasLeaveEncashment, rows, totals } =
+            salarySheet;
 
         const printContent = `
       <html>
         <head>
-          <title>Payroll Report - ${filters.monthYear}</title>
+          <title>${sheetTitle}</title>
           <style>
-            body { font-family: Arial, sans-serif; font-size: 9px; margin: 10px; }
-            h1 { text-align: center; font-size: 14px; margin-bottom: 10px; }
-            .header-info { display: flex; justify-content: space-between; margin-bottom: 10px; font-size: 8px; }
-            table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-            th, td { border: 1px solid #ccc; padding: 4px; text-align: left; vertical-align: top; font-size: 8px; }
-            th { background-color: #4f46e5; color: white; font-weight: bold; }
-            .text-right { text-align: right; }
-            .font-bold { font-weight: bold; }
-            .bg-gray { background-color: #f3f4f6; }
-            .bg-green { background-color: #dcfce7; }
-            .section-header { background-color: #e5e7eb; font-weight: bold; }
-            .breakup-item { display: flex; justify-content: space-between; border-bottom: 1px solid #eee; padding: 2px 0; }
-            .breakup-label { font-weight: 500; }
-            .breakup-value { text-align: right; }
-            .total-row { background-color: #fef3c7; font-weight: bold; }
-            .net-salary { color: #16a34a; font-weight: bold; font-size: 10px; }
-            .deduction { color: #dc2626; }
+            body { font-family: Arial, sans-serif; font-size: 9px; margin: 12px; color: #0f172a; }
+            .title-banner {
+              background-color: #1e3a5f;
+              color: #ffffff;
+              font-size: 13px;
+              font-weight: bold;
+              padding: 8px 12px;
+              border: 1px solid #1e3a5f;
+              margin-bottom: 6px;
+            }
+            table { width: 100%; border-collapse: collapse; }
+            th, td { border: 1px solid #94a3b8; padding: 4px 5px; font-size: 8.5px; }
+            th {
+              background-color: #d9e2f3;
+              color: #0f172a;
+              font-weight: bold;
+              text-align: center;
+              vertical-align: middle;
+              line-height: 1.2;
+              text-transform: uppercase;
+            }
+            th.text-left, td.text-left { text-align: left; }
+            td.text-center { text-align: center; }
+            td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+            tbody tr:nth-child(even) { background-color: #f8fafc; }
+            td.final-net { background-color: #f0fdf4; color: #166534; font-weight: bold; }
+            tfoot td {
+              background-color: #d9e2f3;
+              font-weight: bold;
+              border-top: 2px solid #475569;
+              border-bottom: 3px double #0f172a;
+            }
+            tfoot td.final-net { background-color: #dcfce7; color: #166534; }
             @media print {
-              body { margin: 0; }
-              @page { size: landscape; margin: 5mm; }
+              body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+              @page { size: landscape; margin: 6mm; }
             }
           </style>
         </head>
         <body>
-          <div class="header-info">
-            <span>${new Date().toLocaleDateString()}</span>
-            <span>Payroll Report - ${filters.monthYear}</span>
-          </div>
-          <h1>Payroll Report - ${filters.monthYear}</h1>
+          <div class="title-banner">${sheetTitle}</div>
           <table>
             <thead>
               <tr>
-                <th style="width: 3%">S.No</th>
-                <th style="width: 12%">Employee</th>
-                <th style="width: 15%">Emp Details</th>
-                <th style="width: 18%">Salary/Allowances</th>
-                <th style="width: 12%">Tax</th>
-                <th style="width: 15%">Deductions</th>
-                <th style="width: 8%">Net Salary</th>
-                <th style="width: 10%">Account No</th>
-                <th style="width: 7%">Payment Mode</th>
+                <th>S.no</th>
+                <th class="text-left">Name</th>
+                <th class="text-left">DEPARTMENT</th>
+                <th>NET SALARY</th>
+                ${allowanceColumns.map((c) => `<th>${c.label.toUpperCase()}</th>`).join("")}
+                <th>Per Day Amount</th>
+                <th>Number<br/>Of Leaves</th>
+                <th>Leaves Deduction</th>
+                <th>Loan Installment</th>
+                <th>DIVIDE<br/>HOURS</th>
+                <th>Overtime<br/>hours</th>
+                <th>Overtime<br/>Amount</th>
+                ${hasBonus ? "<th>BONUS</th>" : ""}
+                ${hasLeaveEncashment ? "<th>LEAVE<br/>ENCASHMENT</th>" : ""}
+                <th>TOTAL<br/>SALARY</th>
+                <th>NET PAYABLES</th>
+                <th>ADVANCE</th>
+                <th>PETTY BUYER</th>
+                <th>NET SALARY</th>
               </tr>
             </thead>
             <tbody>
-              ${data.map((row, i) => {
-            const salaryBreakup = row.salaryBreakup || [];
-            const allowanceBreakup = row.allowanceBreakup || [];
-            const deductionBreakup = row.deductionBreakup || [];
-            const deductionBreakupTotal = deductionBreakup.reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
-            const totalGross = Number(row.grossSalary || 0);
-            const totalDed = Number(row.attendanceDeduction || 0) +
-                Number(row.loanDeduction || 0) + Number(row.advanceSalaryDeduction || 0) +
-                Number(row.providentFundDeduction || 0) +
-                Number(row.taxDeduction || 0) + deductionBreakupTotal;
-
-            return `
+              ${rows
+                  .map(
+                      (r) => `
                 <tr>
-                  <td>${i + 1}</td>
-                  <td><b>(${row.employee.employeeId}) ${row.employee.employeeName}</b></td>
-                  <td>
-                    <div><b>Country:</b> ${row.employee.country?.name || '-'}</div>
-                    <div><b>Province:</b> ${row.employee.state?.name || '-'}</div>
-                    <div><b>City:</b> ${row.employee.city?.name || '-'}</div>
-                    <div><b>Station:</b> ${row.employee.branch?.name || '-'}</div>
-                    <div><b>Dept:</b> ${row.employee.department?.name || '-'}</div>
-                    <div><b>Sub-Dept:</b> ${row.employee.subDepartment?.name || '-'}</div>
-                    <div><b>Designation:</b> ${row.employee.designation?.name || '-'}</div>
-                  </td>
-                  <td>
-                    ${salaryBreakup.map((b: any) => `<div class="breakup-item"><span class="breakup-label">${b.name}:</span><span class="breakup-value">${Math.round(Number(b.amount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</span></div>`).join('')}
-                    ${allowanceBreakup.map((a: any) => `<div class="breakup-item"><span class="breakup-label">${a.name}:</span><span class="breakup-value">${Math.round(Number(a.amount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</span></div>`).join('')}
-                    ${Number(row.leaveEncashmentAmount || 0) > 0 ? `<div class="breakup-item"><span class="breakup-label">Leave Encashment:</span><span class="breakup-value">${Math.round(Number(row.leaveEncashmentAmount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</span></div>` : ''}
-                    <div class="total-row" style="margin-top: 4px; border-top: 2px solid #333;"><b>Gross:</b> ${Math.round(totalGross).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                  </td>
-                  <td>
-                    <div><b>Taxable:</b> ${Math.round(Number(row.taxBreakup?.taxableIncome || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                    ${row.taxBreakup?.fixedAmountTax > 0 ? `<div><b>Fixed Tax:</b> ${Math.round(Number(row.taxBreakup?.fixedAmountTax || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>` : ''}
-                    ${row.taxBreakup?.percentageTax > 0 ? `<div><b>% Tax:</b> ${Math.round(Number(row.taxBreakup?.percentageTax || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>` : ''}
-                    <div><b>Annual Tax:</b> ${Math.round(Number(row.taxBreakup?.fixedAmountTax || 0) + Number(row.taxBreakup?.percentageTax || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                    <div class="section-header" style="margin-top: 4px; border-top: 1px solid #999;"><b>Monthly Tax:</b> ${Math.round(Number(row.taxDeduction || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                  </td>
-                  <td>
-                    <div><b>PF:</b> ${Math.round(Number(row.providentFundDeduction || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                    <div><b>Advance:</b> ${Math.round(Number(row.advanceSalaryDeduction || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                    <div><b>Loan:</b> ${Math.round(Number(row.loanDeduction || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                    ${deductionBreakup.map((d: any) => `<div><b>${d.name}:</b> ${Math.round(Number(d.amount || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>`).join('')}
-                    <div><b>Attendance:</b> ${Math.round(Number(row.attendanceDeduction || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                    <div class="total-row deduction" style="margin-top: 4px; border-top: 1px solid #999;"><b>Total:</b> ${Math.round(totalDed).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</div>
-                  </td>
-                  <td class="net-salary">${Math.round(Number(row.netSalary || 0)).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</td>
-                  <td>${row.accountNumber || '-'}</td>
-                  <td>${row.paymentMode || 'Bank Transfer'}</td>
-                </tr>
-              `}).join('')}
-              <tr class="font-bold bg-green">
-                <td colspan="3" class="text-right"><b>Grand Total:</b></td>
-                <td><b>${Math.round(totals.grossSalary).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</b></td>
-                <td><b>${Math.round(totals.taxDeduction).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</b></td>
-                <td><b>${Math.round(totals.totalDeductions).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</b></td>
-                <td class="net-salary"><b>${Math.round(totals.netSalary).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}</b></td>
-                <td colspan="2"></td>
-              </tr>
+                  <td class="text-center">${r.sno}</td>
+                  <td class="text-left"><b>${r.name}</b></td>
+                  <td class="text-left">${r.department}</td>
+                  <td class="num">${formatSheetNumber(r.baseSalary)}</td>
+                  ${allowanceColumns
+                      .map((c) => `<td class="num">${formatSheetNumber(r.allowanceByKey[c.key] || 0, true)}</td>`)
+                      .join("")}
+                  <td class="num">${formatSheetNumber(r.perDayAmount, false, 2)}</td>
+                  <td class="num">${formatSheetNumber(r.numberOfLeaves, true, 2)}</td>
+                  <td class="num">${formatSheetNumber(r.leavesDeduction)}</td>
+                  <td class="num">${formatSheetNumber(r.loanInstallment, true)}</td>
+                  <td class="num">${formatSheetNumber(r.divideHours, true, 2)}</td>
+                  <td class="num">${formatSheetNumber(r.overtimeHours, true, 2)}</td>
+                  <td class="num">${formatSheetNumber(r.overtimeAmount, true, 2)}</td>
+                  ${hasBonus ? `<td class="num">${formatSheetNumber(r.bonusAmount, true)}</td>` : ""}
+                  ${hasLeaveEncashment ? `<td class="num">${formatSheetNumber(r.leaveEncashmentAmount, true)}</td>` : ""}
+                  <td class="num">${formatSheetNumber(r.totalSalary, false, 2)}</td>
+                  <td class="num">${formatSheetNumber(r.netPayables)}</td>
+                  <td class="num">${formatSheetNumber(r.advanceDeduction, true)}</td>
+                  <td class="num">${formatSheetNumber(r.pettyBuyer, true)}</td>
+                  <td class="num final-net">${formatSheetNumber(r.finalNetSalary)}</td>
+                </tr>`
+                  )
+                  .join("")}
             </tbody>
+            <tfoot>
+              <tr>
+                <td></td>
+                <td class="text-left">TOTAL</td>
+                <td></td>
+                <td class="num">${formatSheetNumber(totals.baseSalary)}</td>
+                ${allowanceColumns
+                    .map((c) => `<td class="num">${formatSheetNumber(totals.allowanceTotalsByKey[c.key] || 0)}</td>`)
+                    .join("")}
+                <td class="num">${formatSheetNumber(totals.perDayAmount, false, 2)}</td>
+                <td class="num">${formatSheetNumber(totals.numberOfLeaves, false, 2)}</td>
+                <td class="num">${formatSheetNumber(totals.leavesDeduction)}</td>
+                <td class="num">${formatSheetNumber(totals.loanInstallment)}</td>
+                <td class="num">${formatSheetNumber(totals.divideHours, false, 2)}</td>
+                <td class="num">${formatSheetNumber(totals.overtimeHours, false, 2)}</td>
+                <td class="num">${formatSheetNumber(totals.overtimeAmount, false, 2)}</td>
+                ${hasBonus ? `<td class="num">${formatSheetNumber(totals.bonusAmount)}</td>` : ""}
+                ${hasLeaveEncashment ? `<td class="num">${formatSheetNumber(totals.leaveEncashmentAmount)}</td>` : ""}
+                <td class="num">${formatSheetNumber(totals.totalSalary, false, 2)}</td>
+                <td class="num">${formatSheetNumber(totals.netPayables)}</td>
+                <td class="num">${formatSheetNumber(totals.advanceDeduction)}</td>
+                <td class="num">${formatSheetNumber(totals.pettyBuyer)}</td>
+                <td class="num final-net">${formatSheetNumber(totals.finalNetSalary)}</td>
+              </tr>
+            </tfoot>
           </table>
         </body>
       </html>
@@ -259,141 +320,79 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
         printWindow.print();
     };
 
-    const handleExportCSV = async () => {
+    const handleExportExcel = async () => {
         if (data.length === 0) {
             toast.error("No data to export");
             return;
         }
 
+        if (!filters.monthYear) {
+            toast.error("Please select a month/year");
+            return;
+        }
+
+        setIsExporting(true);
         try {
-            toast.info("Fetching all records for export...");
-
-            // Fetch ALL records matching current filters for the selected month
             const [year, month] = filters.monthYear.split("-");
-            const result = await getPayrollReport({
-                month,
-                year,
-                departmentId: filters.departmentId !== "all" ? filters.departmentId : undefined,
-                subDepartmentId: filters.subDepartmentId !== "all" ? filters.subDepartmentId : undefined,
-                employeeId: filters.employeeId !== "all" ? filters.employeeId : undefined,
-            });
+            const effectiveEmployeeId = !canViewAll && user?.employeeId ? user.employeeId : filters.employeeId;
 
-            if (!result.status || !result.data || result.data.length === 0) {
-                toast.error("No records found to export");
-                return;
+            const queryParams = new URLSearchParams();
+            if (month) queryParams.append("month", month);
+            if (year) queryParams.append("year", year);
+            if (filters.departmentId && filters.departmentId !== "all") {
+                queryParams.append("departmentId", filters.departmentId);
+            }
+            if (filters.subDepartmentId && filters.subDepartmentId !== "all") {
+                queryParams.append("subDepartmentId", filters.subDepartmentId);
+            }
+            if (effectiveEmployeeId && effectiveEmployeeId !== "all") {
+                queryParams.append("employeeId", effectiveEmployeeId);
+            }
+            if (employeeSearch.trim()) {
+                queryParams.append("search", employeeSearch.trim());
             }
 
-            const exportData = result.data as PayrollReportRow[];
+            const baseClean = getApiBaseUrl().replace(/\/+$/, "");
+            const exportUrl = baseClean.endsWith("/api")
+                ? `${baseClean}/payroll/report/export?${queryParams.toString()}`
+                : `${baseClean}/api/payroll/report/export?${queryParams.toString()}`;
 
-            // 1. Identify all dynamic columns
-            const salaryHeads = new Set<string>();
-            const allowanceHeads = new Set<string>();
-            const bonusHeads = new Set<string>();
-            const deductionHeads = new Set<string>();
-
-            exportData.forEach(row => {
-                (row.salaryBreakup || []).forEach(b => salaryHeads.add(b.name));
-                (row.allowanceBreakup || []).forEach(a => allowanceHeads.add(a.name));
-                (row.bonusBreakup || []).forEach(b => bonusHeads.add(b.name));
-                (row.deductionBreakup || []).forEach(d => deductionHeads.add(d.name));
+            const response = await fetch(exportUrl, {
+                method: "GET",
+                credentials: "include",
             });
 
-            const sortedSalaryHeads = Array.from(salaryHeads).sort();
-            const sortedAllowanceHeads = Array.from(allowanceHeads).sort();
-            const sortedBonusHeads = Array.from(bonusHeads).sort();
-            const sortedDeductionHeads = Array.from(deductionHeads).sort();
+            if (!response.ok) {
+                const errData = await response.json().catch(() => ({}));
+                throw new Error(errData?.message || "Failed to export Excel salary sheet");
+            }
 
-            // 2. Generate Headers
-            const staticHeadersPre = [
-                "S.No", "Employee ID", "Employee Name", "Month", "Year", "Department", "Sub-Department", "Designation",
-                "Country", "Province", "City", "Station"
-            ];
+            const blob = await response.blob();
+            const disposition = response.headers.get("content-disposition") || "";
+            const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
+            const fallbackName = `salary-sheet-${salarySheet.monthAbbr}-${salarySheet.shortYear}.xlsx`;
+            const fileName = filenameMatch?.[1] || fallbackName;
 
-            const staticHeadersPost = [
-                "Leave Encashment",
-                "Gross Salary",
-                "Taxable Income",
-                "Tax Deduction",
-                "PF Deduction",
-                "Loan Deduction",
-                "Advance Salary Deduction",
-                "Attendance Deduction",
-                "Net Salary",
-                "Bank Name",
-                "Account No",
-                "Payment Mode"
-            ];
-
-            const headers = [
-                ...staticHeadersPre,
-                ...sortedSalaryHeads.map(h => `Salary: ${h}`),
-                ...sortedAllowanceHeads.map(h => `Allowance: ${h}`),
-                ...sortedBonusHeads.map(h => `Bonus: ${h}`),
-                ...sortedDeductionHeads.map(h => `Deduction: ${h}`),
-                ...staticHeadersPost
-            ];
-
-            // 3. Generate Rows
-            const rows = exportData.map((row, i) => {
-                const emp = row.employee;
-
-                // Helper to get component amount
-                const getAmount = (list: any[], name: string) => {
-                    const found = list.find(item => item.name === name);
-                    return found ? Number(found.amount || 0) : 0;
-                };
-
-                const dynamicValues = [
-                    ...sortedSalaryHeads.map(h => getAmount(row.salaryBreakup || [], h)),
-                    ...sortedAllowanceHeads.map(h => getAmount(row.allowanceBreakup || [], h)),
-                    ...sortedBonusHeads.map(h => getAmount(row.bonusBreakup || [], h)),
-                    ...sortedDeductionHeads.map(h => getAmount(row.deductionBreakup || [], h))
-                ];
-
-                return [
-                    i + 1,
-                    `"${emp.employeeId}"`,
-                    `"${emp.employeeName}"`,
-                    `"${row.payroll?.month || ""}"`,
-                    `"${row.payroll?.year || ""}"`,
-                    `"${emp.department?.name || ""}"`,
-                    `"${emp.subDepartment?.name || ""}"`,
-                    `"${emp.designation?.name || ""}"`,
-                    `"${emp.country?.name || ""}"`,
-                    `"${emp.state?.name || ""}"`,
-                    `"${emp.city?.name || ""}"`,
-                    `"${emp.branch?.name || ""}"`,
-                    ...dynamicValues,
-                    Number(row.leaveEncashmentAmount || 0),
-                    Number(row.grossSalary || 0),
-                    Number(row.taxBreakup?.taxableIncome || 0),
-                    Number(row.taxDeduction || 0),
-                    Number(row.providentFundDeduction || 0),
-                    Number(row.loanDeduction || 0),
-                    Number(row.advanceSalaryDeduction || 0),
-                    Number(row.attendanceDeduction || 0),
-                    Number(row.netSalary || 0),
-                    `"${row.bankName || ""}"`,
-                    `"${row.accountNumber || ""}"`,
-                    `"${row.paymentMode || "Bank Transfer"}"`
-                ];
-            });
-
-            const csvContent = [headers, ...rows].map(e => e.join(",")).join("\n");
-            const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+            const objectUrl = URL.createObjectURL(blob);
             const link = document.createElement("a");
-            link.href = URL.createObjectURL(blob);
-            
-            // Generate filename based on selected month
-            link.download = `payroll-report-${filters.monthYear}-detailed.csv`;
+            link.href = objectUrl;
+            link.download = fileName;
+            document.body.appendChild(link);
             link.click();
+            link.remove();
+            URL.revokeObjectURL(objectUrl);
 
-            toast.success(`Exported ${exportData.length} records successfully`);
-        } catch (error) {
-            console.error("Export error:", error);
-            toast.error("Failed to export records");
+            toast.success(`Exported ${filteredRawData.length} records to Excel`);
+        } catch (error: unknown) {
+            console.error("Export Excel error:", error);
+            const message = error instanceof Error ? error.message : "Failed to export Excel salary sheet";
+            toast.error(message);
+        } finally {
+            setIsExporting(false);
         }
     };
+
+    const { sheetTitle, allowanceColumns, hasBonus, hasLeaveEncashment, totals } = salarySheet;
 
     return (
         <div className="space-y-6">
@@ -437,6 +436,7 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
                                         departmentId={filters.departmentId}
                                         subDepartmentId={filters.subDepartmentId}
                                         includeAllOption
+                                        selectedLabel={filters.employeeId === "all" ? "All Employees" : undefined}
                                         placeholder="All Employees"
                                         searchPlaceholder="Search employee..."
                                     />
@@ -462,50 +462,172 @@ export function ReportContent({ initialDepartments }: ReportContentProps) {
                         </div>
                     </div>
 
-                    <div className="flex justify-end gap-2">
-                        <Button variant="outline" size="sm" onClick={handlePrint}>
-                            <Printer className="w-4 h-4 mr-2" /> Print
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={handleExportCSV}>
-                            <Download className="w-4 h-4 mr-2" /> Export CSV
-                        </Button>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
+                        <div className="relative w-full sm:w-72">
+                            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground pointer-events-none" />
+                            <Input
+                                value={employeeSearch}
+                                onChange={(e) => {
+                                    setEmployeeSearch(e.target.value);
+                                    setPageIndex(0);
+                                }}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter" && data.length === 0) {
+                                        e.preventDefault();
+                                        fetchReport(false);
+                                    }
+                                }}
+                                placeholder="Search by Employee Name..."
+                                className="pl-9 pr-8 h-9"
+                            />
+                            {employeeSearch && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setEmployeeSearch("");
+                                        setPageIndex(0);
+                                    }}
+                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                                    aria-label="Clear employee search"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            )}
+                        </div>
+
+                        <div className="flex items-center justify-end gap-2">
+                            <Button variant="outline" size="sm" onClick={handlePrint} disabled={salarySheet.rows.length === 0}>
+                                <Printer className="w-4 h-4 mr-2" /> Print
+                            </Button>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={handleExportExcel}
+                                disabled={isExporting || data.length === 0}
+                                className="border-emerald-600/30 text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/30"
+                            >
+                                {isExporting ? (
+                                    <Loader2 className="w-4 h-4 mr-2 animate-spin" />
+                                ) : (
+                                    <FileSpreadsheet className="w-4 h-4 mr-2" />
+                                )}
+                                {isExporting ? "Exporting..." : "Export Excel"}
+                            </Button>
+                        </div>
                     </div>
 
-                    <div className="">
-                        <DataTable
-                            columns={columns}
-                            data={data}
-                            searchFields={[{ key: "employee.employeeName", label: "Employee Name" }]}
-                            tableId="report-content"
-                            canBulkEdit={false}
-                            canBulkDelete={false}
-                        />
-                    </div>
+                    {/* Excel Salary Sheet Table View */}
+                    <SalarySheetTable
+                        sheetTitle={sheetTitle}
+                        totalCount={totalCount}
+                        allowanceColumns={allowanceColumns}
+                        hasBonus={hasBonus}
+                        hasLeaveEncashment={hasLeaveEncashment}
+                        rows={visibleRows}
+                        totals={totals}
+                        isLoading={isPending}
+                        emptyMessage={
+                            data.length === 0
+                                ? "Select Month/Year and click Search to view the Salary Sheet."
+                                : "No employees match your search."
+                        }
+                    />
 
-                    {data.length > 0 && (
-                        <div className="mt-4 p-4 bg-gray-50 border rounded-md grid grid-cols-2 md:grid-cols-4 gap-4">
+                    {/* Pagination Bar */}
+                    {totalCount > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-4 pt-1">
+                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                <span>Rows per page</span>
+                                <Select
+                                    value={String(pageSize)}
+                                    onValueChange={(val) => {
+                                        setPageSize(Number(val));
+                                        setPageIndex(0);
+                                    }}
+                                >
+                                    <SelectTrigger className="w-20 h-8">
+                                        <SelectValue />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="25">25</SelectItem>
+                                        <SelectItem value="50">50</SelectItem>
+                                        <SelectItem value="100">100</SelectItem>
+                                        <SelectItem value="-1">All</SelectItem>
+                                    </SelectContent>
+                                </Select>
+                            </div>
+
+                            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                <span>
+                                    {safePageIndex * effectivePageSize + 1}-
+                                    {Math.min((safePageIndex + 1) * effectivePageSize, totalCount)} of {totalCount}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                    <Button
+                                        variant="outline"
+                                        size="icon"
+                                        className="h-8 w-8"
+                                        onClick={() => setPageIndex(0)}
+                                        disabled={safePageIndex === 0}
+                                    >
+                                        <ChevronFirst className="w-4 h-4" />
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        size="icon"
+                                        className="h-8 w-8"
+                                        onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                                        disabled={safePageIndex === 0}
+                                    >
+                                        <ChevronLeft className="w-4 h-4" />
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        size="icon"
+                                        className="h-8 w-8"
+                                        onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                                        disabled={safePageIndex >= totalPages - 1}
+                                    >
+                                        <ChevronRight className="w-4 h-4" />
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        size="icon"
+                                        className="h-8 w-8"
+                                        onClick={() => setPageIndex(totalPages - 1)}
+                                        disabled={safePageIndex >= totalPages - 1}
+                                    >
+                                        <ChevronLast className="w-4 h-4" />
+                                    </Button>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {salarySheet.rows.length > 0 && (
+                        <div className="mt-4 p-4 bg-muted/40 border rounded-md grid grid-cols-2 md:grid-cols-4 gap-4">
                             <div>
-                                <p className="text-sm text-muted-foreground">Total Gross</p>
-                                <p className="text-xl font-bold">
-                                    {Math.round(totals.grossSalary).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                                <p className="text-sm text-muted-foreground">Total Base Salary</p>
+                                <p className="text-xl font-bold tabular-nums">
+                                    {formatSheetNumber(totals.baseSalary)}
                                 </p>
                             </div>
                             <div>
-                                <p className="text-sm text-muted-foreground">Total Tax</p>
-                                <p className="text-xl font-bold text-destructive">
-                                    {Math.round(totals.taxDeduction).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                                <p className="text-sm text-muted-foreground">Total Salary</p>
+                                <p className="text-xl font-bold tabular-nums">
+                                    {formatSheetNumber(totals.totalSalary, false, 2)}
                                 </p>
                             </div>
                             <div>
                                 <p className="text-sm text-muted-foreground">Total Deductions</p>
-                                <p className="text-xl font-bold text-destructive">
-                                    {Math.round(totals.totalDeductions).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                                <p className="text-xl font-bold text-destructive tabular-nums">
+                                    {formatSheetNumber(totals.totalDeductions)}
                                 </p>
                             </div>
                             <div>
-                                <p className="text-sm text-muted-foreground">Total Net Payout</p>
-                                <p className="text-xl font-bold text-green-600">
-                                    {Math.round(totals.netSalary).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
+                                <p className="text-sm text-muted-foreground">Total Net Salary</p>
+                                <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                                    {formatSheetNumber(totals.finalNetSalary)}
                                 </p>
                             </div>
                         </div>

@@ -248,25 +248,110 @@ export class CsvParserService {
     }
 
     /**
+     * Detect whether row 1 is a group-header band (e.g. IDENTITY, EMPLOYMENT, ...)
+     * and row 2 contains the actual column headers (e.g. Employee ID, Employee Name).
+     */
+    private isTwoHeaderGroupRow(firstRowValues: any[], secondRowValues: any[]): boolean {
+        const normalizedFirst = firstRowValues.map(v => String(v ?? '').trim().toLowerCase());
+        const normalizedSecond = secondRowValues.map(v => String(v ?? '').trim().toLowerCase());
+
+        const hasEmployeeIdInSecondRow = normalizedSecond.some(v =>
+            v === 'employee id' || v === 'employee_id' || v === 'employee name' || v === 'employee_name'
+        );
+        const hasGroupHeadersInFirstRow = normalizedFirst.some(v =>
+            ['identity', 'employment', 'personal', 'contact', 'financial', 'audit'].includes(v)
+        );
+
+        return hasEmployeeIdInSecondRow || hasGroupHeadersInFirstRow;
+    }
+
+    /**
+     * Check if a parsed record marks the start of the Employee Export Summary footer.
+     */
+    private isExportSummaryStart(record: Record<string, any>): boolean {
+        const values = Object.values(record || {});
+        if (values.length === 0) return false;
+        const firstVal = String(values[0] ?? '').trim().toLowerCase();
+        return firstVal === 'employee export summary';
+    }
+
+    /**
+     * Inspect the first two non-empty lines of a CSV file to determine which line holds headers.
+     */
+    private async detectCsvHeaderStartLine(filePath: string): Promise<number> {
+        return new Promise((resolve) => {
+            const rows: string[][] = [];
+            const stream = fs.createReadStream(filePath, { highWaterMark: 8 * 1024 });
+            const parser = csvParse({
+                bom: true,
+                skip_empty_lines: true,
+                trim: true,
+                relax_column_count: true,
+                to_line: 2,
+            });
+
+            let settled = false;
+            const finish = (line: number) => {
+                if (settled) return;
+                settled = true;
+                stream.destroy();
+                parser.destroy();
+                resolve(line);
+            };
+
+            parser.on('data', (row: string[]) => {
+                rows.push(row);
+                if (rows.length >= 2) {
+                    finish(this.isTwoHeaderGroupRow(rows[0], rows[1]) ? 2 : 1);
+                }
+            });
+            parser.on('end', () => {
+                if (rows.length >= 2 && this.isTwoHeaderGroupRow(rows[0], rows[1])) {
+                    finish(2);
+                } else {
+                    finish(1);
+                }
+            });
+            parser.on('error', () => finish(1));
+            stream.on('error', () => finish(1));
+
+            stream.pipe(parser);
+        });
+    }
+
+    /**
      * Parse CSV from a file path using fs.createReadStream + csv-parse.
      * True streaming — never loads the full file into memory.
      * First rows flow within milliseconds of starting.
      */
     async parseCSVFromPath(filePath: string, onRecord: (record: ParsedRecord) => Promise<void>): Promise<void> {
+        const fromLine = await this.detectCsvHeaderStartLine(filePath);
         return new Promise((resolve, reject) => {
             let rowCount = 0;
-            const parser = csvParse({ columns: true, skip_empty_lines: true, trim: true });
+            const parser = csvParse({
+                columns: true,
+                skip_empty_lines: true,
+                trim: true,
+                bom: true,
+                relax_column_count: true,
+                from_line: fromLine,
+            });
             const stream = fs.createReadStream(filePath, { highWaterMark: 64 * 1024 }); // 64KB chunks
 
             (async () => {
                 try {
                     stream.pipe(parser);
                     for await (const record of parser) {
+                        if (this.isExportSummaryStart(record)) {
+                            stream.destroy();
+                            parser.destroy();
+                            break;
+                        }
                         if (!this.isEmptyRow(record)) {
-                            await onRecord({ row: ++rowCount + 1, data: this.mapColumns(record) });
+                            await onRecord({ row: ++rowCount + fromLine, data: this.mapColumns(record) });
                         }
                     }
-                    this.logger.log(`Streamed ${rowCount} records from CSV file`);
+                    this.logger.log(`Streamed ${rowCount} records from CSV file (header line: ${fromLine})`);
                     resolve();
                 } catch (err) {
                     stream.destroy();
@@ -293,23 +378,16 @@ export class CsvParserService {
             // Detect if this is a two-header sheet (group headers on row 1, field names on row 2)
             let headerRowIndex = range.s.r;
             if (range.e.r - range.s.r >= 1) {
-                const firstRowCells: string[] = [];
-                const secondRowCells: string[] = [];
+                const firstRowCells: any[] = [];
+                const secondRowCells: any[] = [];
                 for (let C = range.s.c; C <= range.e.c; ++C) {
                     const cell1 = worksheet[XLSX.utils.encode_cell({ r: range.s.r, c: C })];
                     const cell2 = worksheet[XLSX.utils.encode_cell({ r: range.s.r + 1, c: C })];
-                    firstRowCells.push(cell1 && cell1.v !== undefined && cell1.v !== null ? String(cell1.v).trim().toLowerCase() : '');
-                    secondRowCells.push(cell2 && cell2.v !== undefined && cell2.v !== null ? String(cell2.v).trim().toLowerCase() : '');
+                    firstRowCells.push(cell1?.v ?? '');
+                    secondRowCells.push(cell2?.v ?? '');
                 }
-                
-                const hasEmployeeIdInSecondRow = secondRowCells.some(v => 
-                    v === 'employee id' || v === 'employee_id' || v === 'employee name' || v === 'employee_name'
-                );
-                const hasGroupHeadersInFirstRow = firstRowCells.some(v =>
-                    ['identity', 'employment', 'personal', 'contact', 'financial', 'audit'].includes(v)
-                );
-                
-                if (hasEmployeeIdInSecondRow || hasGroupHeadersInFirstRow) {
+
+                if (this.isTwoHeaderGroupRow(firstRowCells, secondRowCells)) {
                     headerRowIndex = range.s.r + 1;
                 }
             }
@@ -330,6 +408,9 @@ export class CsvParserService {
                         rowObj[headers[C]] = cell.v;
                         hasData = true;
                     }
+                }
+                if (this.isExportSummaryStart(rowObj)) {
+                    break;
                 }
                 if (hasData && !this.isEmptyRow(rowObj)) {
                     await onRecord({ row: R + 1, data: this.mapColumns(rowObj) });

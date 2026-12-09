@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../database/prisma.service';
 import { PrismaMasterService } from '../database/prisma-master.service';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { Decimal } from '@prisma/client/runtime/client';
 import { runInBackground } from '../common/utils/run-in-background.util';
 
@@ -10,42 +11,93 @@ export class AttendanceService {
   constructor(
     private prisma: PrismaService,
     private activityLogs: ActivityLogsService,
+    private notifications: NotificationsService,
   ) {}
 
   async list(filters?: {
     employeeId?: string;
+    departmentId?: string;
+    subDepartmentId?: string;
+    allEmployees?: boolean;
     dateFrom?: Date;
     dateTo?: Date;
     status?: string;
   }) {
-    // If employeeId and date range are provided, generate a merged daily calendar
-    if (filters?.employeeId && filters?.dateFrom && filters?.dateTo) {
-      // Fetch employee details
-      const employee = await this.prisma.employee.findUnique({
-        where: { id: filters.employeeId },
+    const employeeIds = filters?.employeeId
+      ? filters.employeeId
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : [];
+    const hasDepartmentFilter = Boolean(
+      (filters?.departmentId && filters.departmentId !== 'all') ||
+        (filters?.subDepartmentId && filters.subDepartmentId !== 'all'),
+    );
+
+    // If employee(s), allEmployees, or department filter and date range are provided, generate merged daily calendars
+    if (
+      (employeeIds.length > 0 || hasDepartmentFilter || filters?.allEmployees) &&
+      filters?.dateFrom &&
+      filters?.dateTo
+    ) {
+      const employeeWhere: any = {};
+      if (employeeIds.length === 1) {
+        employeeWhere.id = employeeIds[0];
+      } else if (employeeIds.length > 1) {
+        employeeWhere.id = { in: employeeIds };
+      } else {
+        employeeWhere.status = 'active';
+      }
+      if (filters?.departmentId && filters.departmentId !== 'all') {
+        employeeWhere.departmentId = filters.departmentId;
+      }
+      if (filters?.subDepartmentId && filters.subDepartmentId !== 'all') {
+        employeeWhere.subDepartmentId = filters.subDepartmentId;
+      }
+
+      const employees = await this.prisma.employee.findMany({
+        where: employeeWhere,
         select: {
           id: true,
           employeeId: true,
           employeeName: true,
+          departmentId: true,
+          subDepartmentId: true,
           workingHoursPolicyId: true,
           joiningDate: true,
         },
+        orderBy: { employeeName: 'asc' },
       });
 
-      if (employee) {
-        const fromDate = new Date(filters.dateFrom);
-        fromDate.setUTCHours(0, 0, 0, 0);
-        const toDate = new Date(filters.dateTo);
-        toDate.setUTCHours(23, 59, 59, 999);
+      if (employees.length === 0) {
+        return { status: true, data: [] };
+      }
 
-        // Fetch raw attendance records
-        const attendances = await this.prisma.attendance.findMany({
+      const empIds = employees.map((e) => e.id);
+      const fromDate = new Date(filters.dateFrom);
+      fromDate.setUTCHours(0, 0, 0, 0);
+      const toDate = new Date(filters.dateTo);
+      toDate.setUTCHours(23, 59, 59, 999);
+
+      const deptIds = [
+        ...new Set(employees.map((e) => e.departmentId).filter(Boolean)),
+      ] as string[];
+      const subDeptIds = [
+        ...new Set(employees.map((e) => e.subDepartmentId).filter(Boolean)),
+      ] as string[];
+
+      const [
+        attendances,
+        holidays,
+        approvedLeaves,
+        policyAssignments,
+        departments,
+        subDepartments,
+      ] = await Promise.all([
+        this.prisma.attendance.findMany({
           where: {
-            employeeId: employee.id,
-            date: {
-              gte: fromDate,
-              lte: toDate,
-            },
+            employeeId: { in: empIds },
+            date: { gte: fromDate, lte: toDate },
           },
           include: {
             employee: {
@@ -59,48 +111,121 @@ export class AttendanceService {
               },
             },
           },
-        });
-
-        // Fetch holidays in the date range
-        const holidays = await this.prisma.holiday.findMany({
+        }),
+        this.prisma.holiday.findMany({
           where: { status: 'active' },
-        });
-
-        // Fetch approved leaves for this employee in the range
-        const approvedLeaves = await this.prisma.leaveApplication.findMany({
+        }),
+        this.prisma.leaveApplication.findMany({
           where: {
-            employeeId: employee.id,
+            employeeId: { in: empIds },
             status: 'approved',
             fromDate: { lte: toDate },
             toDate: { gte: fromDate },
           },
-        });
+        }),
+        this.prisma.workingHoursPolicyAssignment.findMany({
+          where: {
+            employeeId: { in: empIds },
+            startDate: { lte: toDate },
+            endDate: { gte: fromDate },
+          },
+        }),
+        deptIds.length > 0
+          ? this.prisma.department.findMany({
+              where: { id: { in: deptIds } },
+              select: { id: true, name: true },
+            })
+          : Promise.resolve([] as Array<{ id: string; name: string }>),
+        subDeptIds.length > 0
+          ? this.prisma.subDepartment.findMany({
+              where: { id: { in: subDeptIds } },
+              select: { id: true, name: true },
+            })
+          : Promise.resolve([] as Array<{ id: string; name: string }>),
+      ]);
 
-        // Fetch policy assignments and policy details
-        const policyAssignments =
-          await this.prisma.workingHoursPolicyAssignment.findMany({
-            where: {
-              employeeId: employee.id,
-              startDate: { lte: toDate },
-              endDate: { gte: fromDate },
-            },
-          });
+      const policyIds = [
+        ...new Set([
+          ...employees.map((e) => e.workingHoursPolicyId),
+          ...policyAssignments.map((a) => a.workingHoursPolicyId),
+        ]),
+      ].filter(Boolean) as string[];
 
-        const policyIds = [
-          ...new Set([
-            employee.workingHoursPolicyId,
-            ...policyAssignments.map((a) => a.workingHoursPolicyId),
-          ]),
-        ].filter(Boolean) as string[];
+      const policies =
+        policyIds.length > 0
+          ? await this.prisma.workingHoursPolicy.findMany({
+              where: { id: { in: policyIds } },
+            })
+          : [];
 
-        const policies = await this.prisma.workingHoursPolicy.findMany({
-          where: { id: { in: policyIds } },
-        });
+      const policiesMap = new Map(policies.map((p) => [p.id, p]));
+      const deptMap = new Map<string, string>(
+        departments.map((d) => [d.id, d.name]),
+      );
+      const subDeptMap = new Map<string, string>(
+        subDepartments.map((sd) => [sd.id, sd.name]),
+      );
 
-        const policiesMap = new Map(policies.map((p) => [p.id, p]));
+      const attendancesByEmp = new Map<string, typeof attendances>();
+      attendances.forEach((att) => {
+        const list = attendancesByEmp.get(att.employeeId) || [];
+        list.push(att);
+        attendancesByEmp.set(att.employeeId, list);
+      });
+
+      const leavesByEmp = new Map<string, typeof approvedLeaves>();
+      approvedLeaves.forEach((leave) => {
+        const list = leavesByEmp.get(leave.employeeId) || [];
+        list.push(leave);
+        leavesByEmp.set(leave.employeeId, list);
+      });
+
+      const assignmentsByEmp = new Map<string, typeof policyAssignments>();
+      policyAssignments.forEach((assignment) => {
+        const list = assignmentsByEmp.get(assignment.employeeId) || [];
+        list.push(assignment);
+        assignmentsByEmp.set(assignment.employeeId, list);
+      });
+
+      const dayNames = [
+        'sunday',
+        'monday',
+        'tuesday',
+        'wednesday',
+        'thursday',
+        'friday',
+        'saturday',
+      ];
+
+      const isDayOff = (date: Date, policy: any): boolean => {
+        const dayName = dayNames[date.getUTCDay()];
+        let isOff = date.getUTCDay() === 0 || date.getUTCDay() === 6;
+        if (policy) {
+          const dayOverride = this.getDayOverrideConfig(policy, dayName);
+          if (dayOverride) {
+            isOff =
+              dayOverride.enabled === false || dayOverride.dayType === 'off';
+          } else {
+            isOff = policy.isDefault
+              ? dayName === 'saturday' || dayName === 'sunday'
+              : false;
+          }
+        }
+        return isOff;
+      };
+
+      const toUtcKey = (d: Date) =>
+        `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+
+      const mergedRecords: any[] = [];
+
+      for (const employee of employees) {
+        const empAttendances = attendancesByEmp.get(employee.id) || [];
+        const empLeaves = leavesByEmp.get(employee.id) || [];
+        const empAssignments = assignmentsByEmp.get(employee.id) || [];
 
         const getPolicyForDateInMemory = (date: Date) => {
-          const assignment = policyAssignments.find((a) => {
+          const assignment = empAssignments.find((a) => {
             const start = new Date(a.startDate);
             const end = new Date(a.endDate);
             start.setHours(0, 0, 0, 0);
@@ -112,85 +237,75 @@ export class AttendanceService {
           return policyId ? policiesMap.get(policyId) : null;
         };
 
-        const isDayOff = (date: Date, policy: any): boolean => {
-          const dayNames = [
-            'sunday',
-            'monday',
-            'tuesday',
-            'wednesday',
-            'thursday',
-            'friday',
-            'saturday',
-          ];
-          const dayName = dayNames[date.getDay()];
-
-          let isOff = date.getDay() === 0 || date.getDay() === 6; // default Sat/Sun
-          if (policy) {
-            isOff = policy.isDefault
-              ? dayName === 'saturday' || dayName === 'sunday'
-              : false;
-            if (
-              policy.dayOverrides &&
-              typeof policy.dayOverrides === 'object'
-            ) {
-              const overrides = policy.dayOverrides as any;
-              if (overrides[dayName]?.enabled) {
-                isOff = false; // It is overrides to a working day
-              }
-            }
-          }
-          return isOff;
-        };
-
-        // Create a map of attendance by normalized date for O(1) lookup
-        const attendanceMap = new Map<string, (typeof attendances)[0]>();
-        attendances.forEach((att) => {
-          const attDate = new Date(att.date);
-          const dateKey = `${attDate.getUTCFullYear()}-${String(attDate.getUTCMonth() + 1).padStart(2, '0')}-${String(attDate.getUTCDate()).padStart(2, '0')}`;
-          attendanceMap.set(dateKey, att);
+        const attendanceMap = new Map<string, (typeof empAttendances)[0]>();
+        empAttendances.forEach((att) => {
+          attendanceMap.set(toUtcKey(new Date(att.date)), att);
         });
 
-        const mergedRecords: any[] = [];
+        const employeeInfo = {
+          id: employee.id,
+          employeeId: employee.employeeId,
+          employeeName: employee.employeeName,
+          departmentId: employee.departmentId,
+          departmentName: employee.departmentId
+            ? deptMap.get(employee.departmentId) || null
+            : null,
+          subDepartmentId: employee.subDepartmentId,
+          subDepartmentName: employee.subDepartmentId
+            ? subDeptMap.get(employee.subDepartmentId) || null
+            : null,
+          workingHoursPolicyId: employee.workingHoursPolicyId,
+        };
+
+        const joiningDateKey = employee.joiningDate
+          ? toUtcKey(new Date(employee.joiningDate))
+          : null;
+
         const currentDate = new Date(fromDate);
 
         while (currentDate <= toDate) {
-          const dateKey = `${currentDate.getUTCFullYear()}-${String(currentDate.getUTCMonth() + 1).padStart(2, '0')}-${String(currentDate.getUTCDate()).padStart(2, '0')}`;
+          const dateKey = toUtcKey(currentDate);
+          const matchingHoliday = this.findHolidayForUtcDate(
+            holidays,
+            currentDate,
+          );
+          const policy = getPolicyForDateInMemory(currentDate);
+          const isWeeklyOffDay = isDayOff(currentDate, policy);
 
-          // Check if employee had joined yet
-          if (employee.joiningDate) {
-            const jd = new Date(employee.joiningDate);
-            const joiningDateKey = `${jd.getUTCFullYear()}-${String(jd.getUTCMonth() + 1).padStart(2, '0')}-${String(jd.getUTCDate()).padStart(2, '0')}`;
-            if (dateKey < joiningDateKey) {
-              mergedRecords.push({
-                id: null,
-                employeeId: employee.id,
-                date: new Date(currentDate),
-                status: 'not-joined',
-                isRemote: false,
-                checkIn: null,
-                checkOut: null,
-                notes: 'Not Joined Yet',
-                employee: {
-                  id: employee.id,
-                  employeeId: employee.employeeId,
-                  employeeName: employee.employeeName,
-                },
-              });
-              currentDate.setUTCDate(currentDate.getUTCDate() + 1);
-              continue;
-            }
+          if (joiningDateKey && dateKey < joiningDateKey) {
+            mergedRecords.push({
+              id: null,
+              employeeId: employee.id,
+              date: new Date(currentDate),
+              status: 'not-joined',
+              isRemote: false,
+              checkIn: null,
+              checkOut: null,
+              notes: 'Not Joined Yet',
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              employee: employeeInfo,
+            });
+            currentDate.setUTCDate(currentDate.getUTCDate() + 1);
+            continue;
           }
 
           const existingAtt = attendanceMap.get(dateKey);
 
           if (existingAtt) {
-            mergedRecords.push(existingAtt);
+            mergedRecords.push({
+              ...existingAtt,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              employee: employeeInfo,
+            });
           } else {
             let virtualStatus = 'absent';
             let notes: null | string = null;
 
-            // 1. Check for approved leave
-            const leave = approvedLeaves.find((l) => {
+            const leave = empLeaves.find((l) => {
               const leaveStart = new Date(l.fromDate);
               leaveStart.setHours(0, 0, 0, 0);
               const leaveEnd = new Date(l.toDate);
@@ -201,47 +316,11 @@ export class AttendanceService {
             if (leave) {
               virtualStatus = 'leave';
               notes = leave.reasonForLeave || 'Approved Leave';
-            } else {
-              // 2. Check for holiday
-              const isHoliday = holidays.some((holiday) => {
-                const holidayStart = new Date(
-                  new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
-                )
-                  .toISOString()
-                  .split('T')[0];
-                const holidayEnd = new Date(
-                  new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
-                )
-                  .toISOString()
-                  .split('T')[0];
-                const checkDate = currentDate.toISOString().split('T')[0];
-                return checkDate >= holidayStart && checkDate <= holidayEnd;
-              });
-
-              if (isHoliday) {
-                virtualStatus = 'holiday';
-                const matchingHoliday = holidays.find((holiday) => {
-                  const holidayStart = new Date(
-                    new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
-                  )
-                    .toISOString()
-                    .split('T')[0];
-                  const holidayEnd = new Date(
-                    new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
-                  )
-                    .toISOString()
-                    .split('T')[0];
-                  const checkDate = currentDate.toISOString().split('T')[0];
-                  return checkDate >= holidayStart && checkDate <= holidayEnd;
-                });
-                notes = matchingHoliday ? matchingHoliday.name : 'Holiday';
-              } else {
-                // 3. Check for weekend/weekly-off
-                const policy = getPolicyForDateInMemory(currentDate);
-                if (isDayOff(currentDate, policy)) {
-                  virtualStatus = 'weekly-off';
-                }
-              }
+            } else if (matchingHoliday) {
+              virtualStatus = 'holiday';
+              notes = matchingHoliday.name || 'Holiday';
+            } else if (isWeeklyOffDay) {
+              virtualStatus = 'weekly-off';
             }
 
             mergedRecords.push({
@@ -252,37 +331,45 @@ export class AttendanceService {
               isRemote: false,
               checkIn: null,
               checkOut: null,
-              notes: notes,
-              employee: {
-                id: employee.id,
-                employeeId: employee.employeeId,
-                employeeName: employee.employeeName,
-              },
+              notes,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              employee: employeeInfo,
             });
           }
 
           currentDate.setUTCDate(currentDate.getUTCDate() + 1);
         }
-
-        // Apply status filter if provided
-        let filteredRecords = mergedRecords;
-        if (filters.status) {
-          filteredRecords = mergedRecords.filter(
-            (r) => r.status.toLowerCase() === filters.status!.toLowerCase(),
-          );
-        }
-
-        // Sort descending by date
-        filteredRecords.sort(
-          (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime(),
-        );
-
-        return { status: true, data: filteredRecords };
       }
+
+      let filteredRecords = mergedRecords;
+      if (filters.status) {
+        filteredRecords = mergedRecords.filter(
+          (r) => r.status.toLowerCase() === filters.status!.toLowerCase(),
+        );
+      }
+
+      filteredRecords.sort((a, b) => {
+        if (employees.length > 1) {
+          const nameCmp = (a.employee?.employeeName || '').localeCompare(
+            b.employee?.employeeName || '',
+          );
+          if (nameCmp !== 0) return nameCmp;
+          return new Date(a.date).getTime() - new Date(b.date).getTime();
+        }
+        return new Date(b.date).getTime() - new Date(a.date).getTime();
+      });
+
+      return { status: true, data: filteredRecords };
     }
 
     const where: any = {};
-    if (filters?.employeeId) where.employeeId = filters.employeeId;
+    if (employeeIds.length === 1) {
+      where.employeeId = employeeIds[0];
+    } else if (employeeIds.length > 1) {
+      where.employeeId = { in: employeeIds };
+    }
     if (filters?.dateFrom || filters?.dateTo) {
       where.date = {};
       if (filters.dateFrom) where.date.gte = filters.dateFrom;
@@ -330,6 +417,288 @@ export class AttendanceService {
   }
 
   /**
+   * Determine whether an attendance record counts as a late arrival
+   */
+  private isLateRecord(
+    status?: string | null,
+    lateMinutes?: number | null,
+  ): boolean {
+    if (
+      status === 'absent' ||
+      status === 'half-day' ||
+      status === 'halfday' ||
+      status === 'short-day'
+    ) {
+      return false;
+    }
+    return status === 'late' || (lateMinutes !== null && lateMinutes !== undefined && lateMinutes > 0);
+  }
+
+  /**
+   * Send automatic HRMS notice when an employee reaches 3 late arrivals in a month
+   * (only when the employee's active WorkingHoursPolicy uses 'every-3-lates' deduction)
+   */
+  private async checkAndSendLateArrivalNotice(
+    employeeId: string,
+    attendanceDate: Date,
+  ): Promise<void> {
+    try {
+      const policy = await this.getEffectivePolicyForDate(
+        employeeId,
+        attendanceDate,
+      );
+      if (
+        !policy ||
+        policy.lateDeductionType !== 'every-3-lates' ||
+        !policy.lateDeductionPercent ||
+        Number(policy.lateDeductionPercent) <= 0
+      ) {
+        return;
+      }
+
+      const year = attendanceDate.getUTCFullYear();
+      const month = attendanceDate.getUTCMonth();
+      const monthStart = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0));
+      const monthEnd = new Date(Date.UTC(year, month + 1, 0, 23, 59, 59, 999));
+
+      const lateCount = await this.prisma.attendance.count({
+        where: {
+          employeeId,
+          date: { gte: monthStart, lte: monthEnd },
+          status: { notIn: ['absent', 'half-day', 'halfday', 'short-day'] },
+          OR: [{ status: 'late' }, { lateMinutes: { gt: 0 } }],
+        },
+      });
+
+      if (lateCount < 3) return;
+
+      const employee = await this.prisma.employee.findUnique({
+        where: { id: employeeId },
+        select: { userId: true, employeeName: true },
+      });
+      if (!employee?.userId) return;
+
+      const yearMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
+      const entityType = 'AttendanceLateNotice';
+      const entityId = `${employeeId}:${yearMonth}`;
+
+      const alreadySent = await this.notifications.hasNotificationForEntity({
+        userId: employee.userId,
+        entityType,
+        entityId,
+      });
+      if (alreadySent) return;
+
+      const monthLabel = monthStart.toLocaleString('en-US', {
+        month: 'long',
+        year: 'numeric',
+        timeZone: 'UTC',
+      });
+
+      await this.notifications.create({
+        userId: employee.userId,
+        title: 'Late Arrival Notice (3 Late Arrivals)',
+        message: `You have reached ${lateCount} late arrivals in ${monthLabel}. As per IVAR HR Policy, please ensure timely attendance to avoid salary deductions.`,
+        category: 'attendance',
+        priority: 'high',
+        actionType: 'attendance.late-notice',
+        actionPayload: { employeeId, yearMonth, lateCount },
+        entityType,
+        entityId,
+        channels: ['inApp', 'email'],
+      });
+    } catch (error) {
+      console.error('Failed to send 3-late-arrivals notice:', error);
+    }
+  }
+
+  /**
+   * Resolve the effective WorkingHoursPolicy for an employee on a specific date
+   */
+  private async getEffectivePolicyForDate(employeeId: string, date: Date) {
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { workingHoursPolicyId: true },
+    });
+
+    const dateStart = new Date(date);
+    dateStart.setHours(0, 0, 0, 0);
+    const dateEnd = new Date(date);
+    dateEnd.setHours(23, 59, 59, 999);
+
+    const policyAssignment =
+      await this.prisma.workingHoursPolicyAssignment.findFirst({
+        where: {
+          employeeId,
+          startDate: { lte: dateEnd },
+          endDate: { gte: dateStart },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+    if (policyAssignment?.workingHoursPolicyId) {
+      const assigned = await this.prisma.workingHoursPolicy.findUnique({
+        where: { id: policyAssignment.workingHoursPolicyId },
+      });
+      if (assigned) return assigned;
+    }
+
+    if (employee?.workingHoursPolicyId) {
+      return this.prisma.workingHoursPolicy.findUnique({
+        where: { id: employee.workingHoursPolicyId },
+      });
+    }
+
+    return null;
+  }
+
+  /**
+   * Normalize a date input to UTC midnight preserving the intended calendar day
+   */
+  private normalizeCalendarDate(input: string | Date): Date {
+    const date = new Date(new Date(input).getTime() + 12 * 60 * 60 * 1000);
+    date.setUTCHours(0, 0, 0, 0);
+    return date;
+  }
+
+  /**
+   * Find an active holiday matching a UTC calendar date (ignoring year, supporting Dec-Jan wrap)
+   */
+  private findHolidayForUtcDate(holidays: any[], utcDate: Date): any | null {
+    const targetMD =
+      (utcDate.getUTCMonth() + 1) * 100 + utcDate.getUTCDate();
+    return (
+      holidays.find((holiday) => {
+        if (holiday?.isDeleted) return false;
+        const from = new Date(
+          new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
+        );
+        const to = new Date(
+          new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
+        );
+        const fromMD = (from.getUTCMonth() + 1) * 100 + from.getUTCDate();
+        const toMD = (to.getUTCMonth() + 1) * 100 + to.getUTCDate();
+        if (fromMD <= toMD) {
+          return targetMD >= fromMD && targetMD <= toMD;
+        }
+        return targetMD >= fromMD || targetMD <= toMD;
+      }) || null
+    );
+  }
+
+  /**
+   * Resolve a day-level override entry from either array-grouped or object-mapped dayOverrides
+   */
+  private getDayOverrideConfig(policy: any, dayName: string): any | null {
+    if (!policy?.dayOverrides) return null;
+    if (Array.isArray(policy.dayOverrides)) {
+      return (
+        policy.dayOverrides.find(
+          (g: any) => Array.isArray(g?.days) && g.days.includes(dayName),
+        ) || null
+      );
+    }
+    if (typeof policy.dayOverrides === 'object') {
+      return (policy.dayOverrides as any)[dayName] || null;
+    }
+    return null;
+  }
+
+  /**
+   * Evaluate check-in arrival against policy (late minutes & half-day cutoff)
+   */
+  private evaluateCheckInPolicy(
+    policy: any,
+    date: Date,
+    checkIn: Date,
+  ): {
+    isDayOff: boolean;
+    startTime: string;
+    endTime: string;
+    startBreak: string | null;
+    endBreak: string | null;
+    expectedHours: number;
+    lateMinutes: number;
+    isHalfDayArrival: boolean;
+  } {
+    const dayNames = [
+      'sunday',
+      'monday',
+      'tuesday',
+      'wednesday',
+      'thursday',
+      'friday',
+      'saturday',
+    ];
+    const dayName = dayNames[date.getUTCDay()];
+
+    let startTime = policy.startWorkingHours;
+    let endTime = policy.endWorkingHours;
+    let startBreak = policy.startBreakTime || null;
+    let endBreak = policy.endBreakTime || null;
+    let expectedHours =
+      this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
+    if (expectedHours < 0) expectedHours += 24;
+    let isDayOff = dayName === 'saturday' || dayName === 'sunday';
+
+    let hasHoursOverride = false;
+    const override = this.getDayOverrideConfig(policy, dayName);
+    if (override) {
+      if (override.enabled === false || override.dayType === 'off') {
+        isDayOff = true;
+      } else if (override.enabled) {
+        isDayOff = false;
+        if (override.overrideHours) {
+          hasHoursOverride = true;
+          startTime = override.startTime || startTime;
+          endTime = override.endTime || endTime;
+          expectedHours =
+            this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
+          if (expectedHours < 0) expectedHours += 24;
+        }
+        if (
+          override.overrideBreak &&
+          override.startBreakTime &&
+          override.endBreakTime
+        ) {
+          startBreak = override.startBreakTime;
+          endBreak = override.endBreakTime;
+        }
+      }
+    }
+    if (isDayOff) {
+      expectedHours = 0;
+    }
+
+    const checkInHours = this.parseTimeToHours(this.formatTime(checkIn));
+    const startHours = this.parseTimeToHours(startTime);
+    const lateThresholdHours =
+      !hasHoursOverride && policy.lateStartTime
+        ? this.parseTimeToHours(policy.lateStartTime)
+        : startHours;
+
+    const lateMinutes = isDayOff
+      ? 0
+      : Math.max(0, Math.round((checkInHours - lateThresholdHours) * 60));
+
+    const isHalfDayArrival =
+      !isDayOff &&
+      !!policy.halfDayStartTime &&
+      checkInHours > this.parseTimeToHours(policy.halfDayStartTime);
+
+    return {
+      isDayOff,
+      startTime,
+      endTime,
+      startBreak,
+      endBreak,
+      expectedHours,
+      lateMinutes,
+      isHalfDayArrival,
+    };
+  }
+
+  /**
    * Calculate overtime hours based on WorkingHoursPolicy
    */
   private async calculateOvertime(
@@ -343,153 +712,92 @@ export class AttendanceService {
     lateMinutes: number;
     earlyLeaveMinutes: number;
     breakDuration: number;
+    isHalfDayArrival: boolean;
   }> {
-    const employee = await this.prisma.employee.findUnique({
-      where: { id: employeeId },
-      select: { workingHoursPolicyId: true },
-    });
-
-    // First, check for date-based policy assignment
-    const dateStart = new Date(date);
-    dateStart.setHours(0, 0, 0, 0);
-    const dateEnd = new Date(date);
-    dateEnd.setHours(23, 59, 59, 999);
-
-    const policyAssignment =
-      await this.prisma.workingHoursPolicyAssignment.findFirst({
-        where: {
-          employeeId,
-          startDate: { lte: dateEnd },
-          endDate: { gte: dateStart },
-        },
-        orderBy: { createdAt: 'desc' }, // Most recent assignment takes precedence
-      });
-
-    // Use assigned policy if exists, otherwise fall back to employee's default policy
-    let policy: any = null;
-
-    if (policyAssignment?.workingHoursPolicyId) {
-      policy = await this.prisma.workingHoursPolicy.findUnique({
-        where: { id: policyAssignment.workingHoursPolicyId },
-      });
-    }
-
-    if (!policy && employee?.workingHoursPolicyId) {
-      policy = await this.prisma.workingHoursPolicy.findUnique({
-        where: { id: employee.workingHoursPolicyId },
-      });
-    }
+    const policy = await this.getEffectivePolicyForDate(employeeId, date);
 
     if (!policy) {
       // Default calculation if no policy
       const hours = (checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60);
       return {
-        workingHours: new Decimal(hours),
+        workingHours: new Decimal(Math.max(0, hours)),
         overtimeHours: new Decimal(0),
         lateMinutes: 0,
         earlyLeaveMinutes: 0,
         breakDuration: 0,
+        isHalfDayArrival: false,
       };
     }
 
-    // Get day name (monday, tuesday, etc.)
-    const dayNames = [
-      'sunday',
-      'monday',
-      'tuesday',
-      'wednesday',
-      'thursday',
-      'friday',
-      'saturday',
-    ];
-    const dayName = dayNames[date.getDay()];
-
-    // Check for day override
-    let startTime = policy.startWorkingHours;
-    let endTime = policy.endWorkingHours;
-    let startBreak = policy.startBreakTime;
-    let endBreak = policy.endBreakTime;
-    let expectedHours =
-      this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
-    let isDayOff = false;
-
-    // If it's a weekend, default to 0 expected hours (unless overridden)
-    if (dayName === 'saturday' || dayName === 'sunday') {
-      expectedHours = 0;
-      isDayOff = true;
-    }
-
-    if (policy.dayOverrides && typeof policy.dayOverrides === 'object') {
-      const overrides = policy.dayOverrides as any;
-      if (overrides[dayName]?.enabled) {
-        // If override is enabled for this day, it might be a working day now
-        isDayOff = false;
-        const override = overrides[dayName];
-        if (override.overrideHours) {
-          startTime = override.startTime || startTime;
-          endTime = override.endTime || endTime;
-          expectedHours =
-            this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
-        }
-        if (
-          override.overrideBreak &&
-          override.startBreakTime &&
-          override.endBreakTime
-        ) {
-          startBreak = override.startBreakTime;
-          endBreak = override.endBreakTime;
-        }
-      }
-    }
+    const evaluated = this.evaluateCheckInPolicy(policy, date, checkIn);
 
     // Parse times
     const checkInHours = this.parseTimeToHours(this.formatTime(checkIn));
     const checkOutHours = this.parseTimeToHours(this.formatTime(checkOut));
-    const startHours = this.parseTimeToHours(startTime);
-    const endHours = this.parseTimeToHours(endTime);
-    const breakStartHours = startBreak
-      ? this.parseTimeToHours(startBreak)
+    const startHours = this.parseTimeToHours(evaluated.startTime);
+    const endHours = this.parseTimeToHours(evaluated.endTime);
+    const breakStartHours = evaluated.startBreak
+      ? this.parseTimeToHours(evaluated.startBreak)
       : null;
-    const breakEndHours = endBreak ? this.parseTimeToHours(endBreak) : null;
+    const breakEndHours = evaluated.endBreak
+      ? this.parseTimeToHours(evaluated.endBreak)
+      : null;
 
-    // Calculate break duration
+    let spanHours = checkOutHours - checkInHours;
+    if (spanHours < 0 && checkOut.getTime() > checkIn.getTime()) {
+      spanHours += 24;
+    }
+    const effectiveCheckOutHours = checkInHours + Math.max(0, spanHours);
+
+    // Calculate break overlap duration (only subtract break if employee worked across the break window)
     let breakDuration = 0;
     if (breakStartHours !== null && breakEndHours !== null) {
-      breakDuration = Math.max(0, breakEndHours - breakStartHours) * 60; // in minutes
+      let effectiveBreakEnd = breakEndHours;
+      if (effectiveBreakEnd < breakStartHours) effectiveBreakEnd += 24;
+      const overlapStart = Math.max(checkInHours, breakStartHours);
+      const overlapEnd = Math.min(effectiveCheckOutHours, effectiveBreakEnd);
+      breakDuration = Math.max(0, overlapEnd - overlapStart) * 60; // in minutes
     }
 
-    // Calculate late minutes
-    const lateMinutes = isDayOff
-      ? 0
-      : Math.max(0, (checkInHours - startHours) * 60);
-
     // Calculate early leave minutes
-    const earlyLeaveMinutes = isDayOff
+    let effectiveShiftEnd = endHours;
+    if (effectiveShiftEnd < startHours) effectiveShiftEnd += 24;
+    const earlyLeaveMinutes = evaluated.isDayOff
       ? 0
-      : Math.max(0, (endHours - checkOutHours) * 60);
+      : Math.max(0, (effectiveShiftEnd - effectiveCheckOutHours) * 60);
 
-    // Calculate total working hours (excluding break)
-    const totalHours = checkOutHours - checkInHours - breakDuration / 60;
+    // Calculate total working hours (excluding overlapping break)
+    const totalHours = Math.max(0, spanHours) - breakDuration / 60;
     const workingHours = new Decimal(Math.max(0, totalHours));
 
-    // Calculate overtime (hours worked beyond expected hours, or from otStartsAt)
+    // Calculate overtime:
+    // - On day off: only if gazzetedOvertimeRate is set (> 0)
+    // - On working day: only if both overtimeRate (> 0) and otStartsAt are configured
     let overtimeHours = new Decimal(0);
-    if (isDayOff) {
-      overtimeHours = new Decimal(Math.max(0, totalHours - expectedHours));
-    } else if (policy.otStartsAt) {
-      const otStartsAtHours = this.parseTimeToHours(policy.otStartsAt);
+    if (evaluated.isDayOff) {
+      if (policy.gazzetedOvertimeRate && Number(policy.gazzetedOvertimeRate) > 0) {
+        overtimeHours = new Decimal(
+          Math.max(0, totalHours - evaluated.expectedHours),
+        );
+      }
+    } else if (
+      policy.otStartsAt &&
+      policy.overtimeRate &&
+      Number(policy.overtimeRate) > 0
+    ) {
+      let otStartsAtHours = this.parseTimeToHours(policy.otStartsAt);
+      if (otStartsAtHours < startHours) otStartsAtHours += 24;
       const otStart = Math.max(checkInHours, otStartsAtHours);
-      overtimeHours = new Decimal(Math.max(0, checkOutHours - otStart));
-    } else {
-      overtimeHours = new Decimal(Math.max(0, totalHours - expectedHours));
+      overtimeHours = new Decimal(Math.max(0, effectiveCheckOutHours - otStart));
     }
 
     return {
       workingHours,
       overtimeHours,
-      lateMinutes: Math.round(lateMinutes),
+      lateMinutes: evaluated.lateMinutes,
       earlyLeaveMinutes: Math.round(earlyLeaveMinutes),
       breakDuration: Math.round(breakDuration),
+      isHalfDayArrival: evaluated.isHalfDayArrival,
     };
   }
 
@@ -502,12 +810,49 @@ export class AttendanceService {
   }
 
   /**
-   * Format Date to HH:mm string
+   * Resolve configured business timezone (defaults to Asia/Karachi)
+   */
+  private getAppTimezone(): string {
+    return process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Karachi';
+  }
+
+  /**
+   * Format Date to HH:mm string in business timezone
    */
   private formatTime(date: Date): string {
-    const hours = date.getHours().toString().padStart(2, '0');
-    const minutes = date.getMinutes().toString().padStart(2, '0');
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: this.getAppTimezone(),
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const hours = parts.find((p) => p.type === 'hour')?.value ?? '00';
+    const minutes = parts.find((p) => p.type === 'minute')?.value ?? '00';
     return `${hours}:${minutes}`;
+  }
+
+  /**
+   * Return real server timestamp and normalized UTC-midnight calendar date
+   * computed in the business timezone so client clocks cannot spoof attendance times.
+   */
+  private getServerAttendanceDateAndTime(): { now: Date; date: Date } {
+    const now = new Date();
+    const dateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: this.getAppTimezone(),
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const date = new Date(`${dateStr}T00:00:00.000Z`);
+    return { now, date };
+  }
+
+  private mergeAttendanceNotes(
+    existingNotes?: string | null,
+    incomingNotes?: string,
+  ): string | undefined {
+    if (!incomingNotes) return existingNotes || undefined;
+    return existingNotes ? `${existingNotes} | ${incomingNotes}` : incomingNotes;
   }
 
   async create(
@@ -589,6 +934,7 @@ export class AttendanceService {
       let lateMinutes: number | null = null;
       let earlyLeaveMinutes: number | null = null;
       let breakDuration: number | null = null;
+      let resolvedStatus = body.status || 'present';
 
       // Calculate hours if both check-in and check-out are provided
       if (checkIn && checkOut) {
@@ -603,6 +949,27 @@ export class AttendanceService {
         lateMinutes = calculated.lateMinutes;
         earlyLeaveMinutes = calculated.earlyLeaveMinutes;
         breakDuration = calculated.breakDuration;
+        if (
+          calculated.isHalfDayArrival &&
+          (resolvedStatus === 'present' || resolvedStatus === 'late')
+        ) {
+          resolvedStatus = 'half-day';
+        }
+      } else if (checkIn) {
+        const policy = await this.getEffectivePolicyForDate(
+          body.employeeId,
+          date,
+        );
+        if (policy) {
+          const evaluated = this.evaluateCheckInPolicy(policy, date, checkIn);
+          lateMinutes = evaluated.lateMinutes;
+          if (
+            evaluated.isHalfDayArrival &&
+            (resolvedStatus === 'present' || resolvedStatus === 'late')
+          ) {
+            resolvedStatus = 'half-day';
+          }
+        }
       }
 
       const created = await this.prisma.attendance.create({
@@ -611,7 +978,7 @@ export class AttendanceService {
           date: date,
           checkIn: checkIn,
           checkOut: checkOut,
-          status: body.status || 'present',
+          status: resolvedStatus,
           isRemote: body.isRemote || false,
           location: body.location || null,
           latitude: body.latitude ? new Decimal(body.latitude) : null,
@@ -652,8 +1019,12 @@ export class AttendanceService {
       );
 
       // Apply sandwich rule if status is absent
-      const status = body.status || 'present';
-      await this.applySandwichRule(body.employeeId, date, status, ctx);
+      await this.applySandwichRule(body.employeeId, date, resolvedStatus, ctx);
+
+      // Send automatic HRMS notice on 3 late arrivals in the month
+      if (this.isLateRecord(created.status, created.lateMinutes)) {
+        await this.checkAndSendLateArrivalNotice(body.employeeId, date);
+      }
 
       return { status: true, data: created };
     } catch (error: any) {
@@ -788,25 +1159,10 @@ export class AttendanceService {
 
         // Check for Holiday (if not already leave)
         if (!isSpecialDay) {
-          const isHoliday = holidays.some((holiday) => {
-            const holidayStart = new Date(
-              new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
-            )
-              .toISOString()
-              .split('T')[0];
-            const holidayEnd = new Date(
-              new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
-            )
-              .toISOString()
-              .split('T')[0];
-            const checkDate = new Date(
-              currentDate.getTime() + 12 * 60 * 60 * 1000,
-            )
-              .toISOString()
-              .split('T')[0];
-
-            return checkDate >= holidayStart && checkDate <= holidayEnd;
-          });
+          const isHoliday = !!this.findHolidayForUtcDate(
+            holidays,
+            currentDate,
+          );
 
           if (isHoliday) {
             currentStatus = 'holiday';
@@ -814,9 +1170,28 @@ export class AttendanceService {
           }
         }
 
-        // Check for Weekend (if not already leave or holiday)
+        // Check for Weekend / Policy Off Day (if not already leave or holiday)
         if (!isSpecialDay) {
-          if (currentDate.getDay() === 0 || currentDate.getDay() === 6) {
+          const dayNames = [
+            'sunday',
+            'monday',
+            'tuesday',
+            'wednesday',
+            'thursday',
+            'friday',
+            'saturday',
+          ];
+          const dayName = dayNames[currentDate.getUTCDay()];
+          const dayPolicy = await this.getEffectivePolicyForDate(
+            body.employeeId,
+            currentDate,
+          );
+          const dayConfig = this.getDayOverrideConfig(dayPolicy, dayName);
+          const isOffDay = dayConfig
+            ? dayConfig.enabled === false || dayConfig.dayType === 'off'
+            : currentDate.getUTCDay() === 0 || currentDate.getUTCDay() === 6;
+
+          if (isOffDay) {
             currentStatus = 'weekend';
             isSpecialDay = true;
           }
@@ -953,6 +1328,120 @@ export class AttendanceService {
     }
   }
 
+  private toRadians(value: number): number {
+    return (value * Math.PI) / 180;
+  }
+
+  /**
+   * Calculate distance between two GPS coordinates in meters (Haversine formula)
+   */
+  private calculateDistanceMeters(
+    lat1: number,
+    lon1: number,
+    lat2: number,
+    lon2: number,
+  ): number {
+    const earthRadiusMeters = 6371e3;
+    const dLat = this.toRadians(lat2 - lat1);
+    const dLon = this.toRadians(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(this.toRadians(lat1)) *
+        Math.cos(this.toRadians(lat2)) *
+        Math.sin(dLon / 2) *
+        Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return earthRadiusMeters * c;
+  }
+
+  /**
+   * Validate employee GPS coordinates against assigned Location geofence when remote attendance is disabled
+   */
+  private async validateGeoFence(
+    employeeId: string,
+    latitude: unknown,
+    longitude: unknown,
+    action: 'check-in' | 'check-out',
+  ): Promise<{ valid: true } | { valid: false; message: string }> {
+    const employee = await this.prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: {
+        id: true,
+        allowRemoteAttendance: true,
+        location: {
+          select: {
+            id: true,
+            name: true,
+            latitude: true,
+            longitude: true,
+            geoFenceEnabled: true,
+            geoFenceRadius: true,
+          },
+        },
+      },
+    });
+
+    if (!employee) {
+      return { valid: false, message: 'Employee not found' };
+    }
+
+    if (employee.allowRemoteAttendance) {
+      return { valid: true };
+    }
+
+    const loc = employee.location;
+    if (!loc || !loc.geoFenceEnabled) {
+      return { valid: true };
+    }
+
+    if (
+      loc.latitude === null ||
+      loc.latitude === undefined ||
+      loc.longitude === null ||
+      loc.longitude === undefined
+    ) {
+      return {
+        valid: false,
+        message: `Geofence is enabled for ${loc.name}, but office coordinates are not configured.`,
+      };
+    }
+
+    const hasLat =
+      latitude !== undefined &&
+      latitude !== null &&
+      String(latitude).trim() !== '';
+    const hasLng =
+      longitude !== undefined &&
+      longitude !== null &&
+      String(longitude).trim() !== '';
+    const parsedLat = hasLat ? Number(latitude) : NaN;
+    const parsedLng = hasLng ? Number(longitude) : NaN;
+
+    if (!Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
+      return {
+        valid: false,
+        message: `GPS location (latitude & longitude) is required to ${action}.`,
+      };
+    }
+
+    const distanceMeters = this.calculateDistanceMeters(
+      parsedLat,
+      parsedLng,
+      Number(loc.latitude),
+      Number(loc.longitude),
+    );
+    const allowedRadius = loc.geoFenceRadius ?? 100;
+
+    if (distanceMeters > allowedRadius) {
+      return {
+        valid: false,
+        message: `You are outside the allowed ${loc.name} radius for ${action} (${Math.round(distanceMeters)}m away, max ${allowedRadius}m).`,
+      };
+    }
+
+    return { valid: true };
+  }
+
   async checkIn(
     body: {
       employeeId: string;
@@ -967,13 +1456,21 @@ export class AttendanceService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
-      const checkInDate = body.date ? new Date(body.date) : new Date();
-      const date = new Date(checkInDate.getTime() + 12 * 60 * 60 * 1000);
-      date.setUTCHours(0, 0, 0, 0);
+      const geoCheck = await this.validateGeoFence(
+        body.employeeId,
+        body.latitude,
+        body.longitude,
+        'check-in',
+      );
+      if (!geoCheck.valid) {
+        return {
+          status: false,
+          message: geoCheck.message,
+        };
+      }
 
-      const checkInTime = body.checkInTime
-        ? new Date(body.checkInTime)
-        : new Date();
+      // Always enforce server date and time; ignore any client-supplied date/checkInTime
+      const { now: checkInTime, date } = this.getServerAttendanceDateAndTime();
 
       const existing = await this.prisma.attendance.findUnique({
         where: {
@@ -985,22 +1482,26 @@ export class AttendanceService {
       });
 
       if (existing) {
+        if (existing.checkIn) {
+          return {
+            status: false,
+            message: 'Already checked in for today.',
+          };
+        }
+
         return this.update(
           existing.id,
           {
             checkIn: checkInTime,
             checkOut: existing.checkOut,
+            status: existing.status === 'absent' ? 'present' : existing.status,
             isRemote:
               body.isRemote !== undefined ? body.isRemote : existing.isRemote,
             location: body.location || existing.location || undefined,
             latitude: body.latitude !== undefined ? body.latitude : undefined,
             longitude:
               body.longitude !== undefined ? body.longitude : undefined,
-            notes: body.notes
-              ? existing.notes
-                ? `${existing.notes} | ${body.notes}`
-                : body.notes
-              : existing.notes || undefined,
+            notes: this.mergeAttendanceNotes(existing.notes, body.notes),
           },
           ctx,
         );
@@ -1041,13 +1542,8 @@ export class AttendanceService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
-      const checkOutDate = body.date ? new Date(body.date) : new Date();
-      const date = new Date(checkOutDate.getTime() + 12 * 60 * 60 * 1000);
-      date.setUTCHours(0, 0, 0, 0);
-
-      const checkOutTime = body.checkOutTime
-        ? new Date(body.checkOutTime)
-        : new Date();
+      // Always enforce server date and time; ignore any client-supplied date/checkOutTime
+      const { now: checkOutTime, date } = this.getServerAttendanceDateAndTime();
 
       const existing = await this.prisma.attendance.findUnique({
         where: {
@@ -1058,11 +1554,24 @@ export class AttendanceService {
         },
       });
 
-      if (!existing) {
+      if (!existing || !existing.checkIn) {
         return {
           status: false,
           message:
             'Check-in record not found for today. Please check in first.',
+        };
+      }
+
+      const geoCheck = await this.validateGeoFence(
+        body.employeeId,
+        body.latitude,
+        body.longitude,
+        'check-out',
+      );
+      if (!geoCheck.valid) {
+        return {
+          status: false,
+          message: geoCheck.message,
         };
       }
 
@@ -1074,11 +1583,7 @@ export class AttendanceService {
           location: body.location || existing.location || undefined,
           latitude: body.latitude !== undefined ? body.latitude : undefined,
           longitude: body.longitude !== undefined ? body.longitude : undefined,
-          notes: body.notes
-            ? existing.notes
-              ? `${existing.notes} | ${body.notes}`
-              : body.notes
-            : existing.notes || undefined,
+          notes: this.mergeAttendanceNotes(existing.notes, body.notes),
         },
         ctx,
       );
@@ -1107,7 +1612,7 @@ export class AttendanceService {
       status,
     });
 
-    const dayOfWeek = date.getDay(); // 0 = Sunday, 1 = Monday, 5 = Friday, 6 = Saturday
+    const dayOfWeek = date.getUTCDay(); // 0 = Sunday, 1 = Monday, 5 = Friday, 6 = Saturday
     console.log(
       '🔍 [SANDWICH RULE] Day of week:',
       dayOfWeek,
@@ -1250,7 +1755,7 @@ export class AttendanceService {
     date: Date,
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
-    const dayOfWeek = date.getDay();
+    const dayOfWeek = date.getUTCDay();
 
     // If this is Friday, check if the following Monday is already absent
     if (dayOfWeek === 5) {
@@ -1472,22 +1977,70 @@ export class AttendanceService {
       updateData.updatedById = ctx.userId;
 
       // Recalculate hours if check-in or check-out changed
+      const effectiveCheckIn =
+        updateData.checkIn !== undefined ? updateData.checkIn : existing.checkIn;
+      const effectiveCheckOut =
+        updateData.checkOut !== undefined
+          ? updateData.checkOut
+          : existing.checkOut;
+
       if (
         (body.checkIn !== undefined || body.checkOut !== undefined) &&
-        updateData.checkIn &&
-        updateData.checkOut
+        effectiveCheckIn &&
+        effectiveCheckOut
       ) {
         const calculated = await this.calculateOvertime(
           existing.employeeId,
           existing.date,
-          updateData.checkIn,
-          updateData.checkOut,
+          effectiveCheckIn,
+          effectiveCheckOut,
         );
         updateData.workingHours = calculated.workingHours;
         updateData.overtimeHours = calculated.overtimeHours;
         updateData.lateMinutes = calculated.lateMinutes;
         updateData.earlyLeaveMinutes = calculated.earlyLeaveMinutes;
         updateData.breakDuration = calculated.breakDuration;
+        const currentStatus = updateData.status ?? existing.status;
+        if (
+          calculated.isHalfDayArrival &&
+          (currentStatus === 'present' || currentStatus === 'late')
+        ) {
+          updateData.status = 'half-day';
+        }
+      } else if (body.checkIn !== undefined && effectiveCheckIn) {
+        if (body.checkOut === null) {
+          updateData.workingHours = null;
+          updateData.overtimeHours = null;
+          updateData.earlyLeaveMinutes = null;
+          updateData.breakDuration = null;
+        }
+        const policy = await this.getEffectivePolicyForDate(
+          existing.employeeId,
+          existing.date,
+        );
+        if (policy) {
+          const evaluated = this.evaluateCheckInPolicy(
+            policy,
+            existing.date,
+            effectiveCheckIn,
+          );
+          updateData.lateMinutes = evaluated.lateMinutes;
+          const currentStatus = updateData.status ?? existing.status;
+          if (
+            evaluated.isHalfDayArrival &&
+            (currentStatus === 'present' || currentStatus === 'late')
+          ) {
+            updateData.status = 'half-day';
+          }
+        }
+      } else if (body.checkIn === null || body.checkOut === null) {
+        if (body.checkIn === null) {
+          updateData.lateMinutes = null;
+        }
+        updateData.workingHours = null;
+        updateData.overtimeHours = null;
+        updateData.earlyLeaveMinutes = null;
+        updateData.breakDuration = null;
       }
 
       const updated = await this.prisma.attendance.update({
@@ -1510,6 +2063,14 @@ export class AttendanceService {
           existing.date,
           body.status,
           ctx,
+        );
+      }
+
+      // Send automatic HRMS notice if updated record brings employee to 3+ lates in the month
+      if (this.isLateRecord(updated.status, updated.lateMinutes)) {
+        await this.checkAndSendLateArrivalNotice(
+          existing.employeeId,
+          existing.date,
         );
       }
 
@@ -1865,10 +2426,15 @@ export class AttendanceService {
       const results: any[] = [];
       const errors: Array<{ row: Record<string, string>; error: string }> = [];
 
-      // Preload all employees (avoid N+1 queries in loop)
-      const allEmps = await this.prisma.employee.findMany({
-        select: { id: true, employeeId: true, joiningDate: true },
-      });
+      // Preload all employees and active holidays (avoid N+1 queries in loop)
+      const [allEmps, activeHolidays] = await Promise.all([
+        this.prisma.employee.findMany({
+          select: { id: true, employeeId: true, joiningDate: true },
+        }),
+        this.prisma.holiday.findMany({
+          where: { status: 'active' },
+        }),
+      ]);
       const employeeByCodeMap = new Map(
         allEmps.map((e) => [String(e.employeeId), e]),
       );
@@ -1896,16 +2462,16 @@ export class AttendanceService {
 
           // Parse date - support multiple column name formats
           const dateValue = record.DATE || record.Date || record.date;
-          const date = new Date(dateValue);
-          if (isNaN(date.getTime())) {
+          const parsedDate = new Date(dateValue);
+          if (isNaN(parsedDate.getTime())) {
             errors.push({
               row: record,
               error: `Invalid date format: ${dateValue}`,
             });
             continue;
           }
-          const targetDateStr = `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
-          date.setHours(0, 0, 0, 0);
+          const date = this.normalizeCalendarDate(parsedDate);
+          const targetDateStr = date.toISOString().split('T')[0];
 
           // Joining date guard
           if (employee.joiningDate) {
@@ -1994,14 +2560,8 @@ export class AttendanceService {
                   return isNaN(parsed.getTime()) ? undefined : parsed;
                 })()
               : undefined;
-          // Check if this date is a public holiday
-          const holiday = await this.prisma.holiday.findFirst({
-            where: {
-              dateFrom: { lte: date },
-              dateTo: { gte: date },
-              status: 'active',
-            },
-          });
+          // Check if this date is a public holiday (matched by UTC month-day)
+          const holiday = this.findHolidayForUtcDate(activeHolidays, date);
 
           // Check for date-based policy assignment first
           const dateStart = new Date(date);
@@ -2040,28 +2600,22 @@ export class AttendanceService {
             });
           }
 
-          let isWeeklyOff = false;
+          let isWeeklyOff = date.getUTCDay() === 0 || date.getUTCDay() === 6;
           if (policy) {
-            // Check dayOverrides for weekly off days (dayType === 'off')
-            if (
-              policy.dayOverrides &&
-              typeof policy.dayOverrides === 'object'
-            ) {
-              const dayNames = [
-                'sunday',
-                'monday',
-                'tuesday',
-                'wednesday',
-                'thursday',
-                'friday',
-                'saturday',
-              ];
-              const dayName = dayNames[date.getDay()];
-              const overrides = policy.dayOverrides as Record<string, any>;
-              const dayConfig = overrides[dayName];
-              if (dayConfig && dayConfig.dayType === 'off') {
-                isWeeklyOff = true;
-              }
+            const dayNames = [
+              'sunday',
+              'monday',
+              'tuesday',
+              'wednesday',
+              'thursday',
+              'friday',
+              'saturday',
+            ];
+            const dayName = dayNames[date.getUTCDay()];
+            const dayConfig = this.getDayOverrideConfig(policy, dayName);
+            if (dayConfig) {
+              isWeeklyOff =
+                dayConfig.enabled === false || dayConfig.dayType === 'off';
             }
           }
 
@@ -2088,12 +2642,31 @@ export class AttendanceService {
             earlyLeaveMinutes = calculated.earlyLeaveMinutes;
             breakDuration = calculated.breakDuration;
 
-            // If on holiday/weekly off, all hours are overtime
+            // If on holiday/weekly off, count all working hours as overtime only if gazzetedOvertimeRate is configured
             if (isOnHolidayOrOff) {
-              overtimeHours = workingHours;
+              overtimeHours =
+                policy?.gazzetedOvertimeRate &&
+                Number(policy.gazzetedOvertimeRate) > 0
+                  ? workingHours
+                  : new Decimal(0);
               status = 'present'; // They worked on their off day
             } else {
               overtimeHours = calculated.overtimeHours;
+              if (
+                calculated.isHalfDayArrival &&
+                (status === 'present' || status === 'late')
+              ) {
+                status = 'half-day';
+              }
+            }
+          } else if (checkIn && !isOnHolidayOrOff && policy) {
+            const evaluated = this.evaluateCheckInPolicy(policy, date, checkIn);
+            lateMinutes = evaluated.lateMinutes;
+            if (
+              evaluated.isHalfDayArrival &&
+              (status === 'present' || status === 'late')
+            ) {
+              status = 'half-day';
             }
           }
 
@@ -2174,6 +2747,19 @@ export class AttendanceService {
           results.push(upserted);
         } catch (error: any) {
           errors.push({ row: record, error: error.message });
+        }
+      }
+
+      // Send automatic 3-late-arrival notices for affected employee+months
+      const lateCheckKeys = new Set<string>();
+      for (const att of results) {
+        if (this.isLateRecord(att.status, att.lateMinutes)) {
+          const d = new Date(att.date);
+          const key = `${att.employeeId}|${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+          if (!lateCheckKeys.has(key)) {
+            lateCheckKeys.add(key);
+            await this.checkAndSendLateArrivalNotice(att.employeeId, d);
+          }
         }
       }
 
@@ -2812,6 +3398,17 @@ export class AttendanceService {
   }
 
   /**
+   * Format Date to 12-hour hh:mm AM/PM string
+   */
+  private formatTime12Hour(date: Date): string {
+    const totalHours = date.getHours();
+    const period = totalHours >= 12 ? 'PM' : 'AM';
+    const hours12 = (totalHours % 12 || 12).toString().padStart(2, '0');
+    const minutes = date.getMinutes().toString().padStart(2, '0');
+    return `${hours12}:${minutes} ${period}`;
+  }
+
+  /**
    * Get monthly summary of attendance for a specific employee
    * Grouped by months with present days, absent days, late arrivals, and detailed records
    */
@@ -2941,7 +3538,9 @@ export class AttendanceService {
           records: Array<{
             date: string;
             status: string;
+            isCheckedIn: boolean;
             checkIn: Date | null;
+            checkInTime: string | null;
             checkOut: Date | null;
             lateMinutes: number | null;
             workingHours: string | null;
@@ -3035,10 +3634,17 @@ export class AttendanceService {
           }
         }
 
+        const isCheckedIn = Boolean(checkInVal);
+        const checkInTimeVal = checkInVal
+          ? this.formatTime12Hour(new Date(checkInVal))
+          : null;
+
         monthBucket.records.push({
           date: dateKey,
           status: finalStatus,
+          isCheckedIn,
           checkIn: checkInVal,
+          checkInTime: checkInTimeVal,
           checkOut: checkOutVal,
           lateMinutes: lateMinVal,
           workingHours: workHoursVal,

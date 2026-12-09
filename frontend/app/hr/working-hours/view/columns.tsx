@@ -230,25 +230,7 @@ const convertGroupedToIndividual = (
     dayType: "full" | "half" | "custom";
   };
 } => {
-  if (!dayOverrides) {
-    return {
-      monday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      tuesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      wednesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      thursday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      friday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      saturday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-      sunday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
-    };
-  }
-
-  // If it's already in individual format (object), return as is
-  if (!Array.isArray(dayOverrides)) {
-    return dayOverrides;
-  }
-
-  // Convert grouped array to individual format
-  const result: {
+  const defaultDays: {
     [key: string]: {
       enabled: boolean;
       overrideHours: boolean;
@@ -259,7 +241,27 @@ const convertGroupedToIndividual = (
       endBreakTime: string;
       dayType: "full" | "half" | "custom";
     };
-  } = {};
+  } = {
+    monday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    tuesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    wednesday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    thursday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    friday: { enabled: true, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    saturday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+    sunday: { enabled: false, overrideHours: false, startTime: "", endTime: "", overrideBreak: false, startBreakTime: "", endBreakTime: "", dayType: "full" },
+  };
+
+  if (!dayOverrides) {
+    return defaultDays;
+  }
+
+  // If it's already in individual format (object), merge over defaults
+  if (!Array.isArray(dayOverrides)) {
+    return { ...defaultDays, ...dayOverrides };
+  }
+
+  // Convert grouped array to individual format
+  const result = { ...defaultDays };
 
   dayOverrides.forEach((group) => {
     group.days.forEach((dayKey) => {
@@ -550,52 +552,46 @@ function RowActions({ row }: RowActionsProps) {
     { key: "sunday", label: "Sunday" },
   ];
 
-  const initializeDayOverrides = () => {
-    return convertGroupedToIndividual(policy.dayOverrides);
+  const buildInitialEditData = (p: WorkingHoursPolicyRow) => {
+    const hasShortDay = p.shortDayMins !== null && p.shortDayMins !== undefined && p.shortDayMins > 0;
+    const shortDayIsHours = hasShortDay && p.shortDayMins! % 60 === 0;
+    const formatRate = (rate?: number | null) => {
+      if (rate === null || rate === undefined) return "";
+      const num = Number(rate);
+      return !isNaN(num) && num > 0 ? num.toString() : "";
+    };
+
+    return {
+      name: p.name,
+      startWorkingHours: p.startWorkingHours,
+      endWorkingHours: p.endWorkingHours,
+      shortDayUnit: (shortDayIsHours ? "hours" : "mins") as "hours" | "mins",
+      shortDayValue: hasShortDay
+        ? (shortDayIsHours ? p.shortDayMins! / 60 : p.shortDayMins!).toString()
+        : "",
+      startBreakTime: p.startBreakTime || "",
+      endBreakTime: p.endBreakTime || "",
+      halfDayStartTime: p.halfDayStartTime || "",
+      lateStartTime: p.lateStartTime || "",
+      lateDeductionType: p.lateDeductionType || "",
+      applyDeductionAfterLates: p.applyDeductionAfterLates?.toString() || "",
+      lateDeductionPercent: p.lateDeductionPercent?.toString() || "",
+      monthlyRequiredHours: p.monthlyRequiredHours?.toString() || "",
+      halfDayDeductionType: p.halfDayDeductionType || "",
+      applyDeductionAfterHalfDays: p.applyDeductionAfterHalfDays?.toString() || "",
+      halfDayDeductionAmount: p.halfDayDeductionAmount?.toString() || "",
+      shortDayDeductionType: p.shortDayDeductionType || "",
+      applyDeductionAfterShortDays: p.applyDeductionAfterShortDays?.toString() || "",
+      shortDayDeductionAmount: p.shortDayDeductionAmount?.toString() || "",
+      overtimeRate: formatRate(p.overtimeRate),
+      gazzetedOvertimeRate: formatRate(p.gazzetedOvertimeRate),
+      otStartsAt: p.otStartsAt || "",
+      status: p.status,
+      dayOverrides: convertGroupedToIndividual(p.dayOverrides),
+    };
   };
 
-  const [editData, setEditData] = useState({
-    name: policy.name,
-    startWorkingHours: policy.startWorkingHours,
-    endWorkingHours: policy.endWorkingHours,
-    shortDayUnit: "mins" as "hours" | "mins",
-    shortDayValue: policy.shortDayMins ? policy.shortDayMins.toString() : "",
-    startBreakTime: policy.startBreakTime || "",
-    endBreakTime: policy.endBreakTime || "",
-    halfDayStartTime: policy.halfDayStartTime || "",
-    lateStartTime: policy.lateStartTime || "",
-    lateDeductionType: policy.lateDeductionType || "",
-    applyDeductionAfterLates: policy.applyDeductionAfterLates?.toString() || "",
-    lateDeductionPercent: policy.lateDeductionPercent?.toString() || "",
-    halfDayDeductionType: policy.halfDayDeductionType || "",
-    applyDeductionAfterHalfDays: policy.applyDeductionAfterHalfDays?.toString() || "",
-    halfDayDeductionAmount: policy.halfDayDeductionAmount?.toString() || "",
-    shortDayDeductionType: policy.shortDayDeductionType || "",
-    applyDeductionAfterShortDays: policy.applyDeductionAfterShortDays?.toString() || "",
-    shortDayDeductionAmount: policy.shortDayDeductionAmount?.toString() || "",
-    overtimeRate: policy.overtimeRate?.toString() || "",
-    gazzetedOvertimeRate: policy.gazzetedOvertimeRate?.toString() || "",
-    status: policy.status,
-    dayOverrides: initializeDayOverrides(),
-  });
-
-  useEffect(() => {
-    if (policy.shortDayMins) {
-      if (policy.shortDayMins % 60 === 0) {
-        setEditData(prev => ({
-          ...prev,
-          shortDayUnit: "hours",
-          shortDayValue: (policy.shortDayMins! / 60).toString(),
-        }));
-      } else {
-        setEditData(prev => ({
-          ...prev,
-          shortDayUnit: "mins",
-          shortDayValue: policy.shortDayMins!.toString(),
-        }));
-      }
-    }
-  }, [policy.shortDayMins]);
+  const [editData, setEditData] = useState(() => buildInitialEditData(policy));
 
   const calculateShortDayMins = (): number | null => {
     if (!editData.shortDayValue) return null;
@@ -659,8 +655,22 @@ function RowActions({ row }: RowActionsProps) {
         halfDayStartTime: editData.halfDayStartTime || null,
         lateStartTime: editData.lateStartTime || null,
         lateDeductionType: editData.lateDeductionType || null,
-        applyDeductionAfterLates: editData.applyDeductionAfterLates ? parseInt(editData.applyDeductionAfterLates) : null,
-        lateDeductionPercent: editData.lateDeductionPercent ? parseFloat(editData.lateDeductionPercent) : null,
+        applyDeductionAfterLates:
+          editData.lateDeductionType === "monthly-hours"
+            ? null
+            : editData.applyDeductionAfterLates
+              ? parseInt(editData.applyDeductionAfterLates)
+              : null,
+        lateDeductionPercent:
+          editData.lateDeductionType === "monthly-hours"
+            ? null
+            : editData.lateDeductionPercent
+              ? parseFloat(editData.lateDeductionPercent)
+              : null,
+        monthlyRequiredHours:
+          editData.lateDeductionType === "monthly-hours" && editData.monthlyRequiredHours
+            ? parseFloat(editData.monthlyRequiredHours)
+            : null,
         halfDayDeductionType: editData.halfDayDeductionType || null,
         applyDeductionAfterHalfDays: editData.applyDeductionAfterHalfDays ? parseInt(editData.applyDeductionAfterHalfDays) : null,
         halfDayDeductionAmount: editData.halfDayDeductionAmount ? parseFloat(editData.halfDayDeductionAmount) : null,
@@ -669,6 +679,7 @@ function RowActions({ row }: RowActionsProps) {
         shortDayDeductionAmount: editData.shortDayDeductionAmount ? parseFloat(editData.shortDayDeductionAmount) : null,
         overtimeRate: editData.overtimeRate && editData.overtimeRate !== "0" ? parseFloat(editData.overtimeRate) : null,
         gazzetedOvertimeRate: editData.gazzetedOvertimeRate && editData.gazzetedOvertimeRate !== "0" ? parseFloat(editData.gazzetedOvertimeRate) : null,
+        otStartsAt: editData.otStartsAt || null,
         status: editData.status,
         dayOverrides: groupDayOverrides(editData.dayOverrides, daysOfWeek),
       });
@@ -736,7 +747,12 @@ function RowActions({ row }: RowActionsProps) {
             View
           </DropdownMenuItem>
           {hasPermission("hr.working-hour-policy.update") && (
-            <DropdownMenuItem onClick={() => setEditDialog(true)}>
+            <DropdownMenuItem
+              onClick={() => {
+                setEditData(buildInitialEditData(policy));
+                setEditDialog(true);
+              }}
+            >
               <Pencil className="h-4 w-4 mr-2" />
               Edit
             </DropdownMenuItem>
@@ -862,27 +878,21 @@ function RowActions({ row }: RowActionsProps) {
                   </div>
                 </div>
                 <div className="space-y-2">
-                  <Label>Start Break Time</Label>
-                  <TimePicker
-                    value={editData.startBreakTime}
-                    onChange={(value) =>
-                      setEditData({ ...editData, startBreakTime: value })
-                    }
-                    disabled={isPending}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>End Break Time</Label>
-                  <TimePicker
-                    value={editData.endBreakTime}
-                    onChange={(value) =>
-                      setEditData({ ...editData, endBreakTime: value })
-                    }
-                    disabled={isPending}
-                  />
-                </div>
-                <div className="space-y-2">
-                  <Label>Half Day Start Time</Label>
+                  <div className="flex items-center justify-between">
+                    <Label>Arrival Half-Day Time</Label>
+                    {editData.halfDayStartTime && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditData({ ...editData, halfDayStartTime: "" })
+                        }
+                        className="text-xs text-muted-foreground hover:text-foreground"
+                        disabled={isPending}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                   <TimePicker
                     value={editData.halfDayStartTime}
                     onChange={(value) =>
@@ -890,9 +900,26 @@ function RowActions({ row }: RowActionsProps) {
                     }
                     disabled={isPending}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Optional: e.g. 12:00 PM — arrival after this time marks Half Day.
+                  </p>
                 </div>
                 <div className="space-y-2">
-                  <Label>Late Start Time</Label>
+                  <div className="flex items-center justify-between">
+                    <Label>Late Start Time</Label>
+                    {editData.lateStartTime && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditData({ ...editData, lateStartTime: "" })
+                        }
+                        className="text-xs text-muted-foreground hover:text-foreground"
+                        disabled={isPending}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
                   <TimePicker
                     value={editData.lateStartTime}
                     onChange={(value) =>
@@ -900,6 +927,9 @@ function RowActions({ row }: RowActionsProps) {
                     }
                     disabled={isPending}
                   />
+                  <p className="text-xs text-muted-foreground">
+                    Optional: grace cutoff after which arrival counts as Late.
+                  </p>
                 </div>
               </div>
             </div>
@@ -1155,58 +1185,128 @@ function RowActions({ row }: RowActionsProps) {
             {/* Deductions */}
             <div className="space-y-4">
               <h3 className="text-lg font-semibold">Deductions</h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 border rounded-lg">
-                <div className="space-y-2">
-                  <Label>Late Deduction Type</Label>
-                  <Select
-                    value={editData.lateDeductionType || undefined}
-                    onValueChange={(value) =>
-                      setEditData({ ...editData, lateDeductionType: value })
-                    }
-                    disabled={isPending}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select Deduction Type" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="percentage">Deduct as Percentage</SelectItem>
-                    </SelectContent>
-                  </Select>
+              <div className="p-4 border rounded-lg space-y-3">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <Label>Late / Shortfall Deduction Type</Label>
+                    <Select
+                      value={editData.lateDeductionType || undefined}
+                      onValueChange={(value) => {
+                        if (value === "__none__") {
+                          setEditData({
+                            ...editData,
+                            lateDeductionType: "",
+                            lateDeductionPercent: "",
+                            applyDeductionAfterLates: "",
+                            monthlyRequiredHours: "",
+                          });
+                        } else {
+                          setEditData({
+                            ...editData,
+                            lateDeductionType: value,
+                            lateDeductionPercent:
+                              value === "every-3-lates" && !editData.lateDeductionPercent
+                                ? "100"
+                                : value === "monthly-hours"
+                                  ? ""
+                                  : editData.lateDeductionPercent,
+                            applyDeductionAfterLates:
+                              value === "monthly-hours"
+                                ? ""
+                                : editData.applyDeductionAfterLates,
+                          });
+                        }
+                      }}
+                      disabled={isPending}
+                    >
+                      <SelectTrigger>
+                        <SelectValue placeholder="Select Deduction Type" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">Select Deduction Type</SelectItem>
+                        <SelectItem value="percentage">Deduct as Percentage (Per Late)</SelectItem>
+                        <SelectItem value="every-3-lates">1 Day Salary Every 3 Lates</SelectItem>
+                        <SelectItem value="monthly-hours">Monthly Working Hours Shortfall</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {editData.lateDeductionType === "monthly-hours" ? (
+                    <div className="space-y-2 md:col-span-2">
+                      <Label>Required Monthly Hours (Optional)</Label>
+                      <Input
+                        type="number"
+                        step="0.5"
+                        min="0"
+                        placeholder="Leave blank for Auto (Shift Hours × Working Days)"
+                        value={editData.monthlyRequiredHours}
+                        onChange={(e) =>
+                          setEditData({ ...editData, monthlyRequiredHours: e.target.value })
+                        }
+                        disabled={isPending}
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div className="space-y-2">
+                        <Label>Apply Deduction After (Number of Lates)</Label>
+                        <Select
+                          value={editData.applyDeductionAfterLates || undefined}
+                          onValueChange={(value) =>
+                            setEditData({ ...editData, applyDeductionAfterLates: value })
+                          }
+                          disabled={isPending}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Select" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="0">None (Count from 1st Late)</SelectItem>
+                            {[1, 2, 3, 4, 5].map((num) => (
+                              <SelectItem key={num} value={num.toString()}>
+                                After {num} Late{num > 1 ? "s" : ""}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-2">
+                        <Label>
+                          {editData.lateDeductionType === "every-3-lates"
+                            ? "Deduction Percent (Per 3 Lates)"
+                            : "Late Deduction Percent"}
+                        </Label>
+                        <Input
+                          type="number"
+                          step="0.01"
+                          placeholder={
+                            editData.lateDeductionType === "every-3-lates"
+                              ? "100 = 1 day salary"
+                              : "Enter percentage"
+                          }
+                          value={editData.lateDeductionPercent}
+                          onChange={(e) =>
+                            setEditData({ ...editData, lateDeductionPercent: e.target.value })
+                          }
+                          disabled={isPending || !editData.lateDeductionType}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
-                <div className="space-y-2">
-                  <Label>Apply Deduction After (Number of Lates)</Label>
-                  <Select
-                    value={editData.applyDeductionAfterLates || undefined}
-                    onValueChange={(value) =>
-                      setEditData({ ...editData, applyDeductionAfterLates: value })
-                    }
-                    disabled={isPending}
-                  >
-                    <SelectTrigger>
-                      <SelectValue placeholder="Select" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {[1, 2, 3, 4, 5].map((num) => (
-                        <SelectItem key={num} value={num.toString()}>
-                          After {num} Late{num > 1 ? "s" : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-2">
-                  <Label>Late Deduction Percent</Label>
-                  <Input
-                    type="number"
-                    step="0.01"
-                    placeholder="Enter percentage"
-                    value={editData.lateDeductionPercent}
-                    onChange={(e) =>
-                      setEditData({ ...editData, lateDeductionPercent: e.target.value })
-                    }
-                    disabled={isPending || !editData.lateDeductionType}
-                  />
-                </div>
+                {editData.lateDeductionType === "every-3-lates" && (
+                  <p className="text-xs text-muted-foreground">
+                    {editData.applyDeductionAfterLates && parseInt(editData.applyDeductionAfterLates) > 0
+                      ? `First ${editData.applyDeductionAfterLates} late${parseInt(editData.applyDeductionAfterLates) > 1 ? "s" : ""} exempted; then ${editData.lateDeductionPercent || "100"}% of 1 day salary deducted for every 3 lates after that.`
+                      : `Deducts ${editData.lateDeductionPercent || "100"}% of 1 day salary on every 3 lates (3rd, 6th, 9th...).`}
+                  </p>
+                )}
+                {editData.lateDeductionType === "monthly-hours" && (
+                  <p className="text-xs text-muted-foreground">
+                    {editData.monthlyRequiredHours
+                      ? `Requires ${editData.monthlyRequiredHours} working hours/month (adjusted for paid leaves, absents & mid-month joining). Short hours are deducted at the shift hourly rate, and extra hours above required hours count as overtime (when Overtime Rate is set).`
+                      : "Auto-calculates required monthly hours from daily shift hours × working days. Short hours are deducted at the shift hourly rate, and extra hours count as overtime (when Overtime Rate is set)."}
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4 border rounded-lg">
@@ -1214,15 +1314,25 @@ function RowActions({ row }: RowActionsProps) {
                   <Label>Half-Day Deduction Type</Label>
                   <Select
                     value={editData.halfDayDeductionType || undefined}
-                    onValueChange={(value) =>
-                      setEditData({ ...editData, halfDayDeductionType: value })
-                    }
+                    onValueChange={(value) => {
+                      if (value === "__none__") {
+                        setEditData({
+                          ...editData,
+                          halfDayDeductionType: "",
+                          halfDayDeductionAmount: "",
+                          applyDeductionAfterHalfDays: "",
+                        });
+                      } else {
+                        setEditData({ ...editData, halfDayDeductionType: value });
+                      }
+                    }}
                     disabled={isPending}
                   >
                     <SelectTrigger>
                       <SelectValue placeholder="Select Deduction Type" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__none__">Select Deduction Type</SelectItem>
                       <SelectItem value="percentage">Deduct as Percentage</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1240,6 +1350,7 @@ function RowActions({ row }: RowActionsProps) {
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="0">None (From 1st Half-Day)</SelectItem>
                       {[1, 2, 3, 4, 5].map((num) => (
                         <SelectItem key={num} value={num.toString()}>
                           After {num} Half-Day{num > 1 ? "s" : ""}
@@ -1268,15 +1379,25 @@ function RowActions({ row }: RowActionsProps) {
                   <Label>Short-Day Deduction Type</Label>
                   <Select
                     value={editData.shortDayDeductionType || undefined}
-                    onValueChange={(value) =>
-                      setEditData({ ...editData, shortDayDeductionType: value })
-                    }
+                    onValueChange={(value) => {
+                      if (value === "__none__") {
+                        setEditData({
+                          ...editData,
+                          shortDayDeductionType: "",
+                          shortDayDeductionAmount: "",
+                          applyDeductionAfterShortDays: "",
+                        });
+                      } else {
+                        setEditData({ ...editData, shortDayDeductionType: value });
+                      }
+                    }}
                     disabled={isPending}
                   >
                     <SelectTrigger>
                       <SelectValue placeholder="Select Deduction Type" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="__none__">Select Deduction Type</SelectItem>
                       <SelectItem value="percentage">Deduct as Percentage</SelectItem>
                     </SelectContent>
                   </Select>
@@ -1294,6 +1415,7 @@ function RowActions({ row }: RowActionsProps) {
                       <SelectValue placeholder="Select" />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="0">None (From 1st Short-Day)</SelectItem>
                       {[1, 2, 3, 4, 5].map((num) => (
                         <SelectItem key={num} value={num.toString()}>
                           After {num} Short-Day{num > 1 ? "s" : ""}
@@ -1321,7 +1443,7 @@ function RowActions({ row }: RowActionsProps) {
             {/* Overtime Rates */}
             <div className="space-y-4">
               <h3 className="text-lg font-semibold">Overtime Rates</h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="space-y-2">
                   <Label>Overtime Rate</Label>
                   <Select
@@ -1342,6 +1464,9 @@ function RowActions({ row }: RowActionsProps) {
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Leave empty or None if regular overtime should not be counted.
+                  </p>
                 </div>
                 <div className="space-y-2">
                   <Label>Gazzeted Overtime Rate</Label>
@@ -1363,6 +1488,34 @@ function RowActions({ row }: RowActionsProps) {
                       ))}
                     </SelectContent>
                   </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Leave empty or None if holiday/off-day overtime should not be counted.
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Label>Overtime Starts At</Label>
+                    {editData.otStartsAt && (
+                      <button
+                        type="button"
+                        onClick={() => setEditData({ ...editData, otStartsAt: "" })}
+                        className="text-xs text-muted-foreground hover:text-foreground"
+                        disabled={isPending}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                  <TimePicker
+                    value={editData.otStartsAt}
+                    onChange={(value) =>
+                      setEditData({ ...editData, otStartsAt: value })
+                    }
+                    disabled={isPending}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Optional: e.g. 06:00 PM for 9 AM–5 PM shift. Leave empty if overtime should not be counted.
+                  </p>
                 </div>
               </div>
             </div>
@@ -1477,7 +1630,7 @@ function RowActions({ row }: RowActionsProps) {
                     <p className="font-medium">{viewPolicy.shortDayMins || "N/A"}</p>
                   </div>
                   <div>
-                    <Label className="text-sm text-muted-foreground">Half Day Start Time</Label>
+                    <Label className="text-sm text-muted-foreground">Arrival Half-Day Time</Label>
                     <p className="font-medium">{formatTimeForDisplay(viewPolicy.halfDayStartTime || "", true)}</p>
                   </div>
                   <div>
@@ -1610,22 +1763,47 @@ function RowActions({ row }: RowActionsProps) {
                 <h3 className="text-lg font-semibold">Deductions</h3>
                 {viewPolicy.lateDeductionType && (
                   <div className="p-4 border rounded-lg">
-                    <h4 className="font-medium mb-3">Late Deduction</h4>
+                    <h4 className="font-medium mb-3">
+                      {viewPolicy.lateDeductionType === "monthly-hours"
+                        ? "Monthly Working Hours Shortfall Deduction"
+                        : "Late Deduction"}
+                    </h4>
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-sm">
                       <div>
                         <Label className="text-xs text-muted-foreground">Type</Label>
-                        <p className="font-medium capitalize">{viewPolicy.lateDeductionType}</p>
-                      </div>
-                      <div>
-                        <Label className="text-xs text-muted-foreground">Apply After</Label>
-                        <p className="font-medium">
-                          {viewPolicy.applyDeductionAfterLates} Late{viewPolicy.applyDeductionAfterLates !== 1 ? "s" : ""}
+                        <p className="font-medium capitalize">
+                          {viewPolicy.lateDeductionType === "every-3-lates"
+                            ? "1 Day Salary Every 3 Lates"
+                            : viewPolicy.lateDeductionType === "monthly-hours"
+                              ? "Monthly Working Hours Shortfall"
+                              : viewPolicy.lateDeductionType}
                         </p>
                       </div>
-                      <div>
-                        <Label className="text-xs text-muted-foreground">Percentage</Label>
-                        <p className="font-medium">{viewPolicy.lateDeductionPercent}%</p>
-                      </div>
+                      {viewPolicy.lateDeductionType === "monthly-hours" ? (
+                        <div className="md:col-span-2">
+                          <Label className="text-xs text-muted-foreground">Required Monthly Hours</Label>
+                          <p className="font-medium">
+                            {viewPolicy.monthlyRequiredHours
+                              ? `${viewPolicy.monthlyRequiredHours} hours/month`
+                              : "Auto (Daily Shift Hours × Working Days)"}
+                          </p>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <Label className="text-xs text-muted-foreground">Apply After</Label>
+                            <p className="font-medium">
+                              {viewPolicy.applyDeductionAfterLates
+                                ? `${viewPolicy.applyDeductionAfterLates} Late${viewPolicy.applyDeductionAfterLates !== 1 ? "s" : ""}`
+                                : "None (From 1st Late)"}
+                            </p>
+                          </div>
+                          <div>
+                            <Label className="text-xs text-muted-foreground">Percentage</Label>
+                            <p className="font-medium">{viewPolicy.lateDeductionPercent}%</p>
+                          </div>
+                        </>
+                      )}
                     </div>
                   </div>
                 )}
@@ -1640,7 +1818,9 @@ function RowActions({ row }: RowActionsProps) {
                       <div>
                         <Label className="text-xs text-muted-foreground">Apply After</Label>
                         <p className="font-medium">
-                          {viewPolicy.applyDeductionAfterHalfDays} Half-Day{viewPolicy.applyDeductionAfterHalfDays !== 1 ? "s" : ""}
+                          {viewPolicy.applyDeductionAfterHalfDays && viewPolicy.applyDeductionAfterHalfDays > 0
+                            ? `${viewPolicy.applyDeductionAfterHalfDays} Half-Day${viewPolicy.applyDeductionAfterHalfDays !== 1 ? "s" : ""}`
+                            : "None (From 1st Half-Day)"}
                         </p>
                       </div>
                       <div>
@@ -1661,7 +1841,9 @@ function RowActions({ row }: RowActionsProps) {
                       <div>
                         <Label className="text-xs text-muted-foreground">Apply After</Label>
                         <p className="font-medium">
-                          {viewPolicy.applyDeductionAfterShortDays} Short-Day{viewPolicy.applyDeductionAfterShortDays !== 1 ? "s" : ""}
+                          {viewPolicy.applyDeductionAfterShortDays && viewPolicy.applyDeductionAfterShortDays > 0
+                            ? `${viewPolicy.applyDeductionAfterShortDays} Short-Day${viewPolicy.applyDeductionAfterShortDays !== 1 ? "s" : ""}`
+                            : "None (From 1st Short-Day)"}
                         </p>
                       </div>
                       <div>
@@ -1683,7 +1865,7 @@ function RowActions({ row }: RowActionsProps) {
               {/* Overtime Rates */}
               <div className="space-y-4">
                 <h3 className="text-lg font-semibold">Overtime Rates</h3>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <Label className="text-sm text-muted-foreground">Overtime Rate</Label>
                     <p className="font-medium">
@@ -1694,6 +1876,12 @@ function RowActions({ row }: RowActionsProps) {
                     <Label className="text-sm text-muted-foreground">Gazzeted Overtime Rate</Label>
                     <p className="font-medium">
                       {viewPolicy.gazzetedOvertimeRate ? `x${viewPolicy.gazzetedOvertimeRate}` : "None"}
+                    </p>
+                  </div>
+                  <div>
+                    <Label className="text-sm text-muted-foreground">Overtime Starts At</Label>
+                    <p className="font-medium">
+                      {formatTimeForDisplay(viewPolicy.otStartsAt || "", true)}
                     </p>
                   </div>
                 </div>

@@ -56,6 +56,7 @@ export class WorkingHoursPolicyService {
           lateDeductionType: body.lateDeductionType ?? null,
           applyDeductionAfterLates: body.applyDeductionAfterLates ?? null,
           lateDeductionPercent: body.lateDeductionPercent ?? null,
+          monthlyRequiredHours: body.monthlyRequiredHours ?? null,
           halfDayDeductionType: body.halfDayDeductionType ?? null,
           applyDeductionAfterHalfDays: body.applyDeductionAfterHalfDays ?? null,
           halfDayDeductionAmount: body.halfDayDeductionAmount ?? null,
@@ -65,6 +66,7 @@ export class WorkingHoursPolicyService {
           shortDayDeductionAmount: body.shortDayDeductionAmount ?? null,
           overtimeRate: body.overtimeRate ?? null,
           gazzetedOvertimeRate: body.gazzetedOvertimeRate ?? null,
+          otStartsAt: body.otStartsAt ?? null,
           dayOverrides: body.dayOverrides ?? null,
           status: body.status ?? 'active',
           isDefault: body.isDefault ?? false,
@@ -107,7 +109,10 @@ export class WorkingHoursPolicyService {
       );
       return {
         status: false,
-        message: 'Failed to create working hours policy',
+        message:
+          error?.code === 'P2002'
+            ? 'A working hours policy with this name already exists'
+            : 'Failed to create working hours policy',
       };
     }
   }
@@ -172,6 +177,10 @@ export class WorkingHoursPolicyService {
             body.lateDeductionPercent !== undefined
               ? body.lateDeductionPercent
               : existing.lateDeductionPercent,
+          monthlyRequiredHours:
+            body.monthlyRequiredHours !== undefined
+              ? body.monthlyRequiredHours
+              : existing.monthlyRequiredHours,
           halfDayDeductionType:
             body.halfDayDeductionType !== undefined
               ? body.halfDayDeductionType
@@ -204,6 +213,10 @@ export class WorkingHoursPolicyService {
             body.gazzetedOvertimeRate !== undefined
               ? body.gazzetedOvertimeRate
               : existing.gazzetedOvertimeRate,
+          otStartsAt:
+            body.otStartsAt !== undefined
+              ? body.otStartsAt
+              : existing.otStartsAt,
           dayOverrides:
             body.dayOverrides !== undefined
               ? body.dayOverrides
@@ -251,7 +264,10 @@ export class WorkingHoursPolicyService {
       );
       return {
         status: false,
-        message: 'Failed to update working hours policy',
+        message:
+          error?.code === 'P2002'
+            ? 'A working hours policy with this name already exists'
+            : 'Failed to update working hours policy',
       };
     }
   }
@@ -476,6 +492,257 @@ export class WorkingHoursPolicyService {
     };
   }
 
+  private normalizeDateRange(
+    startInput: string | Date,
+    endInput: string | Date,
+  ): { startDate: Date; endDate: Date } | null {
+    const parsedStart = new Date(startInput);
+    const parsedEnd = new Date(endInput);
+    if (
+      Number.isNaN(parsedStart.getTime()) ||
+      Number.isNaN(parsedEnd.getTime())
+    ) {
+      return null;
+    }
+    const startDate = new Date(parsedStart.getTime() + 12 * 60 * 60 * 1000);
+    const endDate = new Date(parsedEnd.getTime() + 12 * 60 * 60 * 1000);
+    startDate.setUTCHours(0, 0, 0, 0);
+    endDate.setUTCHours(23, 59, 59, 999);
+    return { startDate, endDate };
+  }
+
+  private buildOverlapConditions(startDate: Date, endDate: Date) {
+    return [
+      {
+        AND: [{ startDate: { lte: startDate } }, { endDate: { gte: startDate } }],
+      },
+      {
+        AND: [{ startDate: { lte: endDate } }, { endDate: { gte: endDate } }],
+      },
+      {
+        AND: [{ startDate: { gte: startDate } }, { endDate: { lte: endDate } }],
+      },
+    ];
+  }
+
+  async bulkCreateAssignments(
+    body: {
+      employeeIds?: string[];
+      departmentId?: string;
+      subDepartmentId?: string;
+      workingHoursPolicyId: string;
+      startDate: string | Date;
+      endDate: string | Date;
+      notes?: string;
+    },
+    ctx: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    try {
+      const policy = await this.prisma.workingHoursPolicy.findFirst({
+        where: { id: body.workingHoursPolicyId, isDeleted: false },
+      });
+      if (!policy) {
+        return { status: false, message: 'Working hours policy not found' };
+      }
+
+      const normalized = this.normalizeDateRange(body.startDate, body.endDate);
+      if (!normalized) {
+        return { status: false, message: 'Invalid start date or end date' };
+      }
+      const { startDate, endDate } = normalized;
+      if (startDate > endDate) {
+        return {
+          status: false,
+          message: 'Start date cannot be after end date',
+        };
+      }
+
+      let targetEmployees: Array<{
+        id: string;
+        employeeId: string;
+        employeeName: string;
+      }> = [];
+
+      const explicitIds = Array.from(
+        new Set((body.employeeIds || []).filter(Boolean)),
+      );
+
+      if (explicitIds.length > 0) {
+        targetEmployees = await this.prisma.employee.findMany({
+          where: { id: { in: explicitIds } },
+          select: { id: true, employeeId: true, employeeName: true },
+          orderBy: { employeeName: 'asc' },
+        });
+      } else if (body.departmentId && body.departmentId !== 'all') {
+        const whereClause: any = {
+          status: 'active',
+          departmentId: body.departmentId,
+        };
+        if (body.subDepartmentId && body.subDepartmentId !== 'all') {
+          whereClause.subDepartmentId = body.subDepartmentId;
+        }
+        targetEmployees = await this.prisma.employee.findMany({
+          where: whereClause,
+          select: { id: true, employeeId: true, employeeName: true },
+          orderBy: { employeeName: 'asc' },
+        });
+      } else {
+        return {
+          status: false,
+          message:
+            'Please select at least one employee or a specific department',
+        };
+      }
+
+      if (targetEmployees.length === 0) {
+        return {
+          status: false,
+          message: 'No active employees found for the selected criteria',
+        };
+      }
+
+      const targetIds = targetEmployees.map((e) => e.id);
+      const overlappingAssignments =
+        await this.prisma.workingHoursPolicyAssignment.findMany({
+          where: {
+            employeeId: { in: targetIds },
+            OR: this.buildOverlapConditions(startDate, endDate),
+          },
+          select: { employeeId: true },
+        });
+
+      const overlappingEmployeeIds = new Set(
+        overlappingAssignments.map((o) => o.employeeId),
+      );
+
+      const eligibleEmployees = targetEmployees.filter(
+        (emp) => !overlappingEmployeeIds.has(emp.id),
+      );
+      const skipped = targetEmployees
+        .filter((emp) => overlappingEmployeeIds.has(emp.id))
+        .map((emp) => ({
+          employeeId: emp.id,
+          employeeCode: emp.employeeId,
+          employeeName: emp.employeeName,
+          reason: 'Date range overlaps with an existing assignment',
+        }));
+
+      if (eligibleEmployees.length === 0) {
+        return {
+          status: false,
+          message:
+            targetEmployees.length === 1
+              ? 'Date range overlaps with an existing assignment'
+              : 'All selected employees already have overlapping policy assignments for this date range',
+          data: {
+            created: [],
+            skipped,
+            summary: {
+              total: targetEmployees.length,
+              createdCount: 0,
+              skippedCount: skipped.length,
+            },
+          },
+        };
+      }
+
+      const createdRecords = await this.prisma.$transaction(
+        eligibleEmployees.map((emp) =>
+          this.prisma.workingHoursPolicyAssignment.create({
+            data: {
+              employeeId: emp.id,
+              workingHoursPolicyId: body.workingHoursPolicyId,
+              startDate,
+              endDate,
+              notes: body.notes || null,
+              createdById: ctx.userId,
+            },
+            include: {
+              employee: {
+                select: {
+                  id: true,
+                  employeeId: true,
+                  employeeName: true,
+                  departmentId: true,
+                },
+              },
+            },
+          }),
+        ),
+      );
+
+      const policySummary = {
+        id: policy.id,
+        name: policy.name,
+        startWorkingHours: policy.startWorkingHours,
+        endWorkingHours: policy.endWorkingHours,
+      };
+
+      const mappedCreated = createdRecords.map((record) => ({
+        ...record,
+        workingHoursPolicy: policySummary,
+      }));
+
+      runInBackground(
+        'Activity Log',
+        this.activityLogsService.log({
+          userId: ctx.userId,
+          action: 'create',
+          module: 'working_hours_policy_assignments',
+          entity: 'WorkingHoursPolicyAssignment',
+          description: `Bulk assigned policy ${policy.name} to ${createdRecords.length} employee(s)`,
+          newValues: JSON.stringify({
+            ...body,
+            createdCount: createdRecords.length,
+            skippedCount: skipped.length,
+          }),
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          status: 'success',
+        }),
+      );
+
+      const message =
+        skipped.length > 0
+          ? `Policy "${policy.name}" assigned to ${createdRecords.length} employee(s). Skipped ${skipped.length} due to overlapping dates.`
+          : `Policy "${policy.name}" assigned to ${createdRecords.length} employee(s)`;
+
+      return {
+        status: true,
+        message,
+        data: {
+          created: mappedCreated,
+          skipped,
+          summary: {
+            total: targetEmployees.length,
+            createdCount: createdRecords.length,
+            skippedCount: skipped.length,
+          },
+        },
+      };
+    } catch (error: any) {
+      runInBackground(
+        'Activity Log',
+        this.activityLogsService.log({
+          userId: ctx.userId,
+          action: 'create',
+          module: 'working_hours_policy_assignments',
+          entity: 'WorkingHoursPolicyAssignment',
+          description: 'Failed to bulk create policy assignments',
+          errorMessage: error?.message,
+          newValues: JSON.stringify(body),
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          status: 'failure',
+        }),
+      );
+      return {
+        status: false,
+        message: error?.message || 'Failed to bulk assign policy',
+      };
+    }
+  }
+
   async createAssignment(
     body: {
       employeeId: string;
@@ -494,36 +761,18 @@ export class WorkingHoursPolicyService {
         return { status: false, message: 'Working hours policy not found' };
       }
 
-      const startDate = new Date(body.startDate);
-      const endDate = new Date(body.endDate);
-      startDate.setHours(0, 0, 0, 0);
-      endDate.setHours(23, 59, 59, 999);
+      const normalized = this.normalizeDateRange(body.startDate, body.endDate);
+      if (!normalized) {
+        return { status: false, message: 'Invalid start date or end date' };
+      }
+      const { startDate, endDate } = normalized;
 
       // Check for overlapping assignments
       const overlapping =
         await this.prisma.workingHoursPolicyAssignment.findFirst({
           where: {
             employeeId: body.employeeId,
-            OR: [
-              {
-                AND: [
-                  { startDate: { lte: startDate } },
-                  { endDate: { gte: startDate } },
-                ],
-              },
-              {
-                AND: [
-                  { startDate: { lte: endDate } },
-                  { endDate: { gte: endDate } },
-                ],
-              },
-              {
-                AND: [
-                  { startDate: { gte: startDate } },
-                  { endDate: { lte: endDate } },
-                ],
-              },
-            ],
+            OR: this.buildOverlapConditions(startDate, endDate),
           },
         });
 
@@ -613,12 +862,14 @@ export class WorkingHoursPolicyService {
       }
 
       const startDate = body.startDate
-        ? new Date(body.startDate)
-        : existing.startDate;
-      const endDate = body.endDate ? new Date(body.endDate) : existing.endDate;
+        ? new Date(new Date(body.startDate).getTime() + 12 * 60 * 60 * 1000)
+        : new Date(existing.startDate);
+      const endDate = body.endDate
+        ? new Date(new Date(body.endDate).getTime() + 12 * 60 * 60 * 1000)
+        : new Date(existing.endDate);
 
-      if (body.startDate) startDate.setHours(0, 0, 0, 0);
-      if (body.endDate) endDate.setHours(23, 59, 59, 999);
+      if (body.startDate) startDate.setUTCHours(0, 0, 0, 0);
+      if (body.endDate) endDate.setUTCHours(23, 59, 59, 999);
 
       // Check for overlapping assignments (excluding current)
       const overlapping =
@@ -626,26 +877,7 @@ export class WorkingHoursPolicyService {
           where: {
             id: { not: id },
             employeeId: existing.employeeId,
-            OR: [
-              {
-                AND: [
-                  { startDate: { lte: startDate } },
-                  { endDate: { gte: startDate } },
-                ],
-              },
-              {
-                AND: [
-                  { startDate: { lte: endDate } },
-                  { endDate: { gte: endDate } },
-                ],
-              },
-              {
-                AND: [
-                  { startDate: { gte: startDate } },
-                  { endDate: { lte: endDate } },
-                ],
-              },
-            ],
+            OR: this.buildOverlapConditions(startDate, endDate),
           },
         });
 

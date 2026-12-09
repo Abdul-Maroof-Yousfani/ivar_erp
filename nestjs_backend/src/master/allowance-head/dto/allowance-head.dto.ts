@@ -4,6 +4,9 @@ import {
   IsOptional,
   IsEnum,
   IsNumber,
+  IsArray,
+  ArrayMinSize,
+  ValidateNested,
   Min,
   Max,
   ValidateIf,
@@ -11,15 +14,39 @@ import {
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
+export class AllowanceSlabDto {
+  @ApiProperty({ example: 0 })
+  @IsNumber({}, { message: 'Min salary must be a number' })
+  @Type(() => Number)
+  @Min(0, { message: 'Min salary must be >= 0' })
+  minSalary: number;
+
+  @ApiPropertyOptional({ example: 30000 })
+  @IsOptional()
+  @IsNumber({}, { message: 'Max salary must be a number' })
+  @Type(() => Number)
+  @Min(0, { message: 'Max salary must be >= 0' })
+  maxSalary?: number | null;
+
+  @ApiProperty({ example: 1500 })
+  @IsNumber({}, { message: 'Allowance amount must be a number' })
+  @Type(() => Number)
+  @Min(0, { message: 'Allowance amount must be >= 0' })
+  amount: number;
+}
+
 export class CreateAllowanceHeadDto {
   @ApiProperty({ example: 'House Rent Allowance' })
   @IsNotEmpty()
   @IsString()
   name: string;
 
-  @ApiPropertyOptional({ example: 'Amount', enum: ['Amount', 'Percentage'] })
+  @ApiPropertyOptional({
+    example: 'Amount',
+    enum: ['Amount', 'Percentage', 'Slab'],
+  })
   @IsOptional()
-  @IsEnum(['Amount', 'Percentage'])
+  @IsEnum(['Amount', 'Percentage', 'Slab'])
   calculationType?: string;
 
   @ApiPropertyOptional({ example: 1000 })
@@ -41,6 +68,14 @@ export class CreateAllowanceHeadDto {
   @Max(100, { message: 'Percentage must be less than or equal to 100' })
   percentage?: number;
 
+  @ApiPropertyOptional({ type: [AllowanceSlabDto] })
+  @ValidateIf((o) => o.calculationType === 'Slab')
+  @IsArray({ message: 'Slabs must be an array' })
+  @ArrayMinSize(1, { message: 'At least one salary slab is required' })
+  @ValidateNested({ each: true })
+  @Type(() => AllowanceSlabDto)
+  slabs?: AllowanceSlabDto[];
+
   @ApiPropertyOptional({ example: 'active' })
   @IsOptional()
   @IsString()
@@ -58,9 +93,12 @@ export class UpdateAllowanceHeadDto {
   @IsString()
   name: string;
 
-  @ApiPropertyOptional({ example: 'Amount', enum: ['Amount', 'Percentage'] })
+  @ApiPropertyOptional({
+    example: 'Amount',
+    enum: ['Amount', 'Percentage', 'Slab'],
+  })
   @IsOptional()
-  @IsEnum(['Amount', 'Percentage'])
+  @IsEnum(['Amount', 'Percentage', 'Slab'])
   calculationType?: string;
 
   @ApiPropertyOptional({ example: 0 })
@@ -79,6 +117,15 @@ export class UpdateAllowanceHeadDto {
   @Min(0, { message: 'Percentage must be greater than or equal to 0' })
   @Max(100, { message: 'Percentage must be less than or equal to 100' })
   percentage?: number;
+
+  @ApiPropertyOptional({ type: [AllowanceSlabDto] })
+  @ValidateIf((o) => o.calculationType === 'Slab')
+  @IsOptional()
+  @IsArray({ message: 'Slabs must be an array' })
+  @ArrayMinSize(1, { message: 'At least one salary slab is required' })
+  @ValidateNested({ each: true })
+  @Type(() => AllowanceSlabDto)
+  slabs?: AllowanceSlabDto[];
 
   @ApiPropertyOptional({ example: 'active' })
   @IsOptional()

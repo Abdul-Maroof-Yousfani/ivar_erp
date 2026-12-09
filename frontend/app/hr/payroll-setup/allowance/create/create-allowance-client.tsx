@@ -42,6 +42,7 @@ import {
   type SubDepartment,
 } from "@/lib/actions/department";
 import { bulkCreateAllowances, type AllowanceHead } from "@/lib/actions/allowance";
+import { formatAllowanceSlabsSummary, resolveAllowanceSlabAmount } from "@/lib/allowance-slab";
 import { Autocomplete } from "@/components/ui/autocomplete";
 import { useMemo } from "react";
 import { useEmployeeDropdown } from "@/hooks/use-employee-dropdown";
@@ -188,6 +189,12 @@ export function CreateAllowanceClient({
           allowanceAmount: "",
           allowancePercentage: allowanceHead.percentage ? allowanceHead.percentage.toString() : "",
         }));
+      } else if (allowanceHead?.calculationType === "Slab") {
+        setFormData((prev) => ({
+          ...prev,
+          allowanceAmount: "",
+          allowancePercentage: "",
+        }));
       }
     } else {
       setSelectedAllowanceHead(null);
@@ -196,13 +203,20 @@ export function CreateAllowanceClient({
 
   // Allowance head options for Autocomplete
   const allowanceHeadOptions = useMemo(() => {
-    return allowanceHeads.map((head) => ({
-      value: head.id,
-      label: `${head.name} (${head.calculationType === "Amount"
-        ? `Fixed: ${head.amount || "N/A"}`
-        : `Percentage: ${head.percentage || "N/A"}%`
-        })`,
-    }));
+    return allowanceHeads.map((head) => {
+      let detail = "";
+      if (head.calculationType === "Amount") {
+        detail = `Fixed: ${head.amount || "N/A"}`;
+      } else if (head.calculationType === "Percentage") {
+        detail = `Percentage: ${head.percentage || "N/A"}%`;
+      } else if (head.calculationType === "Slab") {
+        detail = `Salary Slab (${head.slabs?.length || 0} tiers)`;
+      }
+      return {
+        value: head.id,
+        label: detail ? `${head.name} (${detail})` : head.name,
+      };
+    });
   }, [allowanceHeads]);
 
   const handleDepartmentChange = (departmentId: string) => {
@@ -226,7 +240,7 @@ export function CreateAllowanceClient({
     setEmployeeAllowances(employeeAllowances.filter((item) => selectedIds.includes(item.employeeId)));
   };
 
-  const handleSearch = () => {
+  const handleSearch = async () => {
     if (!formData.allowanceType) {
       toast.error("Please select an allowance type");
       return;
@@ -253,6 +267,13 @@ export function CreateAllowanceClient({
           toast.error("Percentage is required for this allowance type");
           return;
         }
+        if (
+          selectedAllowanceHead.calculationType === "Slab" &&
+          (!selectedAllowanceHead.slabs || selectedAllowanceHead.slabs.length === 0)
+        ) {
+          toast.error("No salary slabs configured for this allowance type");
+          return;
+        }
       }
     }
 
@@ -276,6 +297,31 @@ export function CreateAllowanceClient({
       return;
     }
 
+    const resolvedEmployeeDetails: Record<string, Employee> = { ...employeeDetails };
+    const needsSalary =
+      selectedAllowanceHead.calculationType === "Percentage" ||
+      selectedAllowanceHead.calculationType === "Slab" ||
+      (selectedAllowanceHead.name === "Incentive" && incentiveCalculationType === "Percentage");
+
+    if (needsSalary) {
+      const missingIds = selectedEmployeeIds.filter((empId) => !resolvedEmployeeDetails[empId]);
+      if (missingIds.length > 0) {
+        await Promise.all(
+          missingIds.map(async (empId) => {
+            try {
+              const result = await getEmployeeById(empId);
+              if (result.status && result.data) {
+                resolvedEmployeeDetails[empId] = result.data as Employee;
+              }
+            } catch (error) {
+              console.error(`Failed to fetch employee ${empId}:`, error);
+            }
+          })
+        );
+        setEmployeeDetails((prev) => ({ ...prev, ...resolvedEmployeeDetails }));
+      }
+    }
+
     // Get selected months - handle both single string and array
     let selectedMonths: string[] = [];
     
@@ -293,6 +339,7 @@ export function CreateAllowanceClient({
 
     // Create allowance items for all selected employees and months
     const newAllowances: EmployeeAllowanceItem[] = [];
+    const unmatchedSlabEmployees: string[] = [];
     selectedEmployeeIds.forEach((empId) => {
       const employee = getEmployee(empId);
       let calculatedAmount = 0;
@@ -303,7 +350,7 @@ export function CreateAllowanceClient({
           calculatedAmount = parseFloat(formData.allowanceAmount || "0");
         } else {
           const percentage = parseFloat(formData.allowancePercentage || "0");
-          const emp = employeeDetails[empId];
+          const emp = resolvedEmployeeDetails[empId];
           if (emp?.employeeSalary) {
             calculatedAmount = (Number(emp.employeeSalary) * percentage) / 100;
           }
@@ -312,9 +359,23 @@ export function CreateAllowanceClient({
         calculatedAmount = parseFloat(formData.allowanceAmount || "0");
       } else if (selectedAllowanceHead?.calculationType === "Percentage") {
         const percentage = parseFloat(formData.allowancePercentage || "0");
-        const emp = employeeDetails[empId];
+        const emp = resolvedEmployeeDetails[empId];
         if (emp?.employeeSalary) {
           calculatedAmount = (Number(emp.employeeSalary) * percentage) / 100;
+        }
+      } else if (selectedAllowanceHead?.calculationType === "Slab") {
+        const emp = resolvedEmployeeDetails[empId];
+        const salary =
+          emp?.employeeSalary !== undefined && emp?.employeeSalary !== null
+            ? Number(emp.employeeSalary)
+            : NaN;
+        const matchedAmount = !Number.isNaN(salary)
+          ? resolveAllowanceSlabAmount(selectedAllowanceHead.slabs, salary)
+          : null;
+        if (matchedAmount !== null) {
+          calculatedAmount = matchedAmount;
+        } else {
+          unmatchedSlabEmployees.push(employee?.employeeName || empId);
         }
       }
 
@@ -348,6 +409,9 @@ export function CreateAllowanceClient({
     setEmployeeAllowances([...employeeAllowances, ...uniqueNewAllowances]);
     setHasSearched(true);
     toast.success(`Added allowances for ${uniqueNewAllowances.length} employee-month combination(s)`);
+    if (unmatchedSlabEmployees.length > 0) {
+      toast.warning(`No matching salary slab found for: ${unmatchedSlabEmployees.join(", ")} (set to 0)`);
+    }
   };
 
   const handleUpdateAllowance = (id: string, field: keyof EmployeeAllowanceItem, value: any) => {
@@ -713,6 +777,21 @@ export function CreateAllowanceClient({
                       Fixed percentage: {selectedAllowanceHead.percentage}% (pre-filled from allowance type). Amount will be calculated based on each employee's salary.
                     </p>
                   )}
+                </div>
+              ) : selectedAllowanceHead?.calculationType === "Slab" ? (
+                <div className="space-y-2 md:col-span-2">
+                  <Label className="flex items-center gap-2">
+                    <DollarSign className="h-4 w-4" />
+                    Salary Slab Rates
+                  </Label>
+                  <div className="rounded-md border bg-muted/40 p-3 text-sm space-y-1">
+                    <p className="font-medium text-xs text-muted-foreground">
+                      {formatAllowanceSlabsSummary(selectedAllowanceHead.slabs)}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Amount will be calculated automatically based on each employee&apos;s salary.
+                    </p>
+                  </div>
                 </div>
               ) : null}
 

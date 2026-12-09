@@ -39,6 +39,12 @@ export interface MultiSelectProps {
   hasMore?: boolean;
   /** Loading state (for initial or load more) */
   isLoading?: boolean;
+  /** Optional custom Select All handler (e.g., for server-paginated lists) */
+  onSelectAll?: () => void | Promise<void>;
+  /** Total item count (useful when paginated on server) */
+  totalCount?: number;
+  /** Loading state while selecting all items */
+  isSelectingAll?: boolean;
 }
 
 export function MultiSelect({
@@ -57,6 +63,9 @@ export function MultiSelect({
   onLoadMore,
   hasMore,
   isLoading,
+  onSelectAll,
+  totalCount,
+  isSelectingAll = false,
 }: MultiSelectProps) {
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
@@ -173,24 +182,35 @@ export function MultiSelect({
             className="w-full px-3 py-2 text-sm border rounded-md bg-background focus:outline-none focus:ring-2 focus:ring-ring"
           />
         </div>
-        {showSelectAll && !onSearch && (
+        {showSelectAll && (!onSearch || Boolean(onSelectAll)) && (
           <div className="flex items-center justify-between p-2 border-b bg-muted/50">
             <span className="text-xs text-muted-foreground">
-              {filteredOptions.length} items
+              {totalCount ?? filteredOptions.length} items
             </span>
             <div className="flex gap-2">
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 className="h-7 text-xs"
-                onClick={selectAll}
+                disabled={isSelectingAll || (totalCount ?? filteredOptions.length) === 0}
+                onClick={() => (onSelectAll ? onSelectAll() : selectAll())}
               >
-                Select All
+                {isSelectingAll ? (
+                  <>
+                    <Loader2 className="mr-1.5 h-3 w-3 animate-spin" />
+                    Selecting...
+                  </>
+                ) : (
+                  "Select All"
+                )}
               </Button>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
                 className="h-7 text-xs"
+                disabled={value.length === 0 || isSelectingAll}
                 onClick={clearAll}
               >
                 Clear

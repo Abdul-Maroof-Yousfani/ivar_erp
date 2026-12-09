@@ -1,0 +1,600 @@
+import { AttendanceService } from './attendance.service';
+
+describe('AttendanceService - Geofence Validation (checkIn / checkOut)', () => {
+  const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
+  const headOfficeLocation = {
+    id: '450404de-0ba0-41ca-a29e-e494177ee65c',
+    name: 'Head Office (Karachi)',
+    latitude: 24.8450603,
+    longitude: 67.0982435,
+    geoFenceEnabled: true,
+    geoFenceRadius: 20,
+  };
+
+  let prisma: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: {
+        findUnique: jest.fn(),
+      },
+      attendance: {
+        findUnique: jest.fn(),
+      },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+
+    jest
+      .spyOn(service, 'create')
+      .mockResolvedValue({ status: true, data: { id: 'att-new' } } as any);
+    jest
+      .spyOn(service, 'update')
+      .mockResolvedValue({ status: true, data: { id: 'att-1' } } as any);
+  });
+
+  it('blocks checkOut when outside geofence radius and allowRemoteAttendance is false', async () => {
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      checkIn: new Date('2026-12-01T05:00:00Z'),
+      checkOut: null,
+      location: 'Current Location',
+      notes: null,
+    });
+    prisma.employee.findUnique.mockResolvedValue({
+      id: employeeUuid,
+      allowRemoteAttendance: false,
+      location: headOfficeLocation,
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+        latitude: 24.8320318,
+        longitude: 67.1720031,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toContain('outside the allowed Head Office (Karachi) radius');
+    expect(service.update).not.toHaveBeenCalled();
+  });
+
+  it('blocks checkOut when GPS coordinates are missing and geofence is enabled', async () => {
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      checkIn: new Date('2026-12-01T05:00:00Z'),
+      checkOut: null,
+      location: null,
+      notes: null,
+    });
+    prisma.employee.findUnique.mockResolvedValue({
+      id: employeeUuid,
+      allowRemoteAttendance: false,
+      location: headOfficeLocation,
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toContain('GPS location (latitude & longitude) is required');
+    expect(service.update).not.toHaveBeenCalled();
+  });
+
+  it('allows checkOut when inside geofence radius', async () => {
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      checkIn: new Date('2026-12-01T05:00:00Z'),
+      checkOut: null,
+      location: null,
+      notes: null,
+    });
+    prisma.employee.findUnique.mockResolvedValue({
+      id: employeeUuid,
+      allowRemoteAttendance: false,
+      location: headOfficeLocation,
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+        latitude: 24.8450651,
+        longitude: 67.0982528,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows checkOut from anywhere when allowRemoteAttendance is true', async () => {
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      checkIn: new Date('2026-12-01T05:00:00Z'),
+      checkOut: null,
+      location: null,
+      notes: null,
+    });
+    prisma.employee.findUnique.mockResolvedValue({
+      id: employeeUuid,
+      allowRemoteAttendance: true,
+      location: headOfficeLocation,
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+        latitude: 24.8320318,
+        longitude: 67.1720031,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows checkOut when geoFenceEnabled is false on assigned location', async () => {
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      checkIn: new Date('2026-12-01T05:00:00Z'),
+      checkOut: null,
+      location: null,
+      notes: null,
+    });
+    prisma.employee.findUnique.mockResolvedValue({
+      id: employeeUuid,
+      allowRemoteAttendance: false,
+      location: { ...headOfficeLocation, geoFenceEnabled: false },
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+        latitude: 24.8320318,
+        longitude: 67.1720031,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(service.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks checkIn when outside geofence radius and allowRemoteAttendance is false', async () => {
+    prisma.employee.findUnique.mockResolvedValue({
+      id: employeeUuid,
+      allowRemoteAttendance: false,
+      location: headOfficeLocation,
+    });
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+        latitude: 24.8320318,
+        longitude: 67.1720031,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toContain('outside the allowed Head Office (Karachi) radius');
+    expect(service.create).not.toHaveBeenCalled();
+    expect(service.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('AttendanceService - getMonthlySummary', () => {
+  const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
+  let prisma: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: { findUnique: jest.fn() },
+      holiday: { findMany: jest.fn().mockResolvedValue([]) },
+      attendance: { findMany: jest.fn().mockResolvedValue([]) },
+      leaveApplication: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+  });
+
+  it('sets isCheckedIn=true with checkIn timestamp and formatted checkInTime when checked in, and false/null otherwise', async () => {
+    prisma.employee.findUnique.mockResolvedValue({ id: employeeUuid });
+
+    const checkInDate = new Date(2026, 11, 1, 9, 30, 0);
+    const checkOutDate = new Date(2026, 11, 1, 18, 0, 0);
+
+    // Match how getMonthlySummary keys dates via toISOString().split('T')[0]
+    const day1 = new Date(2026, 11, 1);
+    day1.setHours(0, 0, 0, 0);
+
+    prisma.attendance.findMany.mockResolvedValue([
+      {
+        date: day1,
+        status: 'Present',
+        checkIn: checkInDate,
+        checkOut: checkOutDate,
+        lateMinutes: 0,
+        workingHours: '8.50',
+      },
+    ]);
+
+    const res: any = await service.getMonthlySummary({
+      employeeId: employeeUuid,
+      dateFrom: new Date(2026, 11, 1),
+      dateTo: new Date(2026, 11, 2),
+    });
+
+    expect(res.status).toBe(true);
+    expect(res.data).toHaveLength(1);
+    const records = res.data[0].records;
+    expect(records).toHaveLength(2);
+
+    expect(records[0].isCheckedIn).toBe(true);
+    expect(records[0].checkIn).toEqual(checkInDate);
+    expect(records[0].checkInTime).toBe('09:30 AM');
+
+    expect(records[1].isCheckedIn).toBe(false);
+    expect(records[1].checkIn).toBeNull();
+    expect(records[1].checkInTime).toBeNull();
+  });
+});
+
+describe('AttendanceService - list (single and multiple employees)', () => {
+  let prisma: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: { findMany: jest.fn() },
+      attendance: { findMany: jest.fn().mockResolvedValue([]) },
+      holiday: { findMany: jest.fn().mockResolvedValue([]) },
+      leaveApplication: { findMany: jest.fn().mockResolvedValue([]) },
+      workingHoursPolicyAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      workingHoursPolicy: { findMany: jest.fn().mockResolvedValue([]) },
+      department: { findMany: jest.fn().mockResolvedValue([]) },
+      subDepartment: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+  });
+
+  it('generates merged daily records for multiple comma-separated employeeIds with department info', async () => {
+    const emp1 = {
+      id: 'emp-uuid-1',
+      employeeId: 'EMP-001',
+      employeeName: 'Alice',
+      departmentId: 'dept-1',
+      subDepartmentId: null,
+      workingHoursPolicyId: null,
+      joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+    };
+    const emp2 = {
+      id: 'emp-uuid-2',
+      employeeId: 'EMP-002',
+      employeeName: 'Bob',
+      departmentId: 'dept-1',
+      subDepartmentId: null,
+      workingHoursPolicyId: null,
+      joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+    };
+
+    prisma.employee.findMany.mockResolvedValue([emp1, emp2]);
+    prisma.department.findMany.mockResolvedValue([{ id: 'dept-1', name: 'Engineering' }]);
+    prisma.attendance.findMany.mockResolvedValue([
+      {
+        id: 'att-1',
+        employeeId: emp1.id,
+        date: new Date('2026-12-01T00:00:00.000Z'),
+        status: 'present',
+        checkIn: new Date('2026-12-01T09:00:00.000Z'),
+        checkOut: new Date('2026-12-01T17:00:00.000Z'),
+        workingHours: 8,
+        overtimeHours: 0,
+        notes: null,
+      },
+    ]);
+
+    const res = await service.list({
+      employeeId: 'emp-uuid-1,emp-uuid-2',
+      dateFrom: new Date('2026-12-01T00:00:00.000Z'),
+      dateTo: new Date('2026-12-02T00:00:00.000Z'),
+    });
+
+    expect(res.status).toBe(true);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: { in: ['emp-uuid-1', 'emp-uuid-2'] } },
+      }),
+    );
+    expect(res.data).toHaveLength(4);
+    expect(res.data[0].employee.employeeName).toBe('Alice');
+    expect(res.data[0].employee.departmentName).toBe('Engineering');
+    expect(res.data[0].status).toBe('present');
+    expect(res.data[1].employee.employeeName).toBe('Alice');
+    expect(res.data[1].status).toBe('absent');
+    expect(res.data[2].employee.employeeName).toBe('Bob');
+    expect(res.data[2].status).toBe('absent');
+  });
+
+  it('supports departmentId filter without explicit employeeId', async () => {
+    prisma.employee.findMany.mockResolvedValue([
+      {
+        id: 'emp-uuid-1',
+        employeeId: 'EMP-001',
+        employeeName: 'Alice',
+        departmentId: 'dept-1',
+        subDepartmentId: null,
+        workingHoursPolicyId: null,
+        joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const res = await service.list({
+      departmentId: 'dept-1',
+      dateFrom: new Date('2026-12-01T00:00:00.000Z'),
+      dateTo: new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    expect(res.status).toBe(true);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: 'active', departmentId: 'dept-1' },
+      }),
+    );
+    expect(res.data).toHaveLength(1);
+    expect(res.data[0].employee.employeeId).toBe('EMP-001');
+  });
+
+  it('supports allEmployees=true without employeeId or departmentId', async () => {
+    prisma.employee.findMany.mockResolvedValue([
+      {
+        id: 'emp-uuid-1',
+        employeeId: 'EMP-001',
+        employeeName: 'Alice',
+        departmentId: null,
+        subDepartmentId: null,
+        workingHoursPolicyId: null,
+        joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const res = await service.list({
+      allEmployees: true,
+      dateFrom: new Date('2026-12-01T00:00:00.000Z'),
+      dateTo: new Date('2026-12-01T00:00:00.000Z'),
+    });
+
+    expect(res.status).toBe(true);
+    expect(prisma.employee.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { status: 'active' },
+      }),
+    );
+    expect(res.data).toHaveLength(1);
+  });
+});
+
+describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () => {
+  const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
+  let prisma: any;
+  let service: AttendanceService;
+  const originalTz = process.env.APP_TIMEZONE;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+
+    prisma = {
+      employee: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: employeeUuid,
+          allowRemoteAttendance: true,
+          location: null,
+        }),
+      },
+      attendance: {
+        findUnique: jest.fn(),
+      },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+
+    jest
+      .spyOn(service, 'create')
+      .mockResolvedValue({ status: true, data: { id: 'att-new' } } as any);
+    jest
+      .spyOn(service, 'update')
+      .mockResolvedValue({ status: true, data: { id: 'att-1' } } as any);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    if (originalTz === undefined) {
+      delete process.env.APP_TIMEZONE;
+    } else {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
+
+  it('ignores spoofed client date and checkInTime and enforces server time in business timezone', async () => {
+    // 2026-12-09 19:30:00 UTC === 2026-12-10 00:30:00 Asia/Karachi (+05:00)
+    const serverNow = new Date('2026-12-09T19:30:00.000Z');
+    jest.setSystemTime(serverNow);
+    prisma.attendance.findUnique.mockResolvedValue(null);
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+        date: '2026-12-01',
+        checkInTime: '2026-12-01T08:00:00.000Z',
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(prisma.attendance.findUnique).toHaveBeenCalledWith({
+      where: {
+        employeeId_date: {
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+        },
+      },
+    });
+    expect(service.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        employeeId: employeeUuid,
+        date: new Date('2026-12-10T00:00:00.000Z'),
+        checkIn: serverNow,
+        status: 'present',
+      }),
+      { userId: 'user-1' },
+    );
+  });
+
+  it('blocks duplicate checkIn when checkIn is already recorded for today', async () => {
+    const serverNow = new Date('2026-12-10T04:00:00.000Z');
+    jest.setSystemTime(serverNow);
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: new Date('2026-12-10T03:55:00.000Z'),
+      checkOut: null,
+      status: 'present',
+    });
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toBe('Already checked in for today.');
+    expect(service.update).not.toHaveBeenCalled();
+    expect(service.create).not.toHaveBeenCalled();
+  });
+
+  it('allows checkIn on a pre-generated row where checkIn is null and marks absent as present', async () => {
+    const serverNow = new Date('2026-12-10T04:00:00.000Z');
+    jest.setSystemTime(serverNow);
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-pre',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: null,
+      checkOut: null,
+      status: 'absent',
+      isRemote: false,
+      location: null,
+      notes: null,
+    });
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+        date: '2026-12-01',
+        checkInTime: '2026-12-01T08:00:00.000Z',
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(service.update).toHaveBeenCalledWith(
+      'att-pre',
+      expect.objectContaining({
+        checkIn: serverNow,
+        status: 'present',
+      }),
+      { userId: 'user-1' },
+    );
+  });
+
+  it('ignores spoofed client date and checkOutTime and enforces server time', async () => {
+    const serverNow = new Date('2026-12-10T12:30:00.000Z');
+    const existingCheckIn = new Date('2026-12-10T04:00:00.000Z');
+    jest.setSystemTime(serverNow);
+
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: existingCheckIn,
+      checkOut: null,
+      location: null,
+      notes: null,
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+        date: '2026-12-05',
+        checkOutTime: '2026-12-10T20:00:00.000Z',
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(prisma.attendance.findUnique).toHaveBeenCalledWith({
+      where: {
+        employeeId_date: {
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+        },
+      },
+    });
+    expect(service.update).toHaveBeenCalledWith(
+      'att-1',
+      expect.objectContaining({
+        checkIn: existingCheckIn,
+        checkOut: serverNow,
+      }),
+      { userId: 'user-1' },
+    );
+  });
+
+  it('rejects checkOut when today record has no checkIn yet', async () => {
+    const serverNow = new Date('2026-12-10T12:30:00.000Z');
+    jest.setSystemTime(serverNow);
+
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-pre',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: null,
+      checkOut: null,
+    });
+
+    const res = await service.checkOut(
+      { employeeId: employeeUuid },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toBe(
+      'Check-in record not found for today. Please check in first.',
+    );
+    expect(service.update).not.toHaveBeenCalled();
+  });
+});

@@ -3,6 +3,8 @@
 import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
 import {
   Select,
   SelectContent,
@@ -11,23 +13,41 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { toast } from "sonner";
-import { ArrowLeft, Loader2, Plus, Trash2, Calendar as CalendarIcon } from "lucide-react";
+import {
+  ArrowLeft,
+  Loader2,
+  Plus,
+  Trash2,
+  Calendar as CalendarIcon,
+  Users,
+  Building2,
+  AlertTriangle,
+  CheckSquare,
+  X,
+  Search,
+} from "lucide-react";
 import Link from "next/link";
-import { getEmployees, type Employee } from "@/lib/actions/employee";
-import { 
-  getWorkingHoursPolicies, 
-  getEmployeePolicyAssignments,
+import {
+  getAllEmployeesForDropdown,
+  getEmployeeById,
+  type Employee,
+  type EmployeeDropdownOption,
+} from "@/lib/actions/employee";
+import { useEmployeeDropdown } from "@/hooks/use-employee-dropdown";
+import {
+  getWorkingHoursPolicies,
   getPolicyAssignments,
-  createPolicyAssignment,
+  bulkCreatePolicyAssignments,
   deletePolicyAssignment,
   type WorkingHoursPolicy,
-  type PolicyAssignment as APIPolicyAssignment 
 } from "@/lib/actions/working-hours-policy";
 import { getDepartments, type Department, type SubDepartment } from "@/lib/actions/department";
-import { format, parseISO, isWithinInterval, eachDayOfInterval } from "date-fns";
+import { format, parseISO, startOfDay, endOfDay } from "date-fns";
 import { DateRangePicker } from "@/components/ui/date-range-picker";
-import { Autocomplete } from "@/components/ui/autocomplete";
+import { MultiSelect, type MultiSelectOption } from "@/components/ui/multi-select";
 import {
   Table,
   TableBody,
@@ -47,11 +67,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 
-// Policy Assignment Interface (local display)
+type AssignmentMode = "employees" | "department";
+
 interface PolicyAssignment {
   id: string;
   employeeId: string;
+  employeeCode?: string;
   employeeName: string;
+  departmentId?: string;
   policyId: string;
   policyName: string;
   startDate: string;
@@ -60,33 +83,72 @@ interface PolicyAssignment {
   policyEndTime?: string;
 }
 
+interface SkippedSummary {
+  policyName: string;
+  createdCount: number;
+  skipped: Array<{
+    employeeId: string;
+    employeeCode: string;
+    employeeName: string;
+    reason: string;
+  }>;
+}
+
 export default function AssignWorkingHoursPage() {
   const [isPending, setIsPending] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [assignmentMode, setAssignmentMode] = useState<AssignmentMode>("employees");
   const [departments, setDepartments] = useState<Department[]>([]);
   const [subDepartments, setSubDepartments] = useState<SubDepartment[]>([]);
-  const [employees, setEmployees] = useState<Employee[]>([]);
   const [policies, setPolicies] = useState<WorkingHoursPolicy[]>([]);
   const [selectedDepartmentId, setSelectedDepartmentId] = useState<string>("");
   const [selectedSubDepartmentId, setSelectedSubDepartmentId] = useState<string>("");
-  const [selectedEmployeeId, setSelectedEmployeeId] = useState<string>("");
+
+  // Multi-employee mode state
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[]>([]);
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
+  const [extraKnownEmployees, setExtraKnownEmployees] = useState<Map<string, EmployeeDropdownOption>>(
+    new Map()
+  );
+  const [singleEmployeeDetail, setSingleEmployeeDetail] = useState<Employee | null>(null);
+
+  // Entire department mode state
+  const [departmentEmployees, setDepartmentEmployees] = useState<EmployeeDropdownOption[]>([]);
+  const [loadingDepartmentEmployees, setLoadingDepartmentEmployees] = useState(false);
+
+  // Policy & date range state
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>("");
   const [dateRange, setDateRange] = useState<{ from: Date | undefined; to: Date | undefined }>({
     from: undefined,
     to: undefined,
   });
-  const [assignments, setAssignments] = useState<PolicyAssignment[]>([]);
-  const [deleteId, setDeleteId] = useState<string | null>(null);
 
-  // Fetch departments, policies, employees, and all assignments on mount
+  // Assignments list & UI state
+  const [assignments, setAssignments] = useState<PolicyAssignment[]>([]);
+  const [assignmentSearch, setAssignmentSearch] = useState("");
+  const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [lastSkippedResult, setLastSkippedResult] = useState<SkippedSummary | null>(null);
+
+  // Employee dropdown hook (paginated + server-side search + department filter)
+  const {
+    totalCount: filteredEmployeeCount,
+    getEmployee,
+    knownEmployees,
+    multiSelectProps,
+  } = useEmployeeDropdown({
+    departmentId: selectedDepartmentId || "all",
+    subDepartmentId: selectedSubDepartmentId || "all",
+    selectedIds: selectedEmployeeIds,
+  });
+
+  // Fetch departments, policies, and all assignments on mount
   useEffect(() => {
     const fetchData = async () => {
       try {
         setLoading(true);
-        const [departmentsRes, policiesRes, employeesRes, assignmentsRes] = await Promise.all([
+        const [departmentsRes, policiesRes, assignmentsRes] = await Promise.all([
           getDepartments(),
           getWorkingHoursPolicies(),
-          getEmployees(),
           getPolicyAssignments(),
         ]);
 
@@ -96,16 +158,15 @@ export default function AssignWorkingHoursPage() {
         if (policiesRes.status && policiesRes.data) {
           setPolicies(policiesRes.data);
         }
-        if (employeesRes.status && employeesRes.data) {
-          setEmployees(employeesRes.data);
-        }
         if (assignmentsRes.status && assignmentsRes.data) {
           const mappedAssignments: PolicyAssignment[] = assignmentsRes.data.map((a) => ({
             id: a.id,
             employeeId: a.employeeId,
-            employeeName: a.employee?.employeeName || '',
+            employeeCode: a.employee?.employeeId || "",
+            employeeName: a.employee?.employeeName || "",
+            departmentId: a.employee?.departmentId,
             policyId: a.workingHoursPolicyId,
-            policyName: a.workingHoursPolicy?.name || '',
+            policyName: a.workingHoursPolicy?.name || "",
             startDate: a.startDate,
             endDate: a.endDate,
             policyStartTime: a.workingHoursPolicy?.startWorkingHours,
@@ -140,95 +201,270 @@ export default function AssignWorkingHoursPage() {
     setSelectedSubDepartmentId("");
   }, [selectedDepartmentId, departments]);
 
-  // Note: All assignments are fetched on page load
-  // This effect only filters for employeeAssignments display, not replacing the full list
-
-  // Filter employees based on selected filters
-  const filteredEmployees = useMemo(() => {
-    let result = employees;
-
-    if (selectedDepartmentId) {
-      const selectedDept = departments.find((d) => d.id === selectedDepartmentId);
-      if (selectedDept) {
-        result = result.filter(
-          (emp) =>
-            emp.departmentName === selectedDept.name ||
-            emp.department === selectedDept.name ||
-            emp.department === selectedDepartmentId
-        );
-      }
+  // Fetch all employees for selected department in "department" mode
+  useEffect(() => {
+    if (assignmentMode !== "department" || !selectedDepartmentId) {
+      setDepartmentEmployees([]);
+      return;
     }
 
-    if (selectedSubDepartmentId) {
-      const selectedSubDept = subDepartments.find((sd) => sd.id === selectedSubDepartmentId);
-      if (selectedSubDept) {
-        result = result.filter(
-          (emp) =>
-            emp.subDepartmentName === selectedSubDept.name ||
-            emp.subDepartment === selectedSubDept.name ||
-            emp.subDepartment === selectedSubDepartmentId
-        );
+    let cancelled = false;
+    const loadDepartmentEmployees = async () => {
+      setLoadingDepartmentEmployees(true);
+      try {
+        const res = await getAllEmployeesForDropdown({
+          departmentId: selectedDepartmentId,
+          subDepartmentId: selectedSubDepartmentId || undefined,
+        });
+        if (!cancelled) {
+          if (res.status && res.data) {
+            setDepartmentEmployees(res.data);
+          } else {
+            setDepartmentEmployees([]);
+            if (res.message) toast.error(res.message);
+          }
+        }
+      } catch (error) {
+        console.error(error);
+        if (!cancelled) {
+          setDepartmentEmployees([]);
+          toast.error("Failed to load department employees");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingDepartmentEmployees(false);
+        }
       }
+    };
+
+    loadDepartmentEmployees();
+    return () => {
+      cancelled = true;
+    };
+  }, [assignmentMode, selectedDepartmentId, selectedSubDepartmentId]);
+
+  // Target employee IDs & resolved employee objects based on current mode
+  const targetEmployeeIds = useMemo(() => {
+    if (assignmentMode === "department") {
+      return departmentEmployees.map((e) => e.id);
+    }
+    return selectedEmployeeIds;
+  }, [assignmentMode, departmentEmployees, selectedEmployeeIds]);
+
+  const singleEmployeeId = targetEmployeeIds.length === 1 ? targetEmployeeIds[0] : "";
+
+  // Fetch full employee details when a single employee is selected (for Default Policy badge)
+  useEffect(() => {
+    if (!singleEmployeeId) {
+      setSingleEmployeeDetail(null);
+      return;
     }
 
-    return result;
-  }, [employees, selectedDepartmentId, selectedSubDepartmentId, departments, subDepartments]);
+    let cancelled = false;
+    getEmployeeById(singleEmployeeId)
+      .then((res) => {
+        if (!cancelled && res.status && res.data) {
+          setSingleEmployeeDetail(res.data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSingleEmployeeDetail(null);
+      });
 
-  const selectedEmployee = useMemo(() => {
-    return filteredEmployees.find((e) => e.id === selectedEmployeeId) || employees.find((e) => e.id === selectedEmployeeId);
-  }, [filteredEmployees, employees, selectedEmployeeId]);
+    return () => {
+      cancelled = true;
+    };
+  }, [singleEmployeeId]);
 
-  const selectedPolicy = useMemo(() => {
-    return policies.find((p) => p.id === selectedPolicyId);
-  }, [policies, selectedPolicyId]);
+  // Merge extraKnownEmployees into MultiSelect options so all selected items render labels cleanly
+  const multiSelectOptions: MultiSelectOption[] = useMemo(() => {
+    const map = new Map<string, MultiSelectOption>();
+    multiSelectProps.options.forEach((opt) => map.set(opt.value, opt));
+    selectedEmployeeIds.forEach((id) => {
+      if (!map.has(id)) {
+        const emp = extraKnownEmployees.get(id) || knownEmployees.get(id);
+        if (emp) {
+          map.set(id, {
+            value: emp.id,
+            label: emp.employeeName,
+            description: `${emp.employeeId}${emp.departmentName ? ` • ${emp.departmentName}` : ""}`,
+          });
+        }
+      }
+    });
+    return Array.from(map.values());
+  }, [multiSelectProps.options, selectedEmployeeIds, extraKnownEmployees, knownEmployees]);
+
+  const resolveEmployee = (id: string): EmployeeDropdownOption | undefined => {
+    return (
+      getEmployee(id) ||
+      extraKnownEmployees.get(id) ||
+      departmentEmployees.find((e) => e.id === id)
+    );
+  };
+
+  const selectedDepartment = useMemo(
+    () => departments.find((d) => d.id === selectedDepartmentId),
+    [departments, selectedDepartmentId]
+  );
+
+  const selectedSubDepartment = useMemo(
+    () => subDepartments.find((sd) => sd.id === selectedSubDepartmentId),
+    [subDepartments, selectedSubDepartmentId]
+  );
+
+  const selectedPolicy = useMemo(
+    () => policies.find((p) => p.id === selectedPolicyId),
+    [policies, selectedPolicyId]
+  );
+
+  const hasValidTarget =
+    assignmentMode === "department"
+      ? Boolean(selectedDepartmentId) && departmentEmployees.length > 0 && !loadingDepartmentEmployees
+      : selectedEmployeeIds.length > 0;
+
+  // Assignments belonging to currently targeted employees
+  const scopedAssignments = useMemo(() => {
+    if (targetEmployeeIds.length === 0) return [];
+    const targetSet = new Set(targetEmployeeIds);
+    return assignments.filter((a) => targetSet.has(a.employeeId));
+  }, [assignments, targetEmployeeIds]);
+
+  // Disable overlapping dates on calendar only when exactly 1 employee is targeted
+  const disabledDateRanges = useMemo(() => {
+    if (!singleEmployeeId) return [];
+    return scopedAssignments.map((a) => ({
+      from: parseISO(a.startDate),
+      to: parseISO(a.endDate),
+    }));
+  }, [scopedAssignments, singleEmployeeId]);
+
+  // Real-time overlap preview for multi-employee / department selection
+  const overlappingTargetCount = useMemo(() => {
+    if (!dateRange.from || targetEmployeeIds.length === 0) return 0;
+    const rangeStart = startOfDay(dateRange.from).getTime();
+    const rangeEnd = endOfDay(dateRange.to || dateRange.from).getTime();
+
+    const overlappingEmployees = new Set<string>();
+    for (const a of scopedAssignments) {
+      const aStart = startOfDay(parseISO(a.startDate)).getTime();
+      const aEnd = endOfDay(parseISO(a.endDate)).getTime();
+      if (aStart <= rangeEnd && aEnd >= rangeStart) {
+        overlappingEmployees.add(a.employeeId);
+      }
+    }
+    return overlappingEmployees.size;
+  }, [dateRange, scopedAssignments, targetEmployeeIds.length]);
+
+  const handleSelectAllFiltered = async () => {
+    setSelectingAllFiltered(true);
+    try {
+      const res = await getAllEmployeesForDropdown({
+        departmentId: selectedDepartmentId || undefined,
+        subDepartmentId: selectedSubDepartmentId || undefined,
+      });
+      if (!res.status || !res.data) {
+        toast.error(res.message || "Failed to load employees");
+        return;
+      }
+      if (res.data.length === 0) {
+        toast.info("No employees found in the current filter");
+        return;
+      }
+
+      setExtraKnownEmployees((prev) => {
+        const next = new Map(prev);
+        res.data!.forEach((emp) => next.set(emp.id, emp));
+        return next;
+      });
+
+      const mergedIds = Array.from(
+        new Set([...selectedEmployeeIds, ...res.data.map((e) => e.id)])
+      );
+      setSelectedEmployeeIds(mergedIds);
+      toast.success(`Selected ${res.data.length} employee(s) from filter`);
+    } catch (error) {
+      console.error(error);
+      toast.error("Failed to select employees");
+    } finally {
+      setSelectingAllFiltered(false);
+    }
+  };
 
   const handleAssignPolicy = async () => {
-    if (!selectedEmployeeId || !selectedPolicyId || !dateRange.from) {
-      toast.error("Please select employee, policy, and date range");
+    if (!hasValidTarget || !selectedPolicyId || !dateRange.from) {
+      toast.error("Please select target employee(s) or department, policy, and date range");
       return;
     }
 
     setIsPending(true);
     try {
-      const employee = employees.find((e) => e.id === selectedEmployeeId);
       const policy = policies.find((p) => p.id === selectedPolicyId);
-
-      if (!employee || !policy) {
-        toast.error("Invalid selection");
+      if (!policy) {
+        toast.error("Invalid policy selection");
         return;
       }
 
       const endDate = dateRange.to || dateRange.from;
 
-      const result = await createPolicyAssignment({
-        employeeId: selectedEmployeeId,
-        workingHoursPolicyId: selectedPolicyId,
-        startDate: dateRange.from,
-        endDate: endDate,
-      });
+      const result = await bulkCreatePolicyAssignments(
+        assignmentMode === "department"
+          ? {
+              departmentId: selectedDepartmentId,
+              subDepartmentId: selectedSubDepartmentId || undefined,
+              workingHoursPolicyId: selectedPolicyId,
+              startDate: dateRange.from,
+              endDate,
+            }
+          : {
+              employeeIds: selectedEmployeeIds,
+              workingHoursPolicyId: selectedPolicyId,
+              startDate: dateRange.from,
+              endDate,
+            }
+      );
 
-      if (!result.status) {
+      if (!result.status || !result.data) {
+        if (result.data?.skipped?.length) {
+          setLastSkippedResult({
+            policyName: policy.name,
+            createdCount: 0,
+            skipped: result.data.skipped,
+          });
+        }
         toast.error(result.message || "Failed to assign policy");
         return;
       }
 
-      // Add to local state
-      const newAssignment: PolicyAssignment = {
-        id: result.data?.id || Date.now().toString(),
-        employeeId: selectedEmployeeId,
-        employeeName: employee.employeeName,
-        policyId: selectedPolicyId,
-        policyName: policy.name,
-        startDate: dateRange.from.toISOString(),
-        endDate: endDate.toISOString(),
-        policyStartTime: policy.startWorkingHours,
-        policyEndTime: policy.endWorkingHours,
-      };
+      const createdAssignments: PolicyAssignment[] = result.data.created.map((a) => ({
+        id: a.id,
+        employeeId: a.employeeId,
+        employeeCode: a.employee?.employeeId || "",
+        employeeName: a.employee?.employeeName || resolveEmployee(a.employeeId)?.employeeName || "",
+        departmentId: a.employee?.departmentId,
+        policyId: a.workingHoursPolicyId,
+        policyName: a.workingHoursPolicy?.name || policy.name,
+        startDate: a.startDate,
+        endDate: a.endDate,
+        policyStartTime: a.workingHoursPolicy?.startWorkingHours || policy.startWorkingHours,
+        policyEndTime: a.workingHoursPolicy?.endWorkingHours || policy.endWorkingHours,
+      }));
 
-      setAssignments((prev) => [...prev, newAssignment]);
-      toast.success(`Policy "${policy.name}" assigned to ${employee.employeeName}`);
+      setAssignments((prev) => [...prev, ...createdAssignments]);
 
-      // Reset form
+      if (result.data.skipped.length > 0) {
+        setLastSkippedResult({
+          policyName: policy.name,
+          createdCount: result.data.created.length,
+          skipped: result.data.skipped,
+        });
+        toast.warning(result.message || "Policy assigned with some skipped employees");
+      } else {
+        setLastSkippedResult(null);
+        toast.success(result.message || `Policy "${policy.name}" assigned successfully`);
+      }
+
+      // Reset policy and date range
       setSelectedPolicyId("");
       setDateRange({ from: undefined, to: undefined });
     } catch (error) {
@@ -256,26 +492,30 @@ export default function AssignWorkingHoursPage() {
     }
   };
 
-  // Employee assignments for the selected employee
-  const employeeAssignments = useMemo(() => {
-    if (!selectedEmployeeId) return [];
-    return assignments.filter((a) => a.employeeId === selectedEmployeeId);
-  }, [assignments, selectedEmployeeId]);
+  const filteredSummaryAssignments = useMemo(() => {
+    const q = assignmentSearch.trim().toLowerCase();
+    if (!q) return assignments;
+    return assignments.filter(
+      (a) =>
+        a.employeeName.toLowerCase().includes(q) ||
+        (a.employeeCode || "").toLowerCase().includes(q) ||
+        a.policyName.toLowerCase().includes(q)
+    );
+  }, [assignments, assignmentSearch]);
 
-  // Get disabled date ranges for the selected employee (dates already assigned)
-  const disabledDateRanges = useMemo(() => {
-    if (!selectedEmployeeId) return [];
-    return employeeAssignments.map((a) => ({
-      from: parseISO(a.startDate),
-      to: parseISO(a.endDate),
-    }));
-  }, [employeeAssignments, selectedEmployeeId]);
+  const singleEmployee = singleEmployeeId ? resolveEmployee(singleEmployeeId) : undefined;
+  const assignButtonLabel =
+    assignmentMode === "department"
+      ? `Assign Policy to ${departmentEmployees.length} Employee${departmentEmployees.length === 1 ? "" : "s"}`
+      : selectedEmployeeIds.length > 1
+        ? `Assign Policy to ${selectedEmployeeIds.length} Employees`
+        : "Assign Policy";
 
   return (
     <div className="max-w-5xl mx-auto pb-10">
       {/* Header */}
       <div className="mb-6 flex items-center justify-between">
-        <Link href="/hr/working-hours">
+        <Link href="/hr/working-hours/view">
           <Button variant="ghost" size="sm">
             <ArrowLeft className="h-4 w-4 mr-2" />
             Back
@@ -285,17 +525,46 @@ export default function AssignWorkingHoursPage() {
         <div />
       </div>
 
-      {/* Filter by Department/Sub-Department */}
+      {/* Scope & Department Filter */}
       <Card className="mb-6">
-        <CardHeader>
-          <CardTitle>Filter Employees</CardTitle>
-          <CardDescription>Optionally filter employees by department and sub-department</CardDescription>
+        <CardHeader className="pb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <CardTitle>Assignment Target & Filter</CardTitle>
+              <CardDescription>
+                {assignmentMode === "employees"
+                  ? "Filter by department and select one or multiple employees"
+                  : "Assign policy to all active employees in a specific department"}
+              </CardDescription>
+            </div>
+            <Tabs
+              value={assignmentMode}
+              onValueChange={(val) => {
+                setAssignmentMode(val as AssignmentMode);
+                setLastSkippedResult(null);
+              }}
+            >
+              <TabsList>
+                <TabsTrigger value="employees" className="gap-1.5">
+                  <Users className="h-4 w-4" />
+                  Select Employees
+                </TabsTrigger>
+                <TabsTrigger value="department" className="gap-1.5">
+                  <Building2 className="h-4 w-4" />
+                  Entire Department
+                </TabsTrigger>
+              </TabsList>
+            </Tabs>
+          </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Department Filter */}
+            {/* Department Filter / Selector */}
             <div className="space-y-2">
-              <Label>Department</Label>
+              <Label>
+                Department{" "}
+                {assignmentMode === "department" && <span className="text-red-500">*</span>}
+              </Label>
               {loading ? (
                 <div className="h-10 bg-muted rounded animate-pulse" />
               ) : (
@@ -305,10 +574,18 @@ export default function AssignWorkingHoursPage() {
                   disabled={isPending || loading}
                 >
                   <SelectTrigger>
-                    <SelectValue placeholder="All departments" />
+                    <SelectValue
+                      placeholder={
+                        assignmentMode === "department"
+                          ? "Select department"
+                          : "All departments"
+                      }
+                    />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All departments</SelectItem>
+                    <SelectItem value="all">
+                      {assignmentMode === "department" ? "Select a department..." : "All departments"}
+                    </SelectItem>
                     {departments.map((dept) => (
                       <SelectItem key={dept.id} value={dept.id}>
                         {dept.name}
@@ -319,7 +596,7 @@ export default function AssignWorkingHoursPage() {
               )}
             </div>
 
-            {/* Sub-Department Filter */}
+            {/* Sub-Department Filter / Selector */}
             <div className="space-y-2">
               <Label>Sub-Department</Label>
               <Select
@@ -328,7 +605,11 @@ export default function AssignWorkingHoursPage() {
                 disabled={!selectedDepartmentId || isPending}
               >
                 <SelectTrigger>
-                  <SelectValue placeholder={selectedDepartmentId ? "All sub-departments" : "Select department first"} />
+                  <SelectValue
+                    placeholder={
+                      selectedDepartmentId ? "All sub-departments" : "Select department first"
+                    }
+                  />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All sub-departments</SelectItem>
@@ -341,6 +622,70 @@ export default function AssignWorkingHoursPage() {
               </Select>
             </div>
           </div>
+
+          {/* Department Mode Target Preview */}
+          {assignmentMode === "department" && (
+            <div className="rounded-lg border bg-muted/40 p-4">
+              {!selectedDepartmentId ? (
+                <p className="text-sm text-muted-foreground">
+                  Select a specific department above to target all active employees in that department.
+                </p>
+              ) : loadingDepartmentEmployees ? (
+                <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading employees in {selectedDepartment?.name}...
+                </div>
+              ) : departmentEmployees.length === 0 ? (
+                <p className="text-sm text-amber-600 dark:text-amber-400">
+                  No active employees found in {selectedDepartment?.name}
+                  {selectedSubDepartment ? ` • ${selectedSubDepartment.name}` : ""}.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-sm font-medium flex items-center gap-2">
+                      <Users className="h-4 w-4 text-primary" />
+                      <span>
+                        {departmentEmployees.length} active employee
+                        {departmentEmployees.length !== 1 ? "s" : ""} in{" "}
+                        <span className="text-primary">{selectedDepartment?.name}</span>
+                        {selectedSubDepartment && (
+                          <span className="text-muted-foreground">
+                            {" "}
+                            • {selectedSubDepartment.name}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 text-xs"
+                      onClick={() => {
+                        setExtraKnownEmployees((prev) => {
+                          const next = new Map(prev);
+                          departmentEmployees.forEach((emp) => next.set(emp.id, emp));
+                          return next;
+                        });
+                        setSelectedEmployeeIds(departmentEmployees.map((e) => e.id));
+                        setAssignmentMode("employees");
+                      }}
+                    >
+                      Customize selection
+                    </Button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                    {departmentEmployees.map((emp) => (
+                      <Badge key={emp.id} variant="secondary" className="text-xs font-normal">
+                        {emp.employeeName} ({emp.employeeId})
+                      </Badge>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -351,49 +696,105 @@ export default function AssignWorkingHoursPage() {
             <CalendarIcon className="h-5 w-5" />
             Assign Policy
           </CardTitle>
-          <CardDescription>Select an employee, policy, and date range to assign</CardDescription>
+          <CardDescription>
+            {assignmentMode === "employees"
+              ? "Select one or multiple employees, policy, and date range to assign"
+              : "Select policy and date range to assign to the selected department"}
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 gap-4">
-            {/* Row 1: Employee and Policy */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Employee Selection */}
-              <div className="space-y-2">
-                <Label>
-                  Employee <span className="text-red-500">*</span>
-                </Label>
-                {loading ? (
-                  <div className="h-10 bg-muted rounded animate-pulse" />
-                ) : (
-                  <Autocomplete
-                    options={filteredEmployees.map((e) => ({
-                      value: e.id,
-                      label: `${e.employeeName} (${e.employeeId})`,
-                    }))}
-                    value={selectedEmployeeId}
-                    onValueChange={setSelectedEmployeeId}
-                    placeholder="Search and select employee..."
-                    emptyMessage="No employees found"
-                    disabled={isPending}
-                  />
-                )}
-              </div>
+            {/* Row 1: Employees (if employees mode) and Policy */}
+            <div
+              className={`grid grid-cols-1 ${
+                assignmentMode === "employees" ? "md:grid-cols-2" : ""
+              } gap-4`}
+            >
+              {assignmentMode === "employees" && (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label>
+                      Employees <span className="text-red-500">*</span>
+                    </Label>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 px-2 text-xs text-primary"
+                        onClick={handleSelectAllFiltered}
+                        disabled={
+                          isPending ||
+                          selectingAllFiltered ||
+                          filteredEmployeeCount === 0
+                        }
+                      >
+                        {selectingAllFiltered ? (
+                          <Loader2 className="h-3 w-3 mr-1 animate-spin" />
+                        ) : (
+                          <CheckSquare className="h-3 w-3 mr-1" />
+                        )}
+                        Select All ({filteredEmployeeCount})
+                      </Button>
+                      {selectedEmployeeIds.length > 0 && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs text-muted-foreground hover:text-destructive"
+                          onClick={() => setSelectedEmployeeIds([])}
+                          disabled={isPending}
+                        >
+                          Clear ({selectedEmployeeIds.length})
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {loading ? (
+                    <div className="h-10 bg-muted rounded animate-pulse" />
+                  ) : (
+                    <MultiSelect
+                      options={multiSelectOptions}
+                      value={selectedEmployeeIds}
+                      onValueChange={setSelectedEmployeeIds}
+                      onSearch={multiSelectProps.onSearch}
+                      onLoadMore={multiSelectProps.onLoadMore}
+                      hasMore={multiSelectProps.hasMore}
+                      isLoading={multiSelectProps.isLoading}
+                      placeholder="Search and select employee(s)..."
+                      searchPlaceholder="Search by name or employee ID..."
+                      emptyMessage="No employees found"
+                      disabled={isPending}
+                      maxDisplayedItems={2}
+                      showSelectAll={false}
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Policy Selection */}
               <div className="space-y-2">
-                <Label className={!selectedEmployeeId ? "text-muted-foreground" : ""}>
+                <Label className={!hasValidTarget ? "text-muted-foreground" : ""}>
                   Policy <span className="text-red-500">*</span>
                 </Label>
                 {loading ? (
                   <div className="h-10 bg-muted rounded animate-pulse" />
                 ) : (
-                  <Select 
-                    value={selectedPolicyId} 
-                    onValueChange={setSelectedPolicyId} 
-                    disabled={isPending || !selectedEmployeeId}
+                  <Select
+                    value={selectedPolicyId}
+                    onValueChange={setSelectedPolicyId}
+                    disabled={isPending || !hasValidTarget}
                   >
-                    <SelectTrigger className={!selectedEmployeeId ? "opacity-50" : ""}>
-                      <SelectValue placeholder={selectedEmployeeId ? "Select policy" : "Select employee first"} />
+                    <SelectTrigger className={!hasValidTarget ? "opacity-50" : ""}>
+                      <SelectValue
+                        placeholder={
+                          hasValidTarget
+                            ? "Select policy"
+                            : assignmentMode === "department"
+                              ? "Select department first"
+                              : "Select employee(s) first"
+                        }
+                      />
                     </SelectTrigger>
                     <SelectContent>
                       {policies.map((policy) => (
@@ -414,12 +815,13 @@ export default function AssignWorkingHoursPage() {
 
             {/* Row 2: Date Range */}
             <div className="space-y-2">
-              <Label className={!selectedEmployeeId ? "text-muted-foreground" : ""}>
+              <Label className={!hasValidTarget ? "text-muted-foreground" : ""}>
                 Date Range <span className="text-red-500">*</span>
               </Label>
               <DateRangePicker
                 initialDateFrom={dateRange.from}
                 initialDateTo={dateRange.to}
+                range={dateRange}
                 onUpdate={({ range }) => {
                   setDateRange({ from: range.from, to: range.to });
                 }}
@@ -427,87 +829,204 @@ export default function AssignWorkingHoursPage() {
                 showCompare={false}
                 isPreset={false}
                 disabledDateRanges={disabledDateRanges}
-                placeholder={selectedEmployeeId ? "Select date range for policy" : "Select employee first"}
-                disabled={!selectedEmployeeId}
+                placeholder={
+                  hasValidTarget
+                    ? "Select date range for policy"
+                    : assignmentMode === "department"
+                      ? "Select department first"
+                      : "Select employee(s) first"
+                }
+                disabled={!hasValidTarget}
               />
             </div>
 
             {/* Selected Info */}
-            {(selectedEmployee || selectedPolicy) && (
+            {(hasValidTarget || selectedPolicy || dateRange.from) && (
               <div className="p-4 bg-muted rounded-lg space-y-2">
-                {selectedEmployee && (
+                {assignmentMode === "department" && selectedDepartment && (
                   <div className="text-sm">
-                    <span className="font-medium">Employee:</span> {selectedEmployee.employeeName} ({selectedEmployee.employeeId})
-                    {selectedEmployee.departmentName && (
-                      <span className="text-muted-foreground"> • {selectedEmployee.departmentName}</span>
+                    <span className="font-medium">Target Department:</span>{" "}
+                    {selectedDepartment.name}
+                    {selectedSubDepartment && ` • ${selectedSubDepartment.name}`} (
+                    {departmentEmployees.length} employee
+                    {departmentEmployees.length !== 1 ? "s" : ""})
+                  </div>
+                )}
+
+                {assignmentMode === "employees" && selectedEmployeeIds.length === 1 && singleEmployee && (
+                  <div className="text-sm">
+                    <span className="font-medium">Employee:</span> {singleEmployee.employeeName} (
+                    {singleEmployee.employeeId})
+                    {singleEmployee.departmentName && (
+                      <span className="text-muted-foreground">
+                        {" "}
+                        • {singleEmployee.departmentName}
+                      </span>
                     )}
                   </div>
                 )}
-                {selectedPolicy && (
-                  <div className="text-sm">
-                    <span className="font-medium">Policy:</span> {selectedPolicy.name} ({selectedPolicy.startWorkingHours} -{" "}
-                    {selectedPolicy.endWorkingHours})
+
+                {assignmentMode === "employees" && selectedEmployeeIds.length > 1 && (
+                  <div className="text-sm space-y-1.5">
+                    <div>
+                      <span className="font-medium">Selected Employees:</span>{" "}
+                      {selectedEmployeeIds.length} employees
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                      {selectedEmployeeIds.slice(0, 20).map((id) => {
+                        const emp = resolveEmployee(id);
+                        return (
+                          <Badge key={id} variant="outline" className="text-xs bg-background gap-1">
+                            {emp ? `${emp.employeeName} (${emp.employeeId})` : id}
+                            <X
+                              className="h-3 w-3 cursor-pointer hover:text-destructive"
+                              onClick={() =>
+                                setSelectedEmployeeIds((prev) => prev.filter((item) => item !== id))
+                              }
+                            />
+                          </Badge>
+                        );
+                      })}
+                      {selectedEmployeeIds.length > 20 && (
+                        <Badge variant="secondary" className="text-xs">
+                          +{selectedEmployeeIds.length - 20} more
+                        </Badge>
+                      )}
+                    </div>
                   </div>
                 )}
+
+                {selectedPolicy && (
+                  <div className="text-sm">
+                    <span className="font-medium">Policy:</span> {selectedPolicy.name} (
+                    {selectedPolicy.startWorkingHours} - {selectedPolicy.endWorkingHours})
+                  </div>
+                )}
+
                 {dateRange.from && (
                   <div className="text-sm">
-                    <span className="font-medium">Period:</span> {format(dateRange.from, "MMM d, yyyy")}
-                    {dateRange.to && dateRange.to !== dateRange.from && ` - ${format(dateRange.to, "MMM d, yyyy")}`}
+                    <span className="font-medium">Period:</span>{" "}
+                    {format(dateRange.from, "MMM d, yyyy")}
+                    {dateRange.to &&
+                      dateRange.to.getTime() !== dateRange.from.getTime() &&
+                      ` - ${format(dateRange.to, "MMM d, yyyy")}`}
                   </div>
                 )}
               </div>
             )}
 
+            {/* Overlap Warning Preview for Multi / Department */}
+            {targetEmployeeIds.length > 1 && overlappingTargetCount > 0 && (
+              <Alert className="border-amber-500/40 bg-amber-50/60 dark:bg-amber-950/20">
+                <AlertTriangle className="h-4 w-4 text-amber-600" />
+                <AlertTitle className="text-amber-800 dark:text-amber-300">
+                  Overlapping Assignments Detected
+                </AlertTitle>
+                <AlertDescription className="text-amber-700 dark:text-amber-400">
+                  {overlappingTargetCount === targetEmployeeIds.length
+                    ? `All ${targetEmployeeIds.length} targeted employees already have overlapping policy assignments in this date range.`
+                    : `${overlappingTargetCount} of ${targetEmployeeIds.length} targeted employees already have overlapping assignments in this date range and will be skipped automatically.`}
+                </AlertDescription>
+              </Alert>
+            )}
+
             {/* Assign Button */}
             <Button
               onClick={handleAssignPolicy}
-              disabled={isPending || !selectedEmployeeId || !selectedPolicyId || !dateRange.from}
+              disabled={isPending || !hasValidTarget || !selectedPolicyId || !dateRange.from}
               className="w-full md:w-auto"
             >
               {isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
               <Plus className="h-4 w-4 mr-2" />
-              Assign Policy
+              {assignButtonLabel}
             </Button>
           </div>
         </CardContent>
       </Card>
 
-      {/* Employee's Assigned Policies - Always show when employee is selected */}
-      {selectedEmployeeId && (
+      {/* Skipped Employees Summary from Last Bulk Assignment */}
+      {lastSkippedResult && lastSkippedResult.skipped.length > 0 && (
+        <Alert className="mb-6 border-amber-500/40 bg-amber-50/50 dark:bg-amber-950/20">
+          <AlertTriangle className="h-4 w-4 text-amber-600" />
+          <div className="flex items-start justify-between gap-2 col-start-2">
+            <div className="space-y-1.5">
+              <AlertTitle className="text-amber-800 dark:text-amber-300">
+                {lastSkippedResult.createdCount > 0
+                  ? `Assigned "${lastSkippedResult.policyName}" to ${lastSkippedResult.createdCount} employee(s), ${lastSkippedResult.skipped.length} skipped`
+                  : `Could not assign "${lastSkippedResult.policyName}" — ${lastSkippedResult.skipped.length} employee(s) skipped`}
+              </AlertTitle>
+              <AlertDescription className="text-amber-700 dark:text-amber-400">
+                <p className="mb-1.5">
+                  The following employees already have overlapping policy assignments for the selected dates:
+                </p>
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                  {lastSkippedResult.skipped.map((s) => (
+                    <Badge key={s.employeeId} variant="outline" className="text-xs bg-background">
+                      {s.employeeName} ({s.employeeCode})
+                    </Badge>
+                  ))}
+                </div>
+              </AlertDescription>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 shrink-0"
+              onClick={() => setLastSkippedResult(null)}
+            >
+              <X className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+        </Alert>
+      )}
+
+      {/* Targeted Employee(s)' Assigned Policies */}
+      {targetEmployeeIds.length > 0 && (
         <Card className="border-primary/20">
           <CardHeader className="pb-3">
             <div className="flex items-center justify-between">
               <div>
                 <CardTitle className="text-lg flex items-center gap-2">
                   <CalendarIcon className="h-4 w-4 text-primary" />
-                  {selectedEmployee?.employeeName}&apos;s Assigned Policies
+                  {singleEmployee
+                    ? `${singleEmployee.employeeName}'s Assigned Policies`
+                    : assignmentMode === "department" && selectedDepartment
+                      ? `${selectedDepartment.name}'s Assigned Policies`
+                      : `Selected Employees' Assigned Policies`}
                 </CardTitle>
                 <CardDescription className="mt-1">
-                  {employeeAssignments.length === 0 
+                  {scopedAssignments.length === 0
                     ? "No policies assigned yet. Select a policy and date range above."
-                    : `${employeeAssignments.length} policy assignment${employeeAssignments.length !== 1 ? "s" : ""}`
-                  }
+                    : `${scopedAssignments.length} policy assignment${scopedAssignments.length !== 1 ? "s" : ""}`}
                 </CardDescription>
               </div>
-              {selectedEmployee?.workingHoursPolicyName && (
+              {singleEmployeeId && singleEmployeeDetail?.workingHoursPolicyName && (
                 <div className="text-right">
                   <p className="text-xs text-muted-foreground">Default Policy</p>
-                  <p className="text-sm font-medium">{selectedEmployee.workingHoursPolicyName}</p>
+                  <p className="text-sm font-medium">
+                    {singleEmployeeDetail.workingHoursPolicyName}
+                  </p>
                 </div>
               )}
             </div>
           </CardHeader>
           <CardContent>
-            {employeeAssignments.length === 0 ? (
+            {scopedAssignments.length === 0 ? (
               <div className="text-center py-8 text-muted-foreground">
                 <CalendarIcon className="h-12 w-12 mx-auto mb-3 opacity-20" />
                 <p className="text-sm">No custom policy assignments</p>
-                <p className="text-xs mt-1">Assign policies above to override the default for specific date ranges</p>
+                <p className="text-xs mt-1">
+                  Assign policies above to override the default for specific date ranges
+                </p>
               </div>
             ) : (
-              <div className="space-y-3">
-                {employeeAssignments
-                  .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime())
+              <div className="space-y-3 max-h-96 overflow-y-auto pr-1">
+                {scopedAssignments
+                  .slice()
+                  .sort(
+                    (a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime()
+                  )
                   .map((assignment) => {
                     const policy = policies.find((p) => p.id === assignment.policyId);
                     return (
@@ -518,7 +1037,16 @@ export default function AssignWorkingHoursPage() {
                         <div className="flex items-center gap-3">
                           <div className="h-10 w-1 rounded-full bg-primary" />
                           <div>
-                            <p className="font-medium text-sm">{assignment.policyName}</p>
+                            <p className="font-medium text-sm">
+                              {assignment.policyName}
+                              {!singleEmployeeId && (
+                                <span className="font-normal text-muted-foreground">
+                                  {" "}
+                                  • {assignment.employeeName}
+                                  {assignment.employeeCode ? ` (${assignment.employeeCode})` : ""}
+                                </span>
+                              )}
+                            </p>
                             {policy && (
                               <p className="text-xs text-muted-foreground">
                                 {policy.startWorkingHours} - {policy.endWorkingHours}
@@ -529,15 +1057,21 @@ export default function AssignWorkingHoursPage() {
                         <div className="flex items-center gap-4">
                           <div className="text-right">
                             <p className="text-sm font-medium">
-                              {format(parseISO(assignment.startDate), "MMM d")} - {format(parseISO(assignment.endDate), "MMM d, yyyy")}
+                              {format(parseISO(assignment.startDate), "MMM d")} -{" "}
+                              {format(parseISO(assignment.endDate), "MMM d, yyyy")}
                             </p>
                             <p className="text-xs text-muted-foreground">
-                              {Math.ceil((new Date(assignment.endDate).getTime() - new Date(assignment.startDate).getTime()) / (1000 * 60 * 60 * 24)) + 1} days
+                              {Math.ceil(
+                                (new Date(assignment.endDate).getTime() -
+                                  new Date(assignment.startDate).getTime()) /
+                                  (1000 * 60 * 60 * 24)
+                              ) + 1}{" "}
+                              days
                             </p>
                           </div>
-                          <Button 
-                            variant="ghost" 
-                            size="icon" 
+                          <Button
+                            variant="ghost"
+                            size="icon"
                             className="h-8 w-8 text-muted-foreground hover:text-destructive"
                             onClick={() => setDeleteId(assignment.id)}
                           >
@@ -556,14 +1090,33 @@ export default function AssignWorkingHoursPage() {
       {/* All Assignments Summary - Always visible */}
       <Card className="mt-6">
         <CardHeader>
-          <CardTitle>All Assignments Summary</CardTitle>
-          <CardDescription>Overview of all policy assignments</CardDescription>
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <CardTitle>All Assignments Summary</CardTitle>
+              <CardDescription>Overview of all policy assignments</CardDescription>
+            </div>
+            {assignments.length > 0 && (
+              <div className="relative w-full sm:w-64">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  value={assignmentSearch}
+                  onChange={(e) => setAssignmentSearch(e.target.value)}
+                  placeholder="Search employee or policy..."
+                  className="pl-8 h-9"
+                />
+              </div>
+            )}
+          </div>
         </CardHeader>
         <CardContent>
-          {assignments.length === 0 ? (
+          {filteredSummaryAssignments.length === 0 ? (
             <div className="text-center py-8 text-muted-foreground">
               <CalendarIcon className="h-12 w-12 mx-auto mb-3 opacity-20" />
-              <p className="text-sm">No policy assignments found</p>
+              <p className="text-sm">
+                {assignments.length === 0
+                  ? "No policy assignments found"
+                  : "No matching policy assignments found"}
+              </p>
             </div>
           ) : (
             <Table>
@@ -576,16 +1129,28 @@ export default function AssignWorkingHoursPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {assignments.map((assignment) => (
+                {filteredSummaryAssignments.map((assignment) => (
                   <TableRow key={assignment.id}>
-                    <TableCell className="font-medium">{assignment.employeeName}</TableCell>
+                    <TableCell className="font-medium">
+                      {assignment.employeeName}
+                      {assignment.employeeCode ? (
+                        <span className="text-muted-foreground font-normal">
+                          {" "}
+                          ({assignment.employeeCode})
+                        </span>
+                      ) : null}
+                    </TableCell>
                     <TableCell>{assignment.policyName}</TableCell>
                     <TableCell>
                       {format(parseISO(assignment.startDate), "MMM d, yyyy")} -{" "}
                       {format(parseISO(assignment.endDate), "MMM d, yyyy")}
                     </TableCell>
                     <TableCell>
-                      <Button variant="ghost" size="icon" onClick={() => setDeleteId(assignment.id)}>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={() => setDeleteId(assignment.id)}
+                      >
                         <Trash2 className="h-4 w-4 text-destructive" />
                       </Button>
                     </TableCell>
@@ -608,7 +1173,10 @@ export default function AssignWorkingHoursPage() {
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => deleteId && handleDeleteAssignment(deleteId)} className="bg-destructive text-destructive-foreground hover:bg-destructive/90">
+            <AlertDialogAction
+              onClick={() => deleteId && handleDeleteAssignment(deleteId)}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
               Remove
             </AlertDialogAction>
           </AlertDialogFooter>

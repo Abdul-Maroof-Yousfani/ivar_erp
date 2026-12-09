@@ -32,11 +32,18 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { EllipsisIcon, Loader2, Pencil, Trash2, DollarSign, Percent } from "lucide-react";
+import { EllipsisIcon, Loader2, Pencil, Trash2, DollarSign, Percent, Plus } from "lucide-react";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { AllowanceHead, updateAllowanceHead, deleteAllowanceHead } from "@/lib/actions/allowance-head";
+import {
+  createEmptySlabRow,
+  formatAllowanceSlabsSummary,
+  type SlabFormRow,
+  toSlabFormRows,
+  validateAndBuildSlabs,
+} from "@/lib/allowance-slab";
 import { useAuth } from "@/components/providers/auth-provider";
 
 export type AllowanceHeadRow = AllowanceHead & { id: string };
@@ -73,8 +80,8 @@ export const columns: ColumnDef<AllowanceHeadRow>[] = [
     cell: ({ row }) => {
       const type = row.original.calculationType || "Amount";
       return (
-        <Badge variant={type === "Amount" ? "default" : "secondary"}>
-          {type}
+        <Badge variant={type === "Amount" ? "default" : type === "Slab" ? "outline" : "secondary"}>
+          {type === "Slab" ? "Salary Slab" : type}
         </Badge>
       );
     },
@@ -82,7 +89,7 @@ export const columns: ColumnDef<AllowanceHeadRow>[] = [
   {
     header: "Value",
     id: "value",
-    size: 150,
+    size: 260,
     cell: ({ row }) => {
       const item = row.original;
       if (item.calculationType === "Amount" && item.amount) {
@@ -102,6 +109,12 @@ export const columns: ColumnDef<AllowanceHeadRow>[] = [
           <div className="flex items-center gap-2">
             <span className="font-medium">{Number(item.percentage).toFixed(2)}%</span>
           </div>
+        );
+      } else if (item.calculationType === "Slab" && item.slabs?.length) {
+        return (
+          <span className="text-xs font-medium text-muted-foreground" title={formatAllowanceSlabsSummary(item.slabs)}>
+            {formatAllowanceSlabsSummary(item.slabs)}
+          </span>
         );
       }
       return <span className="text-muted-foreground">—</span>;
@@ -143,6 +156,7 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
     calculationType: item.calculationType || "Amount",
     amount: item.amount?.toString() || "",
     percentage: item.percentage?.toString() || "",
+    slabs: toSlabFormRows(item.slabs) as SlabFormRow[],
   });
 
   const canEdit = isAdmin() || hasPermission("allowance-head.update");
@@ -162,6 +176,13 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
       payload.amount = parseFloat(formData.amount);
     } else if (formData.calculationType === "Percentage" && formData.percentage) {
       payload.percentage = parseFloat(formData.percentage);
+    } else if (formData.calculationType === "Slab") {
+      const { slabs, error } = validateAndBuildSlabs(formData.name || "Allowance Head", formData.slabs);
+      if (error || !slabs) {
+        toast.error(error || "Invalid salary slabs");
+        return;
+      }
+      payload.slabs = slabs;
     }
 
     startTransition(async () => {
@@ -207,6 +228,7 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
                 calculationType: item.calculationType || "Amount",
                 amount: item.amount?.toString() || "",
                 percentage: item.percentage?.toString() || "",
+                slabs: toSlabFormRows(item.slabs),
               });
               setEditDialog(true);
             }}>
@@ -255,10 +277,11 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
                         calculationType: value,
                         amount: value === "Amount" ? formData.amount : "",
                         percentage: value === "Percentage" ? formData.percentage : "",
+                        slabs: value === "Slab" ? (formData.slabs.length ? formData.slabs : [createEmptySlabRow("0")]) : formData.slabs,
                       });
                     }}
                     disabled={isPending}
-                    className="flex gap-6"
+                    className="flex gap-4 flex-wrap"
                   >
                     <div className="flex items-center space-x-2">
                       <RadioGroupItem value="Amount" id="edit-calc-amount" />
@@ -270,6 +293,12 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
                       <RadioGroupItem value="Percentage" id="edit-calc-percentage" />
                       <Label htmlFor="edit-calc-percentage" className="cursor-pointer font-normal text-sm">
                         Percent
+                      </Label>
+                    </div>
+                    <div className="flex items-center space-x-2">
+                      <RadioGroupItem value="Slab" id="edit-calc-slab" />
+                      <Label htmlFor="edit-calc-slab" className="cursor-pointer font-normal text-sm">
+                        Salary Slab
                       </Label>
                     </div>
                   </RadioGroup>
@@ -293,7 +322,7 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
                     required
                   />
                 </div>
-              ) : (
+              ) : formData.calculationType === "Percentage" ? (
                 <div className="space-y-2">
                   <Label htmlFor="edit-percentage">
                     Percentage <span className="text-destructive">*</span>
@@ -310,6 +339,118 @@ function RowActions({ row }: { row: Row<AllowanceHeadRow> }) {
                     disabled={isPending}
                     required
                   />
+                </div>
+              ) : (
+                <div className="space-y-3 border-t pt-3">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <Label className="text-sm font-medium">
+                        Salary Range Slabs <span className="text-destructive">*</span>
+                      </Label>
+                      <p className="text-xs text-muted-foreground">
+                        Leave Max Salary empty on the last tier for &quot;above&quot;.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        const lastSlab = formData.slabs[formData.slabs.length - 1];
+                        const nextMin =
+                          lastSlab?.maxSalary && !Number.isNaN(Number(lastSlab.maxSalary))
+                            ? String(Number(lastSlab.maxSalary) + 1)
+                            : "";
+                        setFormData({
+                          ...formData,
+                          slabs: [...formData.slabs, createEmptySlabRow(nextMin)],
+                        });
+                      }}
+                      disabled={isPending}
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1" />
+                      Add Slab
+                    </Button>
+                  </div>
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {formData.slabs.map((slab, idx) => (
+                      <div key={idx} className="grid grid-cols-12 gap-2 items-end bg-muted/40 p-2 rounded-md border">
+                        <div className="col-span-4 space-y-1">
+                          <Label className="text-xs">Min Salary *</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={slab.minSalary}
+                            onChange={(e) => {
+                              const next = formData.slabs.map((s, sIdx) =>
+                                sIdx === idx ? { ...s, minSalary: e.target.value } : s
+                              );
+                              setFormData({ ...formData, slabs: next });
+                            }}
+                            disabled={isPending}
+                            required
+                            className="h-8"
+                          />
+                        </div>
+                        <div className="col-span-4 space-y-1">
+                          <Label className="text-xs">Max Salary</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="1"
+                            placeholder="No limit"
+                            value={slab.maxSalary}
+                            onChange={(e) => {
+                              const next = formData.slabs.map((s, sIdx) =>
+                                sIdx === idx ? { ...s, maxSalary: e.target.value } : s
+                              );
+                              setFormData({ ...formData, slabs: next });
+                            }}
+                            disabled={isPending}
+                            className="h-8"
+                          />
+                        </div>
+                        <div className="col-span-3 space-y-1">
+                          <Label className="text-xs">Amount *</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={slab.amount}
+                            onChange={(e) => {
+                              const next = formData.slabs.map((s, sIdx) =>
+                                sIdx === idx ? { ...s, amount: e.target.value } : s
+                              );
+                              setFormData({ ...formData, slabs: next });
+                            }}
+                            disabled={isPending}
+                            required
+                            className="h-8"
+                          />
+                        </div>
+                        <div className="col-span-1 flex justify-end">
+                          {formData.slabs.length > 1 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8 text-destructive hover:text-destructive"
+                              onClick={() =>
+                                setFormData({
+                                  ...formData,
+                                  slabs: formData.slabs.filter((_, sIdx) => sIdx !== idx),
+                                })
+                              }
+                              disabled={isPending}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>

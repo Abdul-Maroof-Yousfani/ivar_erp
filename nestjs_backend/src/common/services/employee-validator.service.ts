@@ -27,21 +27,43 @@ export class EmployeeValidatorService {
         const { row, data } = record;
 
         // Reference fields for traceability
-        const employeeId = data.employeeId || data.employeeID || data['Employee ID'] || data['EmployeeID'];
+        const employeeId = String(
+            data.employeeId ?? data.employeeID ?? data['Employee ID'] ?? data['EmployeeID'] ?? '',
+        ).trim();
         const employeeName = data.employeeName || data['Employee Name'] || data.name;
 
         const err = (field: string, value: any, reason: string): ValidationError =>
             ({ row, field, value, reason, employeeId, employeeName });
 
+        if (!employeeId) {
+            errors.push(err('EmployeeID', '', 'Employee ID is required.'));
+        }
+
+        const isEmptyLike = (v: any) => {
+            if (v === null || v === undefined) return true;
+            const s = String(v).trim().toLowerCase();
+            return s === '' || s === 'n/a' || s === 'na' || s === 'null' || s === 'none' || s === '-';
+        };
+
         // 5. Date Validation (optional fields - only validate format if provided)
         const joiningDate = data.joiningDate || data['Joining Date'] || data['Joining-Date'];
-        if (joiningDate && !this.isValidDate(joiningDate)) {
+        if (!isEmptyLike(joiningDate) && !this.isValidDate(joiningDate)) {
             errors.push(err('JoiningDate', joiningDate, 'Invalid Joining Date format. Use YYYY-MM-DD or DD-MM-YYYY.'));
         }
 
         const dob = data.dateOfBirth || data['Date of Birth'] || data['Date-Of-Birth'];
-        if (dob && !this.isValidDate(dob)) {
+        if (!isEmptyLike(dob) && !this.isValidDate(dob)) {
             errors.push(err('DateOfBirth', dob, 'Invalid Date of Birth format.'));
+        }
+
+        const cnicExpiry = data.cnicExpiryDate || data['CNIC Expiry Date'] || data['CNIC Expiry'];
+        if (!isEmptyLike(cnicExpiry) && !this.isValidDate(cnicExpiry)) {
+            errors.push(err('CNICExpiryDate', cnicExpiry, 'Invalid CNIC Expiry Date format.'));
+        }
+
+        const probationExpiry = data.probationExpiryDate || data['Probation Expiry'];
+        if (!isEmptyLike(probationExpiry) && !this.isValidDate(probationExpiry)) {
+            errors.push(err('ProbationExpiryDate', probationExpiry, 'Invalid Probation Expiry Date format.'));
         }
 
         // 6. Salary Validation (only validate format if provided)

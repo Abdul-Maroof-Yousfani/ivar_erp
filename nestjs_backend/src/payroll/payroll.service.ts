@@ -469,20 +469,54 @@ export class PayrollService {
           ? new Decimal(salaryBreakupTotal)
           : packageAmount;
 
+      // C. Calculate Attendance Deductions (Lates/Absents) (using total package amount, not just basic salary)
+      // Calculated before allowances so late arrivals can forfeit Attendance Allowance
+      const { attendanceDeduction, attendanceBreakup } =
+        await this.calculateAttendanceDeductions(
+          employee,
+          month,
+          year,
+          emp.workingHoursPolicy,
+          emp.policyAssignments, // Pass assignments
+          totalPackageAmount,
+          allHolidays,
+          effectiveStart,
+          effectiveEnd,
+          workedDays,
+        );
+
       // A. Calculate Allowances (Ad-hoc additional allowances)
-      let totalAdHocAllowances = this.calculateAllowances(emp.allowances || []);
+      // Policy: Attendance Allowance is forfeited for the month on the first late arrival
+      const hasLateArrival = (attendanceBreakup?.late?.count || 0) > 0;
+      const isAttendanceAllowance = (name?: string | null) =>
+        !!name && name.toLowerCase().includes('attendance');
+
+      const effectiveAllowances = (emp.allowances || []).map((allow: any) => {
+        const forfeited =
+          hasLateArrival && isAttendanceAllowance(allow.allowanceHead?.name);
+        return {
+          ...allow,
+          amount: forfeited ? 0 : allow.amount,
+          originalAmount: Number(allow.amount),
+          isForfeited: forfeited,
+        };
+      });
+
+      let totalAdHocAllowances = this.calculateAllowances(effectiveAllowances);
       // Prorate fixed/recurring allowances for mid-month joining/exit
       if (isMidMonthEntry) {
         totalAdHocAllowances = totalAdHocAllowances.mul(salaryFraction);
       }
 
       // Prepare allowance breakdown (only allowances with paymentMethod 'with_salary')
-      const allowanceBreakup = (emp.allowances || [])
+      const allowanceBreakup = effectiveAllowances
         .filter((allow: any) => allow.paymentMethod === 'with_salary')
         .map((allow: any) => ({
           id: allow.id,
           name: allow.allowanceHead?.name || 'Unknown',
           amount: Number(allow.amount),
+          originalAmount: allow.originalAmount,
+          isForfeited: allow.isForfeited,
           isTaxable: allow.isTaxable,
           taxPercentage: allow.taxPercentage
             ? Number(allow.taxPercentage)
@@ -546,32 +580,35 @@ export class PayrollService {
         monthStartDate,
         monthEndDate,
         allHolidays,
+        effectiveStart,
+        effectiveEnd,
+        workedDays,
       );
-
-      // C. Calculate Attendance Deductions (Lates/Absents) (using total package amount, not just basic salary)
-      const { attendanceDeduction, attendanceBreakup } =
-        await this.calculateAttendanceDeductions(
-          employee,
-          month,
-          year,
-          emp.workingHoursPolicy,
-          emp.policyAssignments, // Pass assignments
-          totalPackageAmount,
-          allHolidays,
-          effectiveStart,
-          effectiveEnd,
-          workedDays,
-        );
 
       // ── ZERO ATTENDANCE CHECK ──────────────────────────────────────────
       // If employee has NO attendance records at all in the month, set everything to zero
       // This prevents negative amounts and ensures clean zero payroll
+      const attendanceQueryStart = new Date(
+        Date.UTC(Number(normalizedYear), Number(normalizedMonth) - 1, 1) -
+          12 * 60 * 60 * 1000,
+      );
+      const attendanceQueryEnd = new Date(
+        Date.UTC(
+          Number(normalizedYear),
+          Number(normalizedMonth),
+          0,
+          23,
+          59,
+          59,
+          999,
+        ),
+      );
       const hasAnyAttendance = await this.prisma.attendance.count({
         where: {
           employeeId: employee.id,
           date: {
-            gte: monthStartDate,
-            lte: monthEndDate,
+            gte: attendanceQueryStart,
+            lte: attendanceQueryEnd,
           },
         },
       });
@@ -614,6 +651,12 @@ export class PayrollService {
             late: { count: 0, chargeableCount: 0, amount: 0 },
             halfDay: { count: 0, amount: 0 },
             shortDay: { count: 0, amount: 0 },
+            shortHours: {
+              expectedHours: 0,
+              workedHours: 0,
+              shortHours: 0,
+              amount: 0,
+            },
             leave: { count: 0, amount: 0 },
           },
           attendanceDeduction: 0,
@@ -2269,6 +2312,408 @@ export class PayrollService {
     return { effectivePackage, incrementBreakup };
   }
 
+  private toUtcDateKey(date: Date | string): string {
+    const shifted = new Date(new Date(date).getTime() + 12 * 60 * 60 * 1000);
+    return `${shifted.getUTCFullYear()}-${String(shifted.getUTCMonth() + 1).padStart(2, '0')}-${String(shifted.getUTCDate()).padStart(2, '0')}`;
+  }
+
+  private isHolidayDateMatch(allHolidays: any[], utcDate: Date): boolean {
+    if (!allHolidays || allHolidays.length === 0) return false;
+    const targetMD = (utcDate.getUTCMonth() + 1) * 100 + utcDate.getUTCDate();
+    return allHolidays.some((holiday) => {
+      if (holiday?.isDeleted) return false;
+      const from = new Date(
+        new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
+      );
+      const to = new Date(
+        new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
+      );
+      const fromMD = (from.getUTCMonth() + 1) * 100 + from.getUTCDate();
+      const toMD = (to.getUTCMonth() + 1) * 100 + to.getUTCDate();
+      if (fromMD <= toMD) {
+        return targetMD >= fromMD && targetMD <= toMD;
+      }
+      return targetMD >= fromMD || targetMD <= toMD;
+    });
+  }
+
+  private resolvePolicyForDate(
+    date: Date,
+    defaultPolicy: any,
+    policyAssignments: any[],
+  ) {
+    const dateCheck = new Date(date);
+    dateCheck.setHours(0, 0, 0, 0);
+
+    const assignment = policyAssignments?.find((pa) => {
+      const start = new Date(pa.startDate);
+      start.setHours(0, 0, 0, 0);
+      const end = new Date(pa.endDate);
+      end.setHours(23, 59, 59, 999);
+      return dateCheck >= start && dateCheck <= end;
+    });
+
+    return assignment?.workingHoursPolicy || defaultPolicy;
+  }
+
+  private parseTimeToHours(timeStr?: string | null): number | null {
+    if (!timeStr) return null;
+    const [h, m] = timeStr.split(':').map(Number);
+    if (isNaN(h) || isNaN(m)) return null;
+    return h + m / 60;
+  }
+
+  private getDayOverrideForPolicy(policy: any, dayName: string): any {
+    if (!policy?.dayOverrides) return null;
+    if (Array.isArray(policy.dayOverrides)) {
+      return (
+        policy.dayOverrides.find(
+          (g: any) => Array.isArray(g?.days) && g.days.includes(dayName),
+        ) || null
+      );
+    }
+    if (typeof policy.dayOverrides === 'object') {
+      return (policy.dayOverrides as any)[dayName] || null;
+    }
+    return null;
+  }
+
+  private isPolicyDayOff(policy: any, dayName: string): boolean {
+    let isDayOff = dayName === 'saturday' || dayName === 'sunday';
+    const dayOverride = this.getDayOverrideForPolicy(policy, dayName);
+    if (dayOverride) {
+      if (dayOverride.enabled === false || dayOverride.dayType === 'off') {
+        return true;
+      }
+      if (dayOverride.enabled && dayOverride.dayType !== 'off') {
+        return false;
+      }
+    }
+    return isDayOff;
+  }
+
+  private getStandardShiftHours(policy: any): number {
+    if (!policy) return 8;
+    const startH = this.parseTimeToHours(policy.startWorkingHours);
+    const endH = this.parseTimeToHours(policy.endWorkingHours);
+    if (startH === null || endH === null) return 8;
+    let hours = endH - startH;
+    if (hours < 0) hours += 24;
+    const breakStartH = this.parseTimeToHours(policy.startBreakTime);
+    const breakEndH = this.parseTimeToHours(policy.endBreakTime);
+    if (breakStartH !== null && breakEndH !== null) {
+      let breakH = breakEndH - breakStartH;
+      if (breakH < 0) breakH += 24;
+      hours = Math.max(0, hours - breakH);
+    }
+    return hours > 0 ? hours : 8;
+  }
+
+  private getScheduledHoursForPolicyDay(policy: any, dayName: string): number {
+    if (!policy) return 0;
+    let startTime = policy.startWorkingHours;
+    let endTime = policy.endWorkingHours;
+    let startBreak = policy.startBreakTime;
+    let endBreak = policy.endBreakTime;
+    const dayOverride = this.getDayOverrideForPolicy(policy, dayName);
+    if (dayOverride?.enabled) {
+      if (dayOverride.overrideHours) {
+        startTime = dayOverride.startTime || startTime;
+        endTime = dayOverride.endTime || endTime;
+      }
+      if (dayOverride.overrideBreak) {
+        startBreak = dayOverride.startBreakTime;
+        endBreak = dayOverride.endBreakTime;
+      }
+    }
+    const startH = this.parseTimeToHours(startTime);
+    const endH = this.parseTimeToHours(endTime);
+    if (startH === null || endH === null) return 0;
+    let hours = endH - startH;
+    if (hours < 0) hours += 24;
+    const breakStartH = this.parseTimeToHours(startBreak);
+    const breakEndH = this.parseTimeToHours(endBreak);
+    if (breakStartH !== null && breakEndH !== null) {
+      let breakH = breakEndH - breakStartH;
+      if (breakH < 0) breakH += 24;
+      hours = Math.max(0, hours - breakH);
+    }
+    return Math.max(0, hours);
+  }
+
+  private getBreakHoursForPolicyDay(policy: any, dayName: string): number {
+    if (!policy) return 0;
+    let startBreak = policy.startBreakTime;
+    let endBreak = policy.endBreakTime;
+    const dayOverride = this.getDayOverrideForPolicy(policy, dayName);
+    if (dayOverride?.enabled && dayOverride.overrideBreak) {
+      startBreak = dayOverride.startBreakTime;
+      endBreak = dayOverride.endBreakTime;
+    }
+    const breakStartH = this.parseTimeToHours(startBreak);
+    const breakEndH = this.parseTimeToHours(endBreak);
+    if (breakStartH === null || breakEndH === null) return 0;
+    let breakH = breakEndH - breakStartH;
+    if (breakH < 0) breakH += 24;
+    return Math.max(0, breakH);
+  }
+
+  private hasApprovedLeaveForDate(employee: any, date: Date): boolean {
+    if (!employee?.leaveApplications || employee.leaveApplications.length === 0)
+      return false;
+
+    const dateOnly = new Date(
+      date.getFullYear(),
+      date.getMonth(),
+      date.getDate(),
+    );
+
+    return employee.leaveApplications.some((leave: any) => {
+      const fromDate = new Date(leave.fromDate);
+      const toDate = new Date(leave.toDate);
+      fromDate.setHours(0, 0, 0, 0);
+      toDate.setHours(23, 59, 59, 999);
+
+      return dateOnly >= fromDate && dateOnly <= toDate;
+    });
+  }
+
+  private buildMonthlyPolicyBuckets(params: {
+    employee: any;
+    month: string;
+    year: string;
+    defaultPolicy: any;
+    policyAssignments: any[];
+    allHolidays: any[];
+    effectiveStart: Date;
+    effectiveEnd: Date;
+    attendances: any[];
+  }) {
+    const {
+      employee,
+      month,
+      year,
+      defaultPolicy,
+      policyAssignments,
+      allHolidays,
+      effectiveStart,
+      effectiveEnd,
+      attendances,
+    } = params;
+
+    const totalDaysInMonth = new Date(
+      Number(year),
+      Number(month),
+      0,
+    ).getDate();
+
+    const attendanceMap = new Map<string, any>(
+      attendances.map((att) => [this.toUtcDateKey(att.date), att]),
+    );
+
+    const policyBuckets = new Map<
+      string,
+      {
+        policy: any;
+        stats: {
+          late: number;
+          absent: number;
+          halfDay: number;
+          shortDay: number;
+          leaveDays: number;
+          bucketDays: number;
+          expectedHours: number;
+          workedHours: number;
+          attendedWorkingDays: number;
+        };
+      }
+    >();
+
+    const getBucket = (policy: any) => {
+      if (!policy) return null;
+      if (!policyBuckets.has(policy.id)) {
+        policyBuckets.set(policy.id, {
+          policy,
+          stats: {
+            late: 0,
+            absent: 0,
+            halfDay: 0,
+            shortDay: 0,
+            leaveDays: 0,
+            bucketDays: 0,
+            expectedHours: 0,
+            workedHours: 0,
+            attendedWorkingDays: 0,
+          },
+        });
+      }
+      return policyBuckets.get(policy.id)!;
+    };
+
+    let leaveDaysCount = 0;
+    let sandwichAbsentCount = 0;
+
+    const dayNames = [
+      'sunday',
+      'monday',
+      'tuesday',
+      'wednesday',
+      'thursday',
+      'friday',
+      'saturday',
+    ];
+
+    for (let day = 1; day <= totalDaysInMonth; day++) {
+      const checkDate = new Date(Number(year), Number(month) - 1, day);
+      const checkDateUtc = new Date(
+        Date.UTC(Number(year), Number(month) - 1, day),
+      );
+
+      if (checkDate < effectiveStart || checkDate > effectiveEnd) {
+        continue;
+      }
+
+      const dateKey = `${year}-${String(Number(month)).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const att = attendanceMap.get(dateKey);
+      const hasLeave = this.hasApprovedLeaveForDate(employee, checkDate);
+      const policy = this.resolvePolicyForDate(
+        checkDate,
+        defaultPolicy,
+        policyAssignments,
+      );
+      const bucket = getBucket(policy);
+      if (bucket) {
+        bucket.stats.bucketDays++;
+      }
+
+      const dayName = dayNames[checkDateUtc.getUTCDay()];
+      const isDayOff = this.isPolicyDayOff(policy, dayName);
+      const isHoliday = this.isHolidayDateMatch(allHolidays, checkDateUtc);
+
+      if (hasLeave) {
+        leaveDaysCount++;
+        if (bucket) {
+          bucket.stats.leaveDays++;
+        }
+        continue;
+      }
+
+      if (isHoliday || isDayOff) {
+        if (att && att.status === 'absent') {
+          if (bucket) {
+            bucket.stats.absent++;
+            if (att.notes && att.notes.includes('Sandwich rule applied')) {
+              sandwichAbsentCount++;
+            }
+          }
+        }
+        continue;
+      }
+
+      if (bucket) {
+        if (att && att.status === 'absent') {
+          bucket.stats.absent++;
+        } else if (
+          att &&
+          (att.status === 'half-day' || att.status === 'halfday')
+        ) {
+          bucket.stats.halfDay++;
+        } else if (att && att.status === 'short-day') {
+          bucket.stats.shortDay++;
+        } else if (
+          att &&
+          (att.status === 'late' || (att.lateMinutes && att.lateMinutes > 0))
+        ) {
+          bucket.stats.late++;
+        }
+
+        // Accumulate expected vs worked hours for policies using monthly-hours deduction/overtime
+        if (
+          policy?.lateDeductionType === 'monthly-hours' &&
+          att &&
+          att.status !== 'absent'
+        ) {
+          const isAlreadyDeductedHalfDay =
+            (att.status === 'half-day' || att.status === 'halfday') &&
+            !!policy.halfDayDeductionType;
+          if (!isAlreadyDeductedHalfDay) {
+            const scheduledDayHours = this.getScheduledHoursForPolicyDay(
+              policy,
+              dayName,
+            );
+            let actualDayHours = 0;
+            if (att.workingHours !== null && att.workingHours !== undefined) {
+              actualDayHours = Number(att.workingHours);
+            } else if (att.checkIn && att.checkOut) {
+              const rawHours =
+                (new Date(att.checkOut).getTime() -
+                  new Date(att.checkIn).getTime()) /
+                (1000 * 60 * 60);
+              const breakH = this.getBreakHoursForPolicyDay(policy, dayName);
+              actualDayHours = Math.max(0, rawHours - breakH);
+            }
+            bucket.stats.expectedHours += scheduledDayHours;
+            bucket.stats.workedHours += actualDayHours;
+            bucket.stats.attendedWorkingDays++;
+          }
+        }
+      }
+    }
+
+    return {
+      totalDaysInMonth,
+      policyBuckets,
+      leaveDaysCount,
+      sandwichAbsentCount,
+    };
+  }
+
+  private resolveMonthlyHoursTarget(
+    policy: any,
+    stats: {
+      expectedHours: number;
+      workedHours: number;
+      attendedWorkingDays: number;
+      bucketDays: number;
+      leaveDays: number;
+      absent: number;
+      halfDay: number;
+    },
+    workedDays: number,
+    totalDaysInMonth: number,
+  ) {
+    const defaultDailyHours =
+      this.getScheduledHoursForPolicyDay(policy, 'monday') ||
+      this.getScheduledHoursForPolicyDay(policy, 'sunday') ||
+      this.getStandardShiftHours(policy);
+    const avgDailyHours =
+      stats.attendedWorkingDays > 0 && stats.expectedHours > 0
+        ? stats.expectedHours / stats.attendedWorkingDays
+        : defaultDailyHours;
+
+    let expectedHours = stats.expectedHours;
+    if (
+      policy.monthlyRequiredHours &&
+      Number(policy.monthlyRequiredHours) > 0
+    ) {
+      const activeDaysForBucket =
+        stats.bucketDays > 0 ? stats.bucketDays : workedDays;
+      const proratedTarget =
+        (Number(policy.monthlyRequiredHours) * activeDaysForBucket) /
+        totalDaysInMonth;
+      const excusedOrDeductedDays =
+        stats.leaveDays +
+        stats.absent +
+        (policy.halfDayDeductionType ? stats.halfDay : 0);
+      expectedHours = Math.max(
+        0,
+        proratedTarget - excusedOrDeductedDays * avgDailyHours,
+      );
+    }
+
+    return { expectedHours, avgDailyHours };
+  }
+
   private async calculateAttendanceDeductions(
     employee: any,
     month: string,
@@ -2281,9 +2726,12 @@ export class PayrollService {
     effectiveEnd: Date,
     workedDays: number,
   ): Promise<{ attendanceDeduction: Decimal; attendanceBreakup: any }> {
-    const startDate = new Date(`${year}-${month}-01`);
-    const endDate = new Date(Number(year), Number(month), 0);
-    const totalDaysInMonth = endDate.getDate();
+    const startDate = new Date(
+      Date.UTC(Number(year), Number(month) - 1, 1) - 12 * 60 * 60 * 1000,
+    );
+    const endDate = new Date(
+      Date.UTC(Number(year), Number(month), 0, 23, 59, 59, 999),
+    );
 
     const attendances = await this.prisma.attendance.findMany({
       where: {
@@ -2295,9 +2743,22 @@ export class PayrollService {
       },
     });
 
-    const attendanceMap = new Map<string, any>(
-      attendances.map((att) => [new Date(att.date).toDateString(), att]),
-    );
+    const {
+      totalDaysInMonth,
+      policyBuckets,
+      leaveDaysCount,
+      sandwichAbsentCount,
+    } = this.buildMonthlyPolicyBuckets({
+      employee,
+      month,
+      year,
+      defaultPolicy,
+      policyAssignments,
+      allHolidays,
+      effectiveStart,
+      effectiveEnd,
+      attendances,
+    });
 
     let totalDeduction = new Decimal(0);
 
@@ -2306,172 +2767,20 @@ export class PayrollService {
       workedDays > 0 ? workedDays : totalDaysInMonth,
     );
 
-    // Helper to check if date has approved leave
-    const hasApprovedLeave = (date: Date): boolean => {
-      if (
-        !employee.leaveApplications ||
-        employee.leaveApplications.length === 0
-      )
-        return false;
-
-      const dateOnly = new Date(
-        date.getFullYear(),
-        date.getMonth(),
-        date.getDate(),
-      );
-
-      return employee.leaveApplications.some((leave: any) => {
-        const fromDate = new Date(leave.fromDate);
-        const toDate = new Date(leave.toDate);
-        fromDate.setHours(0, 0, 0, 0);
-        toDate.setHours(23, 59, 59, 999);
-
-        return dateOnly >= fromDate && dateOnly <= toDate;
-      });
-    };
-
-    // Helper to resolve policy for a specific date
-    const getPolicyForDate = (date: Date) => {
-      const dateCheck = new Date(date);
-      dateCheck.setHours(0, 0, 0, 0);
-
-      // Check assignments (sorted by start date usually, but find is fine)
-      const assignment = policyAssignments?.find((pa) => {
-        const start = new Date(pa.startDate);
-        start.setHours(0, 0, 0, 0);
-        const end = new Date(pa.endDate);
-        end.setHours(23, 59, 59, 999); // End of day
-        return dateCheck >= start && dateCheck <= end;
-      });
-
-      return assignment?.workingHoursPolicy || defaultPolicy;
-    };
-
-    // Buckets to track counts per policy
-    const policyBuckets = new Map<
-      string,
-      {
-        policy: any;
-        stats: {
-          late: number;
-          absent: number;
-          halfDay: number;
-          shortDay: number;
-        };
-      }
-    >();
-
-    const getBucket = (policy: any) => {
-      if (!policy) return null;
-      if (!policyBuckets.has(policy.id)) {
-        policyBuckets.set(policy.id, {
-          policy,
-          stats: { late: 0, absent: 0, halfDay: 0, shortDay: 0 },
-        });
-      }
-      return policyBuckets.get(policy.id)!;
-    };
-
-    let leaveDaysCount = 0;
-
-    // Day names for policy override checks
-    const dayNames = [
-      'sunday',
-      'monday',
-      'tuesday',
-      'wednesday',
-      'thursday',
-      'friday',
-      'saturday',
-    ];
-
-    // Iterate through EVERY day of the month to ensure complete coverage
-    let sandwichAbsentCount = 0; // Track sandwich rule absences separately
-    
-    for (let day = 1; day <= totalDaysInMonth; day++) {
-      const checkDate = new Date(Number(year), Number(month) - 1, day);
-
-      // Skip days outside employment window — NOT absent, NOT paid
-      if (checkDate < effectiveStart || checkDate > effectiveEnd) {
-        continue;
-      }
-
-      const dateStr = checkDate.toDateString();
-      const att = attendanceMap.get(dateStr);
-      const hasLeave = hasApprovedLeave(checkDate);
-      const policy = getPolicyForDate(checkDate);
-      const bucket = getBucket(policy);
-
-      const dayName = dayNames[checkDate.getDay()];
-
-      // Check if it's a weekend or day-off based on policy
-      let isDayOff = dayName === 'saturday' || dayName === 'sunday';
-      if (policy?.dayOverrides && typeof policy.dayOverrides === 'object') {
-        const overrides = policy.dayOverrides as any;
-        if (overrides[dayName]) {
-          // If explicitly mentioned in overrides, use the enabled flag
-          // If enabled is true, it's a working day. If false, it's a day off.
-          isDayOff = !overrides[dayName].enabled;
-        }
-      }
-
-      // Check if it's a holiday
-      const isHoliday = allHolidays?.some((holiday) => {
-        const holidayStart = new Date(holiday.dateFrom);
-        const holidayEnd = new Date(holiday.dateTo);
-        holidayStart.setHours(0, 0, 0, 0);
-        holidayEnd.setHours(23, 59, 59, 999);
-        return checkDate >= holidayStart && checkDate <= holidayEnd;
-      });
-
-      if (hasLeave) {
-        leaveDaysCount++;
-        continue; // Leaves don't count towards deductions
-      }
-
-      // Check if it's a holiday or day off
-      if (isHoliday || isDayOff) {
-        // If there's an explicit attendance record marked as absent on a holiday/weekend, count it
-        if (att && att.status === 'absent') {
-          if (bucket) {
-            bucket.stats.absent++;
-            // Check if this is a sandwich rule absence (check notes)
-            if (att.notes && att.notes.includes('Sandwich rule applied')) {
-              sandwichAbsentCount++;
-            }
-          }
-        }
-        continue; // Skip other processing for holidays and weekends
-      }
-
-      if (bucket) {
-        // Only count as absent if there's an explicit attendance record with absent status
-        // Missing attendance records on working days should not automatically be counted as absent
-        // This prevents false absents on holidays or days without attendance records
-        if (att && att.status === 'absent') {
-          bucket.stats.absent++;
-        } else if (
-          att &&
-          (att.status === 'late' || (att.lateMinutes && att.lateMinutes > 0))
-        ) {
-          bucket.stats.late++;
-        } else if (att && att.status === 'half-day') {
-          bucket.stats.halfDay++;
-        } else if (att && att.status === 'short-day') {
-          bucket.stats.shortDay++;
-        }
-      }
-    }
-
     // 3. Calculate Deductions per Bucket
     let totalAbsentCount = 0;
     let totalLateCount = 0;
+    let totalChargeableLateCount = 0;
     let totalHalfDayCount = 0;
     let totalShortDayCount = 0;
+    let totalExpectedMonthlyHours = 0;
+    let totalWorkedMonthlyHours = 0;
+    let totalShortHours = 0;
 
     let totalHalfDayDeductionAmount = new Decimal(0);
     let totalShortDayDeductionAmount = new Decimal(0);
     let totalLateDeductionAmount = new Decimal(0);
+    let totalShortHoursDeductionAmount = new Decimal(0);
 
     for (const { policy, stats } of policyBuckets.values()) {
       totalAbsentCount += stats.absent;
@@ -2543,8 +2852,33 @@ export class PayrollService {
         }
       }
 
-      // Late Deduction
-      if (
+      // Late Deduction OR Monthly Working Hours Shortfall Deduction
+      if (policy.lateDeductionType === 'monthly-hours') {
+        const { expectedHours, avgDailyHours } =
+          this.resolveMonthlyHoursTarget(
+            policy,
+            stats,
+            workedDays,
+            totalDaysInMonth,
+          );
+
+        const shortHours = Math.max(
+          0,
+          Math.round((expectedHours - stats.workedHours) * 100) / 100,
+        );
+
+        totalExpectedMonthlyHours += expectedHours;
+        totalWorkedMonthlyHours += stats.workedHours;
+        totalShortHours += shortHours;
+
+        if (shortHours > 0 && avgDailyHours > 0) {
+          const hourlyDeductionRate = perDaySalary.div(avgDailyHours);
+          const amount = hourlyDeductionRate.mul(shortHours);
+          totalShortHoursDeductionAmount =
+            totalShortHoursDeductionAmount.add(amount);
+          totalDeduction = totalDeduction.add(amount);
+        }
+      } else if (
         policy.lateDeductionType &&
         policy.lateDeductionPercent &&
         stats.late > 0
@@ -2558,12 +2892,27 @@ export class PayrollService {
         }
 
         if (chargeableLates > 0) {
-          const deductionPerLate = perDaySalary.mul(
-            new Decimal(policy.lateDeductionPercent).div(100),
-          );
-          const amount = deductionPerLate.mul(chargeableLates);
-          totalLateDeductionAmount = totalLateDeductionAmount.add(amount);
-          totalDeduction = totalDeduction.add(amount);
+          if (policy.lateDeductionType === 'every-3-lates') {
+            // Deduct 1 day's salary (or configured % of 1 day) for every 3 chargeable lates
+            const deductibleSlabs = Math.floor(chargeableLates / 3);
+            if (deductibleSlabs > 0) {
+              totalChargeableLateCount += deductibleSlabs * 3;
+              const deductionPerSlab = perDaySalary.mul(
+                new Decimal(policy.lateDeductionPercent).div(100),
+              );
+              const amount = deductionPerSlab.mul(deductibleSlabs);
+              totalLateDeductionAmount = totalLateDeductionAmount.add(amount);
+              totalDeduction = totalDeduction.add(amount);
+            }
+          } else {
+            totalChargeableLateCount += chargeableLates;
+            const deductionPerLate = perDaySalary.mul(
+              new Decimal(policy.lateDeductionPercent).div(100),
+            );
+            const amount = deductionPerLate.mul(chargeableLates);
+            totalLateDeductionAmount = totalLateDeductionAmount.add(amount);
+            totalDeduction = totalDeduction.add(amount);
+          }
         }
       }
     }
@@ -2581,7 +2930,7 @@ export class PayrollService {
       },
       late: {
         count: totalLateCount,
-        chargeableCount: totalLateCount, // Simplified for UI
+        chargeableCount: totalChargeableLateCount,
         amount: Math.round(totalLateDeductionAmount.toNumber()),
       },
       halfDay: {
@@ -2591,6 +2940,12 @@ export class PayrollService {
       shortDay: {
         count: totalShortDayCount,
         amount: Math.round(totalShortDayDeductionAmount.toNumber()),
+      },
+      shortHours: {
+        expectedHours: Math.round(totalExpectedMonthlyHours * 100) / 100,
+        workedHours: Math.round(totalWorkedMonthlyHours * 100) / 100,
+        shortHours: Math.round(totalShortHours * 100) / 100,
+        amount: Math.round(totalShortHoursDeductionAmount.toNumber()),
       },
       leave: {
         count: leaveDaysCount,
@@ -2611,10 +2966,17 @@ export class PayrollService {
     monthStartDate: Date,
     monthEndDate: Date,
     allHolidays: any[],
+    effectiveStart?: Date,
+    effectiveEnd?: Date,
+    workedDays?: number,
   ): Promise<{ overtimeAmount: Decimal; overtimeBreakup: any[] }> {
     // Fetch approved OvertimeRequests for this month
-    const startDate = new Date(`${year}-${month}-01`);
-    const endDate = new Date(Number(year), Number(month), 0);
+    const startDate = new Date(
+      Date.UTC(Number(year), Number(month) - 1, 1) - 12 * 60 * 60 * 1000,
+    );
+    const endDate = new Date(
+      Date.UTC(Number(year), Number(month), 0, 23, 59, 59, 999),
+    );
 
     const overtimes = await this.prisma.overtimeRequest.findMany({
       where: {
@@ -2635,39 +2997,31 @@ export class PayrollService {
       return { overtimeAmount: amount, overtimeBreakup };
     }
 
-    // Helper to resolve policy for a specific date
-    const getPolicyForDate = (date: Date) => {
-      const dateCheck = new Date(date);
-      dateCheck.setHours(0, 0, 0, 0);
-
-      const assignment = policyAssignments?.find((pa) => {
-        const start = new Date(pa.startDate);
-        start.setHours(0, 0, 0, 0);
-        const end = new Date(pa.endDate);
-        end.setHours(23, 59, 59, 999);
-        return dateCheck >= start && dateCheck <= end;
-      });
-
-      return assignment?.workingHoursPolicy || defaultPolicy;
-    };
-
     const totalDaysInMonth = monthEndDate.getDate();
-    const hourlyRate = basicSalary.div(totalDaysInMonth).div(8); // Use calculated basic salary
+    const getHourlyRateForPolicy = (policy: any) => {
+      const shiftHours = this.getStandardShiftHours(policy);
+      return basicSalary.div(totalDaysInMonth).div(shiftHours);
+    };
 
     // Process overtime requests
     for (const ot of overtimes) {
-      const policy = getPolicyForDate(ot.date);
-      // If no policy found for date (and no default), skip?? Or assume 1?
-      // Fallback to 1 if no rates defined
-      let rateMultiplier = new Decimal(1);
-      if (policy && policy.overtimeRate) {
-        rateMultiplier = new Decimal(policy.overtimeRate);
-      }
+      const policy = this.resolvePolicyForDate(
+        ot.date,
+        defaultPolicy,
+        policyAssignments,
+      );
+      const hourlyRate = getHourlyRateForPolicy(policy);
+      const rateMultiplier =
+        policy && policy.overtimeRate && Number(policy.overtimeRate) > 0
+          ? new Decimal(policy.overtimeRate)
+          : new Decimal(0);
 
-      let holidayMultiplier = rateMultiplier;
-      if (policy && policy.gazzetedOvertimeRate) {
-        holidayMultiplier = new Decimal(policy.gazzetedOvertimeRate);
-      }
+      const holidayMultiplier =
+        policy &&
+        policy.gazzetedOvertimeRate &&
+        Number(policy.gazzetedOvertimeRate) > 0
+          ? new Decimal(policy.gazzetedOvertimeRate)
+          : new Decimal(0);
 
       const weekdayHours = new Decimal(ot.weekdayOvertimeHours || 0);
       const holidayHours = new Decimal(ot.holidayOvertimeHours || 0);
@@ -2683,8 +3037,8 @@ export class PayrollService {
           id: ot.id,
           title: ot.title || 'Overtime',
           date: ot.date,
-          weekdayHours: weekdayHours.toNumber(),
-          holidayHours: holidayHours.toNumber(),
+          weekdayHours: weekdayAmt.gt(0) ? weekdayHours.toNumber() : 0,
+          holidayHours: holidayAmt.gt(0) ? holidayHours.toNumber() : 0,
           amount: otTotal.toNumber(),
           type: ot.overtimeType,
           source: 'overtime_request',
@@ -2692,8 +3046,7 @@ export class PayrollService {
       }
     }
 
-    // Fetch ALL attendance records for the month to check for overtime on holidays/weekends
-    // We need all records with checkIn/checkOut to identify holidays/off days even if overtimeHours is not set
+    // Fetch ALL attendance records for the month (used for holidays/weekends/daily OT and monthly-hours surplus)
     const attendances = await this.prisma.attendance.findMany({
       where: {
         employeeId: employee.id,
@@ -2701,114 +3054,62 @@ export class PayrollService {
           gte: startDate,
           lte: endDate,
         },
-        checkIn: { not: null },
-        checkOut: { not: null },
       },
       orderBy: { date: 'asc' },
     });
 
-    // Helper to check if a date is a holiday
-    const isHoliday = (date: Date): boolean => {
-      const month = date.getMonth() + 1;
-      const day = date.getDate();
-      return allHolidays.some((holiday) => {
-        const holidayFrom = new Date(holiday.dateFrom);
-        const holidayTo = new Date(holiday.dateTo);
-        const holidayMonthFrom = holidayFrom.getMonth() + 1;
-        const holidayDayFrom = holidayFrom.getDate();
-        const holidayMonthTo = holidayTo.getMonth() + 1;
-        const holidayDayTo = holidayTo.getDate();
+    const dayNames = [
+      'sunday',
+      'monday',
+      'tuesday',
+      'wednesday',
+      'thursday',
+      'friday',
+      'saturday',
+    ];
 
-        // Check if date falls within holiday range
-        if (holidayMonthFrom === holidayMonthTo) {
-          return (
-            month === holidayMonthFrom &&
-            day >= holidayDayFrom &&
-            day <= holidayDayTo
-          );
-        } else {
-          // Holiday spans across months
-          return (
-            (month === holidayMonthFrom && day >= holidayDayFrom) ||
-            (month === holidayMonthTo && day <= holidayDayTo)
-          );
-        }
-      });
-    };
-
-    // Helper to check if a date is a weekend
-    const isWeekend = (date: Date): boolean => {
-      const day = date.getDay();
-      return day === 0 || day === 6; // Sunday or Saturday
-    };
-
-    // Helper to check if a date is a weekly off day based on policy
-    const isWeeklyOff = (date: Date, policy: any): boolean => {
-      const dayNames = [
-        'sunday',
-        'monday',
-        'tuesday',
-        'wednesday',
-        'thursday',
-        'friday',
-        'saturday',
-      ];
-      const dayName = dayNames[date.getDay()];
-
-      // If policy has dayOverrides, check if this day is marked as off
-      if (
-        policy &&
-        policy.dayOverrides &&
-        typeof policy.dayOverrides === 'object'
-      ) {
-        const overrides = policy.dayOverrides as Record<string, any>;
-        const dayConfig = overrides[dayName];
-        if (dayConfig && dayConfig.dayType === 'off') {
-          return true;
-        }
-        // If day is explicitly enabled/working, it's not an off day
-        if (dayConfig && dayConfig.enabled && dayConfig.dayType !== 'off') {
-          return false;
-        }
-      }
-
-      // Default: Weekends (Saturday=6, Sunday=0) are off days if no policy override
-      const dayOfWeek = date.getDay();
-      return dayOfWeek === 0 || dayOfWeek === 6; // Sunday or Saturday
-    };
-
-    // Process attendance records for overtime
-    // Track dates already covered by overtime requests to avoid double counting
+    // Process attendance records for holiday/off-day and daily regular overtime
     const overtimeRequestDates = new Set(
-      overtimes.map((ot) => new Date(ot.date).toDateString()),
+      overtimes.map((ot) => this.toUtcDateKey(ot.date)),
     );
 
     for (const attendance of attendances) {
-      const attDate = new Date(attendance.date);
-      const attDateString = attDate.toDateString();
-      const policy = getPolicyForDate(attDate);
-
-      const isHolidayDate = isHoliday(attDate);
-      const isWeekendDate = isWeekend(attDate);
-      const isOffDay = isWeeklyOff(attDate, policy);
-      const isOnHolidayOrOff = isHolidayDate || isOffDay;
-
-      // Skip if already covered by overtime request (unless it's a holiday/off day - those always count)
-      if (overtimeRequestDates.has(attDateString) && !isOnHolidayOrOff) {
+      if (!attendance.checkIn || !attendance.checkOut) {
         continue;
       }
 
-      // Get rates from policy
-      let rateMultiplier = new Decimal(1);
-      if (policy && policy.overtimeRate) {
-        rateMultiplier = new Decimal(policy.overtimeRate);
-      }
-      let holidayMultiplier = rateMultiplier;
-      if (policy && policy.gazzetedOvertimeRate) {
-        holidayMultiplier = new Decimal(policy.gazzetedOvertimeRate);
+      const attDateKey = this.toUtcDateKey(attendance.date);
+      const attDate = new Date(`${attDateKey}T00:00:00.000Z`);
+      const policy = this.resolvePolicyForDate(
+        attDate,
+        defaultPolicy,
+        policyAssignments,
+      );
+      const hourlyRate = getHourlyRateForPolicy(policy);
+      const dayName = dayNames[attDate.getUTCDay()];
+
+      const isHolidayDate = this.isHolidayDateMatch(allHolidays, attDate);
+      const dayOfWeek = attDate.getUTCDay();
+      const isWeekendDate = dayOfWeek === 0 || dayOfWeek === 6;
+      const isOffDay = this.isPolicyDayOff(policy, dayName);
+      const isOnHolidayOrOff = isHolidayDate || isOffDay;
+
+      // Skip if already covered by overtime request (unless it's a holiday/off day - those always count)
+      if (overtimeRequestDates.has(attDateKey) && !isOnHolidayOrOff) {
+        continue;
       }
 
-      // Get overtimeHours from attendance record
+      const rateMultiplier =
+        policy && policy.overtimeRate && Number(policy.overtimeRate) > 0
+          ? new Decimal(policy.overtimeRate)
+          : new Decimal(0);
+      const holidayMultiplier =
+        policy &&
+        policy.gazzetedOvertimeRate &&
+        Number(policy.gazzetedOvertimeRate) > 0
+          ? new Decimal(policy.gazzetedOvertimeRate)
+          : new Decimal(0);
+
       let otHours: Decimal | null = null;
       if (attendance.overtimeHours) {
         otHours =
@@ -2817,10 +3118,9 @@ export class PayrollService {
             : new Decimal(attendance.overtimeHours);
       }
 
-      // For holidays/off days: use overtimeHours if available, otherwise all working hours are overtime
-      if (isOnHolidayOrOff && attendance.checkIn && attendance.checkOut) {
+      // For holidays/off days: count only if gazzetedOvertimeRate is configured (> 0)
+      if (isOnHolidayOrOff) {
         if (!otHours || otHours.eq(0)) {
-          // If no overtimeHours calculated, use workingHours (all hours worked are overtime on holidays/off days)
           otHours = attendance.workingHours
             ? attendance.workingHours instanceof Decimal
               ? attendance.workingHours
@@ -2828,7 +3128,7 @@ export class PayrollService {
             : new Decimal(0);
         }
 
-        if (otHours && otHours.gt(0)) {
+        if (otHours && otHours.gt(0) && holidayMultiplier.gt(0)) {
           const overtimeAmt = hourlyRate.mul(holidayMultiplier).mul(otHours);
           amount = amount.add(overtimeAmt);
           overtimeBreakup.push({
@@ -2842,25 +3142,90 @@ export class PayrollService {
             source: 'attendance',
           });
         }
-      } else if (otHours && otHours.gt(0)) {
-        // Regular overtime (already calculated in attendance service)
-        // Only add if not already covered by overtime request
-        if (!overtimeRequestDates.has(attDateString)) {
-          const overtimeAmt = hourlyRate.mul(rateMultiplier).mul(otHours);
+      } else if (
+        policy?.lateDeductionType !== 'monthly-hours' &&
+        otHours &&
+        otHours.gt(0) &&
+        rateMultiplier.gt(0) &&
+        policy?.otStartsAt
+      ) {
+        // Regular daily overtime (for non-monthly-hours policies when overtimeRate and otStartsAt are configured)
+        const overtimeAmt = hourlyRate.mul(rateMultiplier).mul(otHours);
 
-          if (overtimeAmt.gt(0)) {
-            amount = amount.add(overtimeAmt);
-            overtimeBreakup.push({
-              id: `attendance-${attendance.id}`,
-              title: isWeekendDate ? 'Weekend Overtime' : 'Regular Overtime',
-              date: attendance.date,
-              weekdayHours: otHours.toNumber(),
-              holidayHours: 0,
-              amount: overtimeAmt.toNumber(),
-              type: isWeekendDate ? 'weekend' : 'regular',
-              source: 'attendance',
-            });
-          }
+        if (overtimeAmt.gt(0)) {
+          amount = amount.add(overtimeAmt);
+          overtimeBreakup.push({
+            id: `attendance-${attendance.id}`,
+            title: isWeekendDate ? 'Weekend Overtime' : 'Regular Overtime',
+            date: attendance.date,
+            weekdayHours: otHours.toNumber(),
+            holidayHours: 0,
+            amount: overtimeAmt.toNumber(),
+            type: isWeekendDate ? 'weekend' : 'regular',
+            source: 'attendance',
+          });
+        }
+      }
+    }
+
+    // Monthly-hours policies (e.g. Shop shifts): net total worked hours vs required hours at month end
+    const resolvedEffectiveStart =
+      effectiveStart || new Date(Number(year), Number(month) - 1, 1, 0, 0, 0, 0);
+    const resolvedEffectiveEnd =
+      effectiveEnd || new Date(Number(year), Number(month), 0, 23, 59, 59, 999);
+    const resolvedWorkedDays = workedDays && workedDays > 0 ? workedDays : totalDaysInMonth;
+
+    const { policyBuckets } = this.buildMonthlyPolicyBuckets({
+      employee,
+      month,
+      year,
+      defaultPolicy,
+      policyAssignments,
+      allHolidays,
+      effectiveStart: resolvedEffectiveStart,
+      effectiveEnd: resolvedEffectiveEnd,
+      attendances,
+    });
+
+    for (const { policy, stats } of policyBuckets.values()) {
+      if (policy?.lateDeductionType !== 'monthly-hours') continue;
+      const rateMultiplier =
+        policy.overtimeRate && Number(policy.overtimeRate) > 0
+          ? new Decimal(policy.overtimeRate)
+          : new Decimal(0);
+      if (rateMultiplier.lte(0)) continue;
+
+      const { expectedHours, avgDailyHours } = this.resolveMonthlyHoursTarget(
+        policy,
+        stats,
+        resolvedWorkedDays,
+        totalDaysInMonth,
+      );
+
+      const surplusHours = Math.max(
+        0,
+        Math.round((stats.workedHours - expectedHours) * 100) / 100,
+      );
+
+      if (surplusHours > 0 && avgDailyHours > 0) {
+        const bucketHourlyRate = basicSalary
+          .div(totalDaysInMonth)
+          .div(avgDailyHours);
+        const surplusAmt = bucketHourlyRate
+          .mul(rateMultiplier)
+          .mul(surplusHours);
+        if (surplusAmt.gt(0)) {
+          amount = amount.add(surplusAmt);
+          overtimeBreakup.push({
+            id: `monthly-surplus-${policy.id}`,
+            title: `Monthly Extra Hours (${Math.round(stats.workedHours * 100) / 100}/${Math.round(expectedHours * 100) / 100}h)`,
+            date: monthEndDate,
+            weekdayHours: surplusHours,
+            holidayHours: 0,
+            amount: surplusAmt.toNumber(),
+            type: 'monthly_surplus',
+            source: 'monthly_hours',
+          });
         }
       }
     }
