@@ -2034,6 +2034,7 @@ export const PERMISSIONS = [
   { name: 'pos.sales.history.view', description: 'View POS Sales History' },
   { name: 'pos.sales.history.print', description: 'Print Receipt from Sales History' },
   { name: 'pos.sales.history.update-tender', description: 'Update Payment Tender on Completed Order' },
+  { name: 'pos.sales.oms.reconcile', description: 'Edit & Reconcile Red-Flagged OMS Orders and TR/STN' },
 
   // ── POS — Returns / Exchanges / Claims ─────────────────────────────────────
   { name: 'pos.return.create', description: 'Process a Return / Refund' },

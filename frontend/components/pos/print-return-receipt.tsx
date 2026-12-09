@@ -130,6 +130,8 @@ export interface PrintReturnReceiptProps {
     code: string;
     faceValue: number;
     expiresAt: string;
+    freeShippingOnShopify?: boolean;
+    freeShippingCode?: string | null;
   } | null;
   onClose: () => void;
 }
@@ -457,6 +459,8 @@ interface ReturnBodyProps {
     code: string;
     faceValue: number;
     expiresAt: string;
+    freeShippingOnShopify?: boolean;
+    freeShippingCode?: string | null;
   } | null;
 }
 
@@ -760,6 +764,17 @@ function ReturnBody({
           <p className="text-[8px]">
             Present this voucher for your next purchase
           </p>
+          {exchangeVoucher.freeShippingOnShopify &&
+            exchangeVoucher.freeShippingCode && (
+              <div className="mt-1 pt-1 border-t border-dotted border-zinc-300">
+                <p className="text-[8px] font-bold uppercase">
+                  + Shopify Free Shipping Code
+                </p>
+                <p className="font-black text-[11px] tracking-widest">
+                  {exchangeVoucher.freeShippingCode}
+                </p>
+              </div>
+            )}
         </div>
       )}
 

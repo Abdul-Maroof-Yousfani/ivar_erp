@@ -66,28 +66,262 @@ export class ShopifyService {
     catch { return false; }
   }
 
+  private isGid(id?: string | null): boolean {
+    return Boolean(id && id.startsWith('gid://'));
+  }
+
+  private async graphql<T = any>(
+    query: string,
+    variables?: Record<string, any>,
+  ): Promise<T> {
+    const token = await this.getAccessToken();
+    const res = await fetch(`${this.baseUrl}/graphql.json`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Access-Token': token,
+      },
+      body: JSON.stringify({ query, variables }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Shopify GraphQL HTTP ${res.status}: ${errText}`);
+    }
+
+    const json: any = await res.json();
+    if (Array.isArray(json.errors) && json.errors.length > 0) {
+      throw new Error(
+        `Shopify GraphQL errors: ${json.errors.map((e: any) => e.message).join('; ')}`,
+      );
+    }
+    return json.data as T;
+  }
+
+  private async verifyGraphqlDiscountNode(discountNodeId: string): Promise<{
+    found: boolean;
+    title: string;
+    typename?: string;
+  }> {
+    const data = await this.graphql<{
+      codeDiscountNode: {
+        id: string;
+        codeDiscount: { __typename: string; title?: string } | null;
+      } | null;
+    }>(
+      `query getCodeDiscountNode($id: ID!) {
+        codeDiscountNode(id: $id) {
+          id
+          codeDiscount {
+            __typename
+            ... on DiscountCodeBasic { title }
+            ... on DiscountCodeFreeShipping { title }
+          }
+        }
+      }`,
+      { id: discountNodeId },
+    );
+
+    if (!data?.codeDiscountNode?.codeDiscount) {
+      return { found: false, title: '' };
+    }
+    return {
+      found: true,
+      title: String(data.codeDiscountNode.codeDiscount.title || ''),
+      typename: data.codeDiscountNode.codeDiscount.__typename,
+    };
+  }
+
+  private normalizeEndsAt(expiresAt?: Date | string | null): string | undefined {
+    if (!expiresAt) return undefined;
+    const d =
+      expiresAt instanceof Date
+        ? new Date(expiresAt.getTime())
+        : new Date(expiresAt);
+    if (isNaN(d.getTime())) return undefined;
+    if (
+      d.getUTCHours() === 0 &&
+      d.getUTCMinutes() === 0 &&
+      d.getUTCSeconds() === 0
+    ) {
+      d.setUTCHours(23, 59, 59, 999);
+    }
+    return d.toISOString();
+  }
+
   async pushVoucherToShopify(voucher: {
-    id: string; code: string; voucherType: string; faceValue: number; expiresAt?: Date | null;
-  }): Promise<{ success: boolean; priceRuleId?: string; discountCodeId?: string; error?: string }> {
+    id: string;
+    code: string;
+    voucherType: string;
+    faceValue: number;
+    expiresAt?: Date | null;
+    freeShippingOnShopify?: boolean;
+    freeShippingCode?: string | null;
+  }): Promise<{
+    success: boolean;
+    priceRuleId?: string;
+    discountCodeId?: string;
+    freeShippingCode?: string;
+    freeShippingRuleId?: string;
+    partialOrphanedRuleId?: string;
+    error?: string;
+  }> {
     if (!this.SYNCABLE_TYPES.includes(voucher.voucherType)) return { success: false, error: 'NOT_SYNCABLE_TYPE' };
     if (!this.shopDomain) {
       this.logger.warn('[Shopify] Missing shop domain - skipping push');
       return { success: false, error: 'MISSING_CREDENTIALS' };
     }
     try {
-      const token = await this.getAccessToken();
+      const endsAt = this.normalizeEndsAt(voucher.expiresAt);
 
-      // Format expiry date safely (if date only was picked, extend to 23:59:59 end-of-day)
-      let endsAt: string | undefined = undefined;
-      if (voucher.expiresAt) {
-        const d = voucher.expiresAt instanceof Date ? new Date(voucher.expiresAt.getTime()) : new Date(voucher.expiresAt);
-        if (!isNaN(d.getTime())) {
-          if (d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0) {
-            d.setUTCHours(23, 59, 59, 999);
+      // When Free Shipping on Shopify is enabled, use Shopify GraphQL API so the fixed-amount
+      // voucher and its paired Free Shipping code have combinesWith configured to stack together.
+      if (voucher.freeShippingOnShopify) {
+        const startsAt = new Date().toISOString();
+        const fsCode = (voucher.freeShippingCode || `FS-${voucher.code}`)
+          .trim()
+          .toUpperCase();
+
+        const basicMutation = `mutation discountCodeBasicCreate($basicCodeDiscount: DiscountCodeBasicInput!) {
+          discountCodeBasicCreate(basicCodeDiscount: $basicCodeDiscount) {
+            codeDiscountNode {
+              id
+              codeDiscount {
+                ... on DiscountCodeBasic {
+                  title
+                  codes(first: 1) {
+                    nodes { id code }
+                  }
+                }
+              }
+            }
+            userErrors { field message }
           }
-          endsAt = d.toISOString();
+        }`;
+
+        const basicData = await this.graphql<any>(basicMutation, {
+          basicCodeDiscount: {
+            title: 'POS-VOUCHER-' + voucher.code,
+            code: voucher.code,
+            startsAt,
+            ...(endsAt ? { endsAt } : {}),
+            context: { all: 'ALL' },
+            customerGets: {
+              value: {
+                discountAmount: {
+                  amount: voucher.faceValue.toFixed(2),
+                  appliesOnEachItem: false,
+                },
+              },
+              items: { all: true },
+            },
+            appliesOncePerCustomer: false,
+            combinesWith: {
+              orderDiscounts: false,
+              productDiscounts: false,
+              shippingDiscounts: true,
+            },
+          },
+        });
+
+        const basicResult = basicData?.discountCodeBasicCreate;
+        if (basicResult?.userErrors?.length) {
+          const msg = basicResult.userErrors
+            .map((e: any) => e.message)
+            .join('; ');
+          this.logger.error(
+            `[Shopify] GraphQL discountCodeBasicCreate failed for ${voucher.code}: ${msg}`,
+          );
+          return { success: false, error: msg };
         }
+
+        const primaryNode = basicResult?.codeDiscountNode;
+        const priceRuleId = String(primaryNode?.id || '');
+        const discountCodeId = String(
+          primaryNode?.codeDiscount?.codes?.nodes?.[0]?.id || priceRuleId,
+        );
+        if (!priceRuleId) {
+          return {
+            success: false,
+            error: 'Missing codeDiscountNode.id from discountCodeBasicCreate',
+          };
+        }
+        this.logger.log(
+          `[Shopify] GraphQL DiscountCodeBasic created: ${priceRuleId} for ${voucher.code} (combinesWith shippingDiscounts=true)`,
+        );
+
+        const fsMutation = `mutation discountCodeFreeShippingCreate($freeShippingCodeDiscount: DiscountCodeFreeShippingInput!) {
+          discountCodeFreeShippingCreate(freeShippingCodeDiscount: $freeShippingCodeDiscount) {
+            codeDiscountNode {
+              id
+              codeDiscount {
+                ... on DiscountCodeFreeShipping {
+                  title
+                  codes(first: 1) {
+                    nodes { id code }
+                  }
+                }
+              }
+            }
+            userErrors { field message }
+          }
+        }`;
+
+        const fsData = await this.graphql<any>(fsMutation, {
+          freeShippingCodeDiscount: {
+            title: 'POS-VOUCHER-FS-' + voucher.code,
+            code: fsCode,
+            startsAt,
+            ...(endsAt ? { endsAt } : {}),
+            context: { all: 'ALL' },
+            destination: { all: true },
+            appliesOncePerCustomer: false,
+            usageLimit: 1,
+            combinesWith: {
+              orderDiscounts: true,
+              productDiscounts: true,
+              shippingDiscounts: false,
+            },
+          },
+        });
+
+        const fsResult = fsData?.discountCodeFreeShippingCreate;
+        if (fsResult?.userErrors?.length) {
+          const msg = fsResult.userErrors
+            .map((e: any) => e.message)
+            .join('; ');
+          this.logger.error(
+            `[Shopify] GraphQL discountCodeFreeShippingCreate failed for ${fsCode}: ${msg}`,
+          );
+          let cleanedUp = await this.deletePriceRule(priceRuleId).catch(() => false);
+          if (!cleanedUp) {
+            this.logger.warn(
+              `[Shopify] Rollback delete failed for ${priceRuleId}, falling back to deactivate`,
+            );
+            cleanedUp = await this.expirePriceRule(priceRuleId).catch(() => false);
+          }
+          return {
+            success: false,
+            error: msg,
+            ...(cleanedUp ? {} : { partialOrphanedRuleId: priceRuleId }),
+          };
+        }
+
+        const freeShippingRuleId = String(fsResult?.codeDiscountNode?.id || '');
+        this.logger.log(
+          `[Shopify] GraphQL FreeShipping Discount created: ${freeShippingRuleId} (${fsCode}) for ${voucher.code}`,
+        );
+
+        return {
+          success: true,
+          priceRuleId,
+          discountCodeId,
+          freeShippingCode: fsCode,
+          freeShippingRuleId,
+        };
       }
+
+      const token = await this.getAccessToken();
 
       const priceRuleRes = await fetch(this.baseUrl + '/price_rules.json', {
         method: 'POST',
@@ -144,6 +378,33 @@ export class ShopifyService {
   async deletePriceRule(priceRuleId: string): Promise<boolean> {
     if (!priceRuleId || !this.shopDomain) return false;
     try {
+      if (this.isGid(priceRuleId)) {
+        const info = await this.verifyGraphqlDiscountNode(priceRuleId);
+        if (!info.found) return true;
+        if (!info.title.startsWith('POS-VOUCHER-')) {
+          this.logger.warn(
+            `[Shopify Safety Guard] Refusing to delete GraphQL discount ${priceRuleId} ("${info.title}"): title does NOT start with "POS-VOUCHER-".`,
+          );
+          return false;
+        }
+        const res = await this.graphql<any>(
+          `mutation discountCodeDelete($id: ID!) {
+            discountCodeDelete(id: $id) {
+              deletedCodeDiscountId
+              userErrors { field message }
+            }
+          }`,
+          { id: priceRuleId },
+        );
+        const errs = res?.discountCodeDelete?.userErrors;
+        if (errs?.length) {
+          this.logger.error(`[Shopify] GraphQL discountCodeDelete error for ${priceRuleId}: ${errs.map((e: any) => e.message).join('; ')}`);
+          return false;
+        }
+        this.logger.log(`[Shopify] GraphQL discount ${priceRuleId} deleted`);
+        return true;
+      }
+
       const token = await this.getAccessToken();
 
       // SAFETY GUARD: Check PriceRule title on Shopify before deleting.
@@ -151,15 +412,22 @@ export class ShopifyService {
       const verifyRes = await fetch(`${this.baseUrl}/price_rules/${priceRuleId}.json`, {
         headers: { 'X-Shopify-Access-Token': token },
       });
-      if (verifyRes.ok) {
-        const verifyData: any = await verifyRes.json();
-        const prTitle = String(verifyData?.price_rule?.title || '');
-        if (!prTitle.startsWith('POS-VOUCHER-')) {
-          this.logger.warn(
-            `[Shopify Safety Guard] Refusing to delete PriceRule ${priceRuleId} ("${prTitle}"): title does NOT start with "POS-VOUCHER-". Protecting store promo discounts!`,
-          );
-          return false;
-        }
+      if (verifyRes.status === 404) {
+        return true;
+      }
+      if (!verifyRes.ok) {
+        this.logger.warn(
+          `[Shopify Safety Guard] Could not verify PriceRule ${priceRuleId} before delete (status ${verifyRes.status}) — aborting delete`,
+        );
+        return false;
+      }
+      const verifyData: any = await verifyRes.json();
+      const prTitle = String(verifyData?.price_rule?.title || '');
+      if (!prTitle.startsWith('POS-VOUCHER-')) {
+        this.logger.warn(
+          `[Shopify Safety Guard] Refusing to delete PriceRule ${priceRuleId} ("${prTitle}"): title does NOT start with "POS-VOUCHER-". Protecting store promo discounts!`,
+        );
+        return false;
       }
 
       const res = await fetch(this.baseUrl + '/price_rules/' + priceRuleId + '.json', {
@@ -178,7 +446,7 @@ export class ShopifyService {
     if (!code || !this.shopDomain) return false;
 
     // SAFETY GUARD: Only allow deleting POS-issued vouchers with known prefixes
-    const voucherPrefixRegex = /^(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
+    const voucherPrefixRegex = /^(FS-)?(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
     const cleanCode = code.trim().toUpperCase();
     if (!voucherPrefixRegex.test(cleanCode)) {
       this.logger.warn(
@@ -212,7 +480,24 @@ export class ShopifyService {
         this.logger.debug(`[Shopify] Discount lookup error: ${lookupErr.message}`);
       }
 
-      // Method 2: Search recent price rules by exact title POS-VOUCHER-<code>
+      // Method 2: GraphQL lookup by code (works for both basic & free shipping discounts)
+      try {
+        const gqlData = await this.graphql<{
+          codeDiscountNodeByCode: { id: string } | null;
+        }>(
+          `query getByCode($code: String!) {
+            codeDiscountNodeByCode(code: $code) { id }
+          }`,
+          { code: cleanCode },
+        );
+        if (gqlData?.codeDiscountNodeByCode?.id) {
+          return await this.deletePriceRule(gqlData.codeDiscountNodeByCode.id);
+        }
+      } catch (gqlErr: any) {
+        this.logger.debug(`[Shopify] GraphQL discount lookup error: ${gqlErr.message}`);
+      }
+
+      // Method 3: Search recent price rules by exact title POS-VOUCHER-<code>
       const res = await fetch(`${this.baseUrl}/price_rules.json?limit=50`, {
         headers: { 'X-Shopify-Access-Token': token },
       });
@@ -238,6 +523,33 @@ export class ShopifyService {
   async expirePriceRule(priceRuleId: string): Promise<boolean> {
     if (!priceRuleId || !this.shopDomain) return false;
     try {
+      if (this.isGid(priceRuleId)) {
+        const info = await this.verifyGraphqlDiscountNode(priceRuleId);
+        if (!info.found) return true;
+        if (!info.title.startsWith('POS-VOUCHER-')) {
+          this.logger.warn(
+            `[Shopify Safety Guard] Refusing to expire GraphQL discount ${priceRuleId} ("${info.title}"): title does NOT start with "POS-VOUCHER-".`,
+          );
+          return false;
+        }
+        const res = await this.graphql<any>(
+          `mutation discountCodeDeactivate($id: ID!) {
+            discountCodeDeactivate(id: $id) {
+              codeDiscountNode { id }
+              userErrors { field message }
+            }
+          }`,
+          { id: priceRuleId },
+        );
+        const errs = res?.discountCodeDeactivate?.userErrors;
+        if (errs?.length) {
+          this.logger.error(`[Shopify] GraphQL discountCodeDeactivate error for ${priceRuleId}: ${errs.map((e: any) => e.message).join('; ')}`);
+          return false;
+        }
+        this.logger.log(`[Shopify] GraphQL discount ${priceRuleId} deactivated`);
+        return true;
+      }
+
       const token = await this.getAccessToken();
 
       // SAFETY GUARD: Check PriceRule title on Shopify before expiring.
@@ -245,15 +557,22 @@ export class ShopifyService {
       const verifyRes = await fetch(`${this.baseUrl}/price_rules/${priceRuleId}.json`, {
         headers: { 'X-Shopify-Access-Token': token },
       });
-      if (verifyRes.ok) {
-        const verifyData: any = await verifyRes.json();
-        const prTitle = String(verifyData?.price_rule?.title || '');
-        if (!prTitle.startsWith('POS-VOUCHER-')) {
-          this.logger.warn(
-            `[Shopify Safety Guard] Refusing to expire PriceRule ${priceRuleId} ("${prTitle}"): title does NOT start with "POS-VOUCHER-". Protecting store promo discounts!`,
-          );
-          return false;
-        }
+      if (verifyRes.status === 404) {
+        return true;
+      }
+      if (!verifyRes.ok) {
+        this.logger.warn(
+          `[Shopify Safety Guard] Could not verify PriceRule ${priceRuleId} before expire (status ${verifyRes.status}) — aborting expire`,
+        );
+        return false;
+      }
+      const verifyData: any = await verifyRes.json();
+      const prTitle = String(verifyData?.price_rule?.title || '');
+      if (!prTitle.startsWith('POS-VOUCHER-')) {
+        this.logger.warn(
+          `[Shopify Safety Guard] Refusing to expire PriceRule ${priceRuleId} ("${prTitle}"): title does NOT start with "POS-VOUCHER-". Protecting store promo discounts!`,
+        );
+        return false;
       }
 
       const res = await fetch(`${this.baseUrl}/price_rules/${priceRuleId}.json`, {
@@ -288,7 +607,7 @@ export class ShopifyService {
     if (!code || !this.shopDomain) return false;
 
     // SAFETY GUARD: Only allow expiring POS-issued vouchers with known prefixes
-    const voucherPrefixRegex = /^(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
+    const voucherPrefixRegex = /^(FS-)?(GFT|EXC|CRD|CRP|OGT|RFD|SHP)-/i;
     const cleanCode = code.trim().toUpperCase();
     if (!voucherPrefixRegex.test(cleanCode)) {
       this.logger.warn(
@@ -322,7 +641,24 @@ export class ShopifyService {
         this.logger.debug(`[Shopify] Discount lookup error: ${lookupErr.message}`);
       }
 
-      // Method 2: Search recent price rules by exact title POS-VOUCHER-<code>
+      // Method 2: GraphQL lookup by code
+      try {
+        const gqlData = await this.graphql<{
+          codeDiscountNodeByCode: { id: string } | null;
+        }>(
+          `query getByCode($code: String!) {
+            codeDiscountNodeByCode(code: $code) { id }
+          }`,
+          { code: cleanCode },
+        );
+        if (gqlData?.codeDiscountNodeByCode?.id) {
+          return await this.expirePriceRule(gqlData.codeDiscountNodeByCode.id);
+        }
+      } catch (gqlErr: any) {
+        this.logger.debug(`[Shopify] GraphQL discount lookup error: ${gqlErr.message}`);
+      }
+
+      // Method 3: Search recent price rules by exact title POS-VOUCHER-<code>
       const res = await fetch(`${this.baseUrl}/price_rules.json?limit=50`, {
         headers: { 'X-Shopify-Access-Token': token },
       });
@@ -348,17 +684,53 @@ export class ShopifyService {
   async updatePriceRuleExpiry(priceRuleId: string, expiresAt?: Date | string | null): Promise<boolean> {
     if (!priceRuleId || !this.shopDomain) return false;
     try {
-      const token = await this.getAccessToken();
-      let endsAt: string | null = null;
-      if (expiresAt) {
-        const d = expiresAt instanceof Date ? new Date(expiresAt.getTime()) : new Date(expiresAt);
-        if (!isNaN(d.getTime())) {
-          if (d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0) {
-            d.setUTCHours(23, 59, 59, 999);
-          }
-          endsAt = d.toISOString();
+      const endsAt = this.normalizeEndsAt(expiresAt) ?? null;
+
+      if (this.isGid(priceRuleId)) {
+        const info = await this.verifyGraphqlDiscountNode(priceRuleId);
+        if (!info.found) return false;
+        if (!info.title.startsWith('POS-VOUCHER-')) {
+          this.logger.warn(
+            `[Shopify Safety Guard] Refusing to update expiry of GraphQL discount ${priceRuleId} ("${info.title}").`,
+          );
+          return false;
         }
+        if (info.typename === 'DiscountCodeFreeShipping') {
+          const res = await this.graphql<any>(
+            `mutation updateFreeShipping($id: ID!, $freeShippingCodeDiscount: DiscountCodeFreeShippingInput!) {
+              discountCodeFreeShippingUpdate(id: $id, freeShippingCodeDiscount: $freeShippingCodeDiscount) {
+                codeDiscountNode { id }
+                userErrors { field message }
+              }
+            }`,
+            { id: priceRuleId, freeShippingCodeDiscount: { endsAt } },
+          );
+          const errs = res?.discountCodeFreeShippingUpdate?.userErrors;
+          if (errs?.length) {
+            this.logger.error(`[Shopify] Failed GraphQL free shipping expiry update ${priceRuleId}: ${errs.map((e: any) => e.message).join('; ')}`);
+            return false;
+          }
+        } else {
+          const res = await this.graphql<any>(
+            `mutation updateBasic($id: ID!, $basicCodeDiscount: DiscountCodeBasicInput!) {
+              discountCodeBasicUpdate(id: $id, basicCodeDiscount: $basicCodeDiscount) {
+                codeDiscountNode { id }
+                userErrors { field message }
+              }
+            }`,
+            { id: priceRuleId, basicCodeDiscount: { endsAt } },
+          );
+          const errs = res?.discountCodeBasicUpdate?.userErrors;
+          if (errs?.length) {
+            this.logger.error(`[Shopify] Failed GraphQL basic expiry update ${priceRuleId}: ${errs.map((e: any) => e.message).join('; ')}`);
+            return false;
+          }
+        }
+        this.logger.log(`[Shopify] GraphQL discount ${priceRuleId} expiry updated to ${endsAt || 'No expiry'}`);
+        return true;
       }
+
+      const token = await this.getAccessToken();
 
       const res = await fetch(`${this.baseUrl}/price_rules/${priceRuleId}.json`, {
         method: 'PUT',
@@ -388,27 +760,157 @@ export class ShopifyService {
     }
   }
 
+  async reactivatePriceRule(priceRuleId: string, expiresAt?: Date | string | null): Promise<boolean> {
+    if (!priceRuleId || !this.shopDomain) return false;
+    try {
+      if (this.isGid(priceRuleId)) {
+        const info = await this.verifyGraphqlDiscountNode(priceRuleId);
+        if (!info.found) return false;
+        if (!info.title.startsWith('POS-VOUCHER-')) {
+          this.logger.warn(
+            `[Shopify Safety Guard] Refusing to reactivate GraphQL discount ${priceRuleId} ("${info.title}").`,
+          );
+          return false;
+        }
+        const res = await this.graphql<any>(
+          `mutation discountCodeActivate($id: ID!) {
+            discountCodeActivate(id: $id) {
+              codeDiscountNode { id }
+              userErrors { field message }
+            }
+          }`,
+          { id: priceRuleId },
+        );
+        const errs = res?.discountCodeActivate?.userErrors;
+        if (errs?.length) {
+          this.logger.error(`[Shopify] GraphQL discountCodeActivate error for ${priceRuleId}: ${errs.map((e: any) => e.message).join('; ')}`);
+          return false;
+        }
+        if (expiresAt !== undefined) {
+          await this.updatePriceRuleExpiry(priceRuleId, expiresAt);
+        }
+        this.logger.log(`[Shopify] GraphQL discount ${priceRuleId} reactivated`);
+        return true;
+      }
+
+      return await this.updatePriceRuleExpiry(priceRuleId, expiresAt ?? null);
+    } catch (err: any) {
+      this.logger.error(`[Shopify] Error reactivating PriceRule ${priceRuleId}: ${err.message}`);
+      return false;
+    }
+  }
+
   extractDiscountCodesFromOrder(orderPayload: any): string[] {
-    if (!Array.isArray(orderPayload?.discount_codes)) return [];
-    return orderPayload.discount_codes
-      .filter((dc: any) => dc?.code)
-      .map((dc: any) => String(dc.code).toUpperCase().trim());
+    const codes = new Set<string>();
+    if (Array.isArray(orderPayload?.discount_codes)) {
+      for (const dc of orderPayload.discount_codes) {
+        if (dc?.code) codes.add(String(dc.code).toUpperCase().trim());
+      }
+    }
+    if (Array.isArray(orderPayload?.discount_applications)) {
+      for (const app of orderPayload.discount_applications) {
+        if (app?.code) codes.add(String(app.code).toUpperCase().trim());
+      }
+    }
+    return Array.from(codes);
   }
 
   /**
-   * Extract the ACTUAL discount amount applied per code from a Shopify order payload.
-   * Shopify includes discount_codes[].amount = the actual amount deducted (not the face value).
-   * For line_item-scoped discounts, this will be the item subtotal discount only (DC excluded).
+   * Separate merchandise-only discounts from shipping discounts in a Shopify/Courierify order payload.
+   * Ensures free-shipping discounts (type: 'shipping', target_type: 'shipping_line', or FS- codes)
+   * are NEVER deducted from a merchandise voucher's remaining balance.
    */
-  extractDiscountAmounts(orderPayload: any): Record<string, number> {
-    const result: Record<string, number> = {};
-    if (!Array.isArray(orderPayload?.discount_codes)) return result;
-    for (const dc of orderPayload.discount_codes) {
-      if (dc?.code && dc?.amount !== undefined) {
-        result[String(dc.code).toUpperCase().trim()] = parseFloat(dc.amount) || 0;
+  extractOrderDiscountBreakdown(orderPayload: any): {
+    merchandiseByCode: Record<string, number>;
+    shippingByCode: Record<string, number>;
+    totalMerchandiseDiscount: number;
+    totalShippingDiscount: number;
+  } {
+    const merchandiseByCode: Record<string, number> = {};
+    const shippingByCode: Record<string, number> = {};
+
+    const shippingCodeSet = new Set<string>();
+    const applications =
+      orderPayload?.discount_applications ||
+      orderPayload?.discounts?.applications ||
+      [];
+    if (Array.isArray(applications)) {
+      for (const app of applications) {
+        const appCode = String(app?.code || app?.title || '')
+          .toUpperCase()
+          .trim();
+        const targetType = String(app?.target_type || app?.targetType || '').toLowerCase();
+        if (appCode && (targetType === 'shipping_line' || appCode.startsWith('FS-'))) {
+          shippingCodeSet.add(appCode);
+        }
       }
     }
-    return result;
+
+    if (Array.isArray(orderPayload?.discount_codes)) {
+      for (const dc of orderPayload.discount_codes) {
+        if (!dc?.code || dc?.amount === undefined) continue;
+        const code = String(dc.code).toUpperCase().trim();
+        const amt = parseFloat(dc.amount) || 0;
+        const dcType = String(dc.type || '').toLowerCase();
+        const isShipping =
+          dcType === 'shipping' ||
+          code.startsWith('FS-') ||
+          shippingCodeSet.has(code);
+
+        if (isShipping) {
+          shippingByCode[code] = (shippingByCode[code] || 0) + amt;
+        } else {
+          merchandiseByCode[code] = (merchandiseByCode[code] || 0) + amt;
+        }
+      }
+    }
+
+    // Fallback: if discount_codes lacked shipping entries but shipping_lines has discount_allocations
+    if (Object.keys(shippingByCode).length === 0 && Array.isArray(orderPayload?.shipping_lines)) {
+      let shippingAllocTotal = 0;
+      for (const sl of orderPayload.shipping_lines) {
+        if (Array.isArray(sl?.discount_allocations)) {
+          for (const alloc of sl.discount_allocations) {
+            shippingAllocTotal += parseFloat(alloc?.amount ?? 0) || 0;
+          }
+        } else if (sl?.price !== undefined && sl?.discounted_price !== undefined) {
+          const diff = (parseFloat(sl.price) || 0) - (parseFloat(sl.discounted_price) || 0);
+          if (diff > 0) shippingAllocTotal += diff;
+        }
+      }
+      if (shippingAllocTotal > 0) {
+        for (const sc of shippingCodeSet) {
+          shippingByCode[sc] = shippingAllocTotal;
+          break;
+        }
+      }
+    }
+
+    const totalMerchandiseDiscount = parseFloat(
+      Object.values(merchandiseByCode)
+        .reduce((s, v) => s + v, 0)
+        .toFixed(2),
+    );
+    const totalShippingDiscount = parseFloat(
+      Object.values(shippingByCode)
+        .reduce((s, v) => s + v, 0)
+        .toFixed(2),
+    );
+
+    return {
+      merchandiseByCode,
+      shippingByCode,
+      totalMerchandiseDiscount,
+      totalShippingDiscount,
+    };
+  }
+
+  /**
+   * Extract the ACTUAL merchandise discount amount applied per code from a Shopify order payload.
+   * Shipping discounts (type: 'shipping', target_type: 'shipping_line', FS-*) are strictly excluded.
+   */
+  extractDiscountAmounts(orderPayload: any): Record<string, number> {
+    return this.extractOrderDiscountBreakdown(orderPayload).merchandiseByCode;
   }
 
   /**
@@ -424,6 +926,46 @@ export class ShopifyService {
       return false;
     }
     try {
+      if (this.isGid(priceRuleId)) {
+        const info = await this.verifyGraphqlDiscountNode(priceRuleId);
+        if (!info.found) return false;
+        if (!info.title.startsWith('POS-VOUCHER-')) {
+          this.logger.error(
+            `[Shopify Safety Guard] Refusing to update GraphQL discount ${priceRuleId} ("${info.title}").`,
+          );
+          return false;
+        }
+        const res = await this.graphql<any>(
+          `mutation updateBasicValue($id: ID!, $basicCodeDiscount: DiscountCodeBasicInput!) {
+            discountCodeBasicUpdate(id: $id, basicCodeDiscount: $basicCodeDiscount) {
+              codeDiscountNode { id }
+              userErrors { field message }
+            }
+          }`,
+          {
+            id: priceRuleId,
+            basicCodeDiscount: {
+              customerGets: {
+                value: {
+                  discountAmount: {
+                    amount: newValue.toFixed(2),
+                    appliesOnEachItem: false,
+                  },
+                },
+                items: { all: true },
+              },
+            },
+          },
+        );
+        const errs = res?.discountCodeBasicUpdate?.userErrors;
+        if (errs?.length) {
+          this.logger.error(`[Shopify] Failed GraphQL value update ${priceRuleId}: ${errs.map((e: any) => e.message).join('; ')}`);
+          return false;
+        }
+        this.logger.log(`[Shopify] GraphQL discount ${priceRuleId} updated to -${newValue.toFixed(2)}`);
+        return true;
+      }
+
       const token = await this.getAccessToken();
 
       // Safety check: verify this is a POS voucher rule before updating
@@ -466,46 +1008,157 @@ export class ShopifyService {
     }
   }
 
+  /**
+   * Fetch Shopify ProductVariant barcodes for a list of variant IDs via REST/GraphQL.
+   * Needed because Shopify Order REST line_items omit `barcode` on the line itself.
+   */
+  async getVariantBarcodes(
+    variantIds: Array<string | number>,
+  ): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    const uniqueIds = Array.from(
+      new Set(
+        variantIds
+          .filter((v) => v !== null && v !== undefined && String(v).trim() !== '')
+          .map((v) => String(v).trim()),
+      ),
+    );
+    if (uniqueIds.length === 0 || !this.shopDomain) return result;
+
+    try {
+      const gids = uniqueIds.map((id) =>
+        id.startsWith('gid://') ? id : `gid://shopify/ProductVariant/${id}`,
+      );
+      const data = await this.graphql<{
+        nodes: Array<{ id: string; barcode?: string | null } | null>;
+      }>(
+        `query getVariantBarcodes($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on ProductVariant {
+              id
+              barcode
+            }
+          }
+        }`,
+        { ids: gids },
+      );
+
+      if (Array.isArray(data?.nodes)) {
+        for (const node of data.nodes) {
+          if (node?.id && node.barcode) {
+            const numericId = node.id.split('/').pop() || node.id;
+            result.set(numericId, String(node.barcode).trim());
+            result.set(node.id, String(node.barcode).trim());
+          }
+        }
+        if (result.size > 0) return result;
+      }
+    } catch (err: any) {
+      this.logger.debug(
+        `[Shopify] GraphQL getVariantBarcodes fallback to REST: ${err.message}`,
+      );
+    }
+
+    // REST fallback per variant ID
+    try {
+      const token = await this.getAccessToken();
+      await Promise.all(
+        uniqueIds.map(async (vid) => {
+          const cleanVid = vid.includes('/') ? vid.split('/').pop() || vid : vid;
+          try {
+            const res = await fetch(`${this.baseUrl}/variants/${cleanVid}.json`, {
+              headers: { 'X-Shopify-Access-Token': token },
+            });
+            if (res.ok) {
+              const json: any = await res.json();
+              const bc = json?.variant?.barcode;
+              if (bc) {
+                result.set(cleanVid, String(bc).trim());
+              }
+            }
+          } catch {
+            // ignore single variant failure
+          }
+        }),
+      );
+    } catch (err: any) {
+      this.logger.warn(`[Shopify] REST variant barcode lookup error: ${err.message}`);
+    }
+
+    return result;
+  }
+
   async getOrder(orderIdOrName: string): Promise<any> {
     if (!this.shopDomain) return null;
     try {
       const token = await this.getAccessToken();
       
       // If it's a GID, extract the numeric ID
-      let numericId = orderIdOrName;
-      if (orderIdOrName.includes('gid://shopify/Order/')) {
-        numericId = orderIdOrName.split('/').pop() || '';
+      let numericId = String(orderIdOrName || '').trim();
+      if (numericId.includes('gid://shopify/Order/')) {
+        numericId = numericId.split('/').pop() || '';
       }
 
-      // If it's a name like "#124485", we have to search by name
-      if (numericId.startsWith('#') || isNaN(Number(numericId))) {
-        const res = await fetch(this.baseUrl + `/orders.json?name=${encodeURIComponent(numericId)}&status=any`, {
-          headers: { 'X-Shopify-Access-Token': token },
-        });
-        if (!res.ok) {
-          const errText = await res.text().catch(() => '');
-          this.logger.warn(
-            `[Shopify] Order lookup by name "${numericId}" failed (${res.status}): ${errText.slice(0, 200)}`,
+      const stripped = numericId.replace(/^#+/, '').trim();
+      const withHash = `#${stripped}`;
+
+      // Helper to search orders by name
+      const searchByName = async (name: string) => {
+        try {
+          const res = await fetch(
+            this.baseUrl + `/orders.json?name=${encodeURIComponent(name)}&status=any`,
+            { headers: { 'X-Shopify-Access-Token': token } },
           );
-          return null;
+          if (res.ok) {
+            const data: any = await res.json();
+            if (data.orders && data.orders.length > 0) {
+              const exact = data.orders.find(
+                (o: any) =>
+                  String(o.name).toLowerCase() === withHash.toLowerCase() ||
+                  String(o.name).toLowerCase() === stripped.toLowerCase() ||
+                  String(o.order_number) === stripped,
+              );
+              return exact || data.orders[0];
+            }
+          }
+        } catch (e: any) {
+          this.logger.warn(`[Shopify] Order search by name "${name}" failed: ${e.message}`);
         }
-        const data: any = await res.json();
-        return data.orders && data.orders.length > 0 ? data.orders[0] : null;
+        return null;
+      };
+
+      // 1. If numericId is an order number/name (e.g. "125324", "#125324", or < 11 digits),
+      // Shopify internal DB IDs are always 11-13 digits long. Search by name first!
+      const isShopifyInternalId = /^\d{11,}$/.test(numericId);
+
+      if (!isShopifyInternalId) {
+        let found = await searchByName(withHash);
+        if (!found && stripped !== withHash) {
+          found = await searchByName(stripped);
+        }
+        if (found) return found;
       }
 
-      // Otherwise fetch by ID
-      const res = await fetch(this.baseUrl + `/orders/${numericId}.json`, {
+      // 2. Fetch by internal ID
+      const res = await fetch(this.baseUrl + `/orders/${stripped}.json`, {
         headers: { 'X-Shopify-Access-Token': token },
       });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        this.logger.warn(
-          `[Shopify] Order lookup by ID "${numericId}" failed (${res.status}): ${errText.slice(0, 200)}`,
-        );
-        return null;
+      if (res.ok) {
+        const data: any = await res.json();
+        if (data.order) return data.order;
       }
-      const data: any = await res.json();
-      return data.order;
+
+      // 3. Fallback: if ID lookup failed or was tried first, fallback to name search
+      if (isShopifyInternalId) {
+        let found = await searchByName(withHash);
+        if (!found && stripped !== withHash) {
+          found = await searchByName(stripped);
+        }
+        if (found) return found;
+      }
+
+      this.logger.warn(`[Shopify] Order "${orderIdOrName}" could not be found by ID or name.`);
+      return null;
     } catch (err: any) {
       this.logger.error(`[Shopify] Failed to fetch order ${orderIdOrName}: ${err.message}`);
       return null;

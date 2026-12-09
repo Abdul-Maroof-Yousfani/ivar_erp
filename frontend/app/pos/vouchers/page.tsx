@@ -27,7 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import {
     Gift, RefreshCw, CreditCard, Building2, MapPin,
     Plus, Copy, XCircle, CheckCircle2, Ticket, Layers,
-    Download, ChevronDown, Printer, Store,
+    Download, ChevronDown, Printer, Store, Truck,
 } from "lucide-react";
 import { cn, formatCurrency } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -801,12 +801,27 @@ export default function PosVouchersPage() {
                                         return (
                                             <TableRow key={v.id}>
                                                 <TableCell>
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="font-mono font-bold text-primary">{v.code}</span>
-                                                        <button onClick={() => copyCode(v.code)}
-                                                            className="text-muted-foreground hover:text-foreground transition-colors">
-                                                            <Copy className="w-3 h-3" />
-                                                        </button>
+                                                    <div className="space-y-1">
+                                                        <div className="flex items-center gap-2">
+                                                            <span className="font-mono font-bold text-primary">{v.code}</span>
+                                                            <button onClick={() => copyCode(v.code)}
+                                                                className="text-muted-foreground hover:text-foreground transition-colors">
+                                                                <Copy className="w-3 h-3" />
+                                                            </button>
+                                                        </div>
+                                                        {v.freeShippingOnShopify && v.shopifyFreeShippingCode && (
+                                                            <div className="flex items-center gap-1.5">
+                                                                <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 bg-emerald-50 text-emerald-700 border-emerald-200 gap-1">
+                                                                    <Truck className="w-2.5 h-2.5" />
+                                                                    FS: <span className="font-mono font-semibold">{v.shopifyFreeShippingCode}</span>
+                                                                </Badge>
+                                                                <button onClick={() => copyCode(v.shopifyFreeShippingCode!)}
+                                                                    className="text-muted-foreground hover:text-foreground transition-colors"
+                                                                    title="Copy Free Shipping code">
+                                                                    <Copy className="w-2.5 h-2.5" />
+                                                                </button>
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </TableCell>
                                                 <TableCell>

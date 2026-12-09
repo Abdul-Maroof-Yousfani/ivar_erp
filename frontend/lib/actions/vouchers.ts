@@ -37,6 +37,8 @@ export interface Voucher {
     cardLast4?: string;
     slipNo?: string;
     merchantId?: string;
+    freeShippingOnShopify?: boolean;
+    shopifyFreeShippingCode?: string | null;
     shopifyItems?: { orderId: string; itemName: string; barcode?: string; sku?: string; quantity: number; price: number }[];
 }
 
