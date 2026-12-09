@@ -34,6 +34,8 @@ import {
 import {
   CreateAttendanceDto,
   UpdateAttendanceDto,
+  CheckInDto,
+  CheckOutDto,
 } from './dto/create-attendance.dto';
 import { AttendanceBulkUploadService } from './attendance-bulk-upload.service';
 import { AttendanceUploadEventsService } from './attendance-upload-events.service';
@@ -205,7 +207,7 @@ export class AttendanceController {
   @Post('attendances/check-in')
   @Permissions('hr.attendance.create')
   @ApiOperation({ summary: 'Check in attendance' })
-  async checkIn(@Body() body: any, @Req() req: any) {
+  async checkIn(@Body() body: CheckInDto, @Req() req: any) {
     return this.service.checkIn(body, {
       userId: req.user?.userId,
       ipAddress: req.ip,
@@ -216,7 +218,7 @@ export class AttendanceController {
   @Post('attendances/check-out')
   @Permissions('hr.attendance.update')
   @ApiOperation({ summary: 'Check out attendance' })
-  async checkOut(@Body() body: any, @Req() req: any) {
+  async checkOut(@Body() body: CheckOutDto, @Req() req: any) {
     return this.service.checkOut(body, {
       userId: req.user?.userId,
       ipAddress: req.ip,

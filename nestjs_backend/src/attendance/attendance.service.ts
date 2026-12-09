@@ -810,12 +810,49 @@ export class AttendanceService {
   }
 
   /**
-   * Format Date to HH:mm string
+   * Resolve configured business timezone (defaults to Asia/Karachi)
+   */
+  private getAppTimezone(): string {
+    return process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Karachi';
+  }
+
+  /**
+   * Format Date to HH:mm string in business timezone
    */
   private formatTime(date: Date): string {
-    const hours = date.getHours().toString().padStart(2, '0');
-    const minutes = date.getMinutes().toString().padStart(2, '0');
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: this.getAppTimezone(),
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(date);
+    const hours = parts.find((p) => p.type === 'hour')?.value ?? '00';
+    const minutes = parts.find((p) => p.type === 'minute')?.value ?? '00';
     return `${hours}:${minutes}`;
+  }
+
+  /**
+   * Return real server timestamp and normalized UTC-midnight calendar date
+   * computed in the business timezone so client clocks cannot spoof attendance times.
+   */
+  private getServerAttendanceDateAndTime(): { now: Date; date: Date } {
+    const now = new Date();
+    const dateStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: this.getAppTimezone(),
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(now);
+    const date = new Date(`${dateStr}T00:00:00.000Z`);
+    return { now, date };
+  }
+
+  private mergeAttendanceNotes(
+    existingNotes?: string | null,
+    incomingNotes?: string,
+  ): string | undefined {
+    if (!incomingNotes) return existingNotes || undefined;
+    return existingNotes ? `${existingNotes} | ${incomingNotes}` : incomingNotes;
   }
 
   async create(
@@ -1432,13 +1469,8 @@ export class AttendanceService {
         };
       }
 
-      const checkInDate = body.date ? new Date(body.date) : new Date();
-      const date = new Date(checkInDate.getTime() + 12 * 60 * 60 * 1000);
-      date.setUTCHours(0, 0, 0, 0);
-
-      const checkInTime = body.checkInTime
-        ? new Date(body.checkInTime)
-        : new Date();
+      // Always enforce server date and time; ignore any client-supplied date/checkInTime
+      const { now: checkInTime, date } = this.getServerAttendanceDateAndTime();
 
       const existing = await this.prisma.attendance.findUnique({
         where: {
@@ -1450,22 +1482,26 @@ export class AttendanceService {
       });
 
       if (existing) {
+        if (existing.checkIn) {
+          return {
+            status: false,
+            message: 'Already checked in for today.',
+          };
+        }
+
         return this.update(
           existing.id,
           {
             checkIn: checkInTime,
             checkOut: existing.checkOut,
+            status: existing.status === 'absent' ? 'present' : existing.status,
             isRemote:
               body.isRemote !== undefined ? body.isRemote : existing.isRemote,
             location: body.location || existing.location || undefined,
             latitude: body.latitude !== undefined ? body.latitude : undefined,
             longitude:
               body.longitude !== undefined ? body.longitude : undefined,
-            notes: body.notes
-              ? existing.notes
-                ? `${existing.notes} | ${body.notes}`
-                : body.notes
-              : existing.notes || undefined,
+            notes: this.mergeAttendanceNotes(existing.notes, body.notes),
           },
           ctx,
         );
@@ -1506,13 +1542,8 @@ export class AttendanceService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
-      const checkOutDate = body.date ? new Date(body.date) : new Date();
-      const date = new Date(checkOutDate.getTime() + 12 * 60 * 60 * 1000);
-      date.setUTCHours(0, 0, 0, 0);
-
-      const checkOutTime = body.checkOutTime
-        ? new Date(body.checkOutTime)
-        : new Date();
+      // Always enforce server date and time; ignore any client-supplied date/checkOutTime
+      const { now: checkOutTime, date } = this.getServerAttendanceDateAndTime();
 
       const existing = await this.prisma.attendance.findUnique({
         where: {
@@ -1523,7 +1554,7 @@ export class AttendanceService {
         },
       });
 
-      if (!existing) {
+      if (!existing || !existing.checkIn) {
         return {
           status: false,
           message:
@@ -1552,11 +1583,7 @@ export class AttendanceService {
           location: body.location || existing.location || undefined,
           latitude: body.latitude !== undefined ? body.latitude : undefined,
           longitude: body.longitude !== undefined ? body.longitude : undefined,
-          notes: body.notes
-            ? existing.notes
-              ? `${existing.notes} | ${body.notes}`
-              : body.notes
-            : existing.notes || undefined,
+          notes: this.mergeAttendanceNotes(existing.notes, body.notes),
         },
         ctx,
       );

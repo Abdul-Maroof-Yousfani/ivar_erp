@@ -392,3 +392,209 @@ describe('AttendanceService - list (single and multiple employees)', () => {
     expect(res.data).toHaveLength(1);
   });
 });
+
+describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () => {
+  const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
+  let prisma: any;
+  let service: AttendanceService;
+  const originalTz = process.env.APP_TIMEZONE;
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+
+    prisma = {
+      employee: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: employeeUuid,
+          allowRemoteAttendance: true,
+          location: null,
+        }),
+      },
+      attendance: {
+        findUnique: jest.fn(),
+      },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+
+    jest
+      .spyOn(service, 'create')
+      .mockResolvedValue({ status: true, data: { id: 'att-new' } } as any);
+    jest
+      .spyOn(service, 'update')
+      .mockResolvedValue({ status: true, data: { id: 'att-1' } } as any);
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    if (originalTz === undefined) {
+      delete process.env.APP_TIMEZONE;
+    } else {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
+
+  it('ignores spoofed client date and checkInTime and enforces server time in business timezone', async () => {
+    // 2026-12-09 19:30:00 UTC === 2026-12-10 00:30:00 Asia/Karachi (+05:00)
+    const serverNow = new Date('2026-12-09T19:30:00.000Z');
+    jest.setSystemTime(serverNow);
+    prisma.attendance.findUnique.mockResolvedValue(null);
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+        date: '2026-12-01',
+        checkInTime: '2026-12-01T08:00:00.000Z',
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(prisma.attendance.findUnique).toHaveBeenCalledWith({
+      where: {
+        employeeId_date: {
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+        },
+      },
+    });
+    expect(service.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        employeeId: employeeUuid,
+        date: new Date('2026-12-10T00:00:00.000Z'),
+        checkIn: serverNow,
+        status: 'present',
+      }),
+      { userId: 'user-1' },
+    );
+  });
+
+  it('blocks duplicate checkIn when checkIn is already recorded for today', async () => {
+    const serverNow = new Date('2026-12-10T04:00:00.000Z');
+    jest.setSystemTime(serverNow);
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: new Date('2026-12-10T03:55:00.000Z'),
+      checkOut: null,
+      status: 'present',
+    });
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toBe('Already checked in for today.');
+    expect(service.update).not.toHaveBeenCalled();
+    expect(service.create).not.toHaveBeenCalled();
+  });
+
+  it('allows checkIn on a pre-generated row where checkIn is null and marks absent as present', async () => {
+    const serverNow = new Date('2026-12-10T04:00:00.000Z');
+    jest.setSystemTime(serverNow);
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-pre',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: null,
+      checkOut: null,
+      status: 'absent',
+      isRemote: false,
+      location: null,
+      notes: null,
+    });
+
+    const res = await service.checkIn(
+      {
+        employeeId: employeeUuid,
+        date: '2026-12-01',
+        checkInTime: '2026-12-01T08:00:00.000Z',
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(service.update).toHaveBeenCalledWith(
+      'att-pre',
+      expect.objectContaining({
+        checkIn: serverNow,
+        status: 'present',
+      }),
+      { userId: 'user-1' },
+    );
+  });
+
+  it('ignores spoofed client date and checkOutTime and enforces server time', async () => {
+    const serverNow = new Date('2026-12-10T12:30:00.000Z');
+    const existingCheckIn = new Date('2026-12-10T04:00:00.000Z');
+    jest.setSystemTime(serverNow);
+
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-1',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: existingCheckIn,
+      checkOut: null,
+      location: null,
+      notes: null,
+    });
+
+    const res = await service.checkOut(
+      {
+        employeeId: employeeUuid,
+        date: '2026-12-05',
+        checkOutTime: '2026-12-10T20:00:00.000Z',
+      },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(prisma.attendance.findUnique).toHaveBeenCalledWith({
+      where: {
+        employeeId_date: {
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+        },
+      },
+    });
+    expect(service.update).toHaveBeenCalledWith(
+      'att-1',
+      expect.objectContaining({
+        checkIn: existingCheckIn,
+        checkOut: serverNow,
+      }),
+      { userId: 'user-1' },
+    );
+  });
+
+  it('rejects checkOut when today record has no checkIn yet', async () => {
+    const serverNow = new Date('2026-12-10T12:30:00.000Z');
+    jest.setSystemTime(serverNow);
+
+    prisma.attendance.findUnique.mockResolvedValue({
+      id: 'att-pre',
+      employeeId: employeeUuid,
+      date: new Date('2026-12-10T00:00:00.000Z'),
+      checkIn: null,
+      checkOut: null,
+    });
+
+    const res = await service.checkOut(
+      { employeeId: employeeUuid },
+      { userId: 'user-1' },
+    );
+
+    expect(res.status).toBe(false);
+    expect(res.message).toBe(
+      'Check-in record not found for today. Please check in first.',
+    );
+    expect(service.update).not.toHaveBeenCalled();
+  });
+});
