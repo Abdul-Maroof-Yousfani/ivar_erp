@@ -3935,8 +3935,34 @@ export class PosSalesService implements OnModuleInit {
     returnLocationId?: string,
     ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
     freeShippingOnShopify?: boolean,
+    voucherBonus?: {
+      bonusType?: 'pct' | 'flat';
+      bonusPercent?: number;
+      bonusAmount?: number;
+      bonusReason?: string;
+      managerUserId?: string;
+    },
   ) {
     try {
+      const requestedBonusType: 'pct' | 'flat' =
+        voucherBonus?.bonusType === 'flat' ||
+        (voucherBonus?.bonusAmount !== undefined &&
+          Number(voucherBonus.bonusAmount) > 0 &&
+          !(Number(voucherBonus?.bonusPercent ?? 0) > 0))
+          ? 'flat'
+          : 'pct';
+      const rawBonusPct = Number(voucherBonus?.bonusPercent ?? 0);
+      const rawBonusAmt = Number(voucherBonus?.bonusAmount ?? 0);
+      if (requestedBonusType === 'pct') {
+        if (!Number.isFinite(rawBonusPct) || rawBonusPct < 0 || rawBonusPct > 100) {
+          throw new Error('Voucher bonus percentage must be between 0 and 100');
+        }
+      } else {
+        if (!Number.isFinite(rawBonusAmt) || rawBonusAmt < 0) {
+          throw new Error('Voucher bonus amount must be 0 or greater');
+        }
+      }
+
       const result = await this.prisma.$transaction(async (tx) => {
         const order = await tx.salesOrder.findUnique({
           where: { id },
@@ -4376,9 +4402,35 @@ export class PosSalesService implements OnModuleInit {
           }
         }
 
-        // ── Generate Exchange Voucher for refund amount ──
+        // ── Generate Exchange Voucher for refund amount (+ optional bonus % or flat amount) ──
+        const baseRefundAmount = Math.round(totalRefundAmount * 100) / 100;
+        let voucherBonusPercent = 0;
+        let voucherBonusAmount = 0;
+        if (baseRefundAmount > 0) {
+          if (requestedBonusType === 'flat') {
+            if (rawBonusAmt > baseRefundAmount) {
+              throw new Error(
+                `Voucher bonus amount (Rs.${rawBonusAmt}) cannot exceed return base value (Rs.${baseRefundAmount})`,
+              );
+            }
+            voucherBonusAmount = Math.round(rawBonusAmt * 100) / 100;
+            voucherBonusPercent =
+              voucherBonusAmount > 0
+                ? Math.round((voucherBonusAmount / baseRefundAmount) * 10000) / 100
+                : 0;
+          } else {
+            voucherBonusPercent = Math.round(rawBonusPct * 100) / 100;
+            voucherBonusAmount =
+              voucherBonusPercent > 0
+                ? Math.round(baseRefundAmount * (voucherBonusPercent / 100) * 100) / 100
+                : 0;
+          }
+        }
+        const voucherFaceValue =
+          Math.round((baseRefundAmount + voucherBonusAmount) * 100) / 100;
+
         let exchangeVoucher: any = null;
-        if (totalRefundAmount > 0) {
+        if (baseRefundAmount > 0) {
           let allowFreeShipping = false;
           if (freeShippingOnShopify && effectiveLocationId) {
             const returnLoc = await tx.location.findUnique({
@@ -4392,12 +4444,16 @@ export class PosSalesService implements OnModuleInit {
 
           const voucherResult = await this.voucherService.issueExchangeVoucher(
             {
-              faceValue: Math.round(totalRefundAmount * 100) / 100,
+              faceValue: voucherFaceValue,
+              baseValue: baseRefundAmount,
+              bonusPercent: voucherBonusPercent,
+              bonusAmount: voucherBonusAmount,
+              bonusReason: voucherBonus?.bonusReason,
+              bonusApprovedById: voucherBonus?.managerUserId,
               sourceOrderId: id,
               issuedByLocationId: effectiveLocationId || order.locationId || '',
               issuedByUserId: ctx?.userId,
               customerId: order.customerId || undefined,
-              expiresInDays: allowFreeShipping ? undefined : 30,
               freeShippingOnShopify: allowFreeShipping,
             },
             ctx,
@@ -4455,9 +4511,14 @@ export class PosSalesService implements OnModuleInit {
             subtotal: new Prisma.Decimal(Math.round(subtotalWost * 100) / 100),
             discountAmount: new Prisma.Decimal(Math.round(totalDiscount * 100) / 100),
             taxAmount: new Prisma.Decimal(Math.round(totalTax * 100) / 100),
-            grandTotal: new Prisma.Decimal(Math.round(totalRefundAmount * 100) / 100),
+            grandTotal: new Prisma.Decimal(baseRefundAmount),
             refundMode: exchangeVoucher ? 'VOUCHER' : 'CASH',
             voucherCode: exchangeVoucher?.code || null,
+            voucherBonusPercent: new Prisma.Decimal(voucherBonusPercent),
+            voucherBonusAmount: new Prisma.Decimal(voucherBonusAmount),
+            voucherFaceValue: exchangeVoucher
+              ? new Prisma.Decimal(voucherFaceValue)
+              : null,
             fbrCreditNoteNumber: fbrReturnResult.fbrInvoiceNumber || null,
             fbrStatus: fbrReturnResult.fbrStatus || 'PENDING',
             reason: reason || null,
@@ -4493,12 +4554,17 @@ export class PosSalesService implements OnModuleInit {
           returnRef: returnNumber,
           fbrCreditNoteNumber: fbrReturnResult.fbrInvoiceNumber || null,
           fbrStatus: fbrReturnResult.fbrStatus,
-          refundAmount: Math.round(totalRefundAmount * 100) / 100,
+          refundAmount: baseRefundAmount,
+          voucherBonusPercent,
+          voucherBonusAmount,
           itemRefundDetails,
           exchangeVoucher: exchangeVoucher
             ? {
                 code: exchangeVoucher.code,
                 faceValue: exchangeVoucher.faceValue,
+                baseValue: baseRefundAmount,
+                bonusPercent: voucherBonusPercent,
+                bonusAmount: voucherBonusAmount,
                 expiresAt: exchangeVoucher.expiresAt,
                 freeShippingOnShopify: Boolean(exchangeVoucher.freeShippingOnShopify),
                 freeShippingCode: exchangeVoucher.shopifyFreeShippingCode || null,
@@ -4512,7 +4578,7 @@ export class PosSalesService implements OnModuleInit {
           returnLocationShortCode,
           orderNumber: order.orderNumber,
           message: exchangeVoucher
-            ? `Return processed (${newStatus}), inventory restored, and exchange voucher ${exchangeVoucher.code} issued for Rs.${Math.round(totalRefundAmount * 100) / 100}`
+            ? `Return processed (${newStatus}), inventory restored, and exchange voucher ${exchangeVoucher.code} issued for Rs.${voucherFaceValue}${voucherBonusAmount > 0 ? ` (Base Rs.${baseRefundAmount} + ${voucherBonusPercent}% Bonus Rs.${voucherBonusAmount})` : ''}`
             : `Return processed (${newStatus}) and inventory restored`,
         };
       }, {
@@ -4696,7 +4762,16 @@ export class PosSalesService implements OnModuleInit {
                 code: posReturn.voucherCode,
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
+              select: {
+                code: true,
+                faceValue: true,
+                baseValue: true,
+                bonusPercent: true,
+                bonusAmount: true,
+                expiresAt: true,
+                freeShippingOnShopify: true,
+                shopifyFreeShippingCode: true,
+              },
             })
           : await this.prisma.voucher.findFirst({
               where: {
@@ -4704,13 +4779,32 @@ export class PosSalesService implements OnModuleInit {
                 voucherType: 'EXCHANGE',
                 isDeleted: false,
               },
-              select: { code: true, faceValue: true, expiresAt: true, freeShippingOnShopify: true, shopifyFreeShippingCode: true },
+              select: {
+                code: true,
+                faceValue: true,
+                baseValue: true,
+                bonusPercent: true,
+                bonusAmount: true,
+                expiresAt: true,
+                freeShippingOnShopify: true,
+                shopifyFreeShippingCode: true,
+              },
               orderBy: { createdAt: 'desc' },
             });
         const exchangeVoucher = exchangeVoucherRaw
           ? {
               code: exchangeVoucherRaw.code,
               faceValue: exchangeVoucherRaw.faceValue,
+              baseValue:
+                exchangeVoucherRaw.baseValue != null
+                  ? Number(exchangeVoucherRaw.baseValue)
+                  : Number(posReturn.grandTotal),
+              bonusPercent: Number(
+                exchangeVoucherRaw.bonusPercent ?? posReturn.voucherBonusPercent ?? 0,
+              ),
+              bonusAmount: Number(
+                exchangeVoucherRaw.bonusAmount ?? posReturn.voucherBonusAmount ?? 0,
+              ),
               expiresAt: exchangeVoucherRaw.expiresAt,
               freeShippingOnShopify: Boolean(exchangeVoucherRaw.freeShippingOnShopify),
               freeShippingCode: exchangeVoucherRaw.shopifyFreeShippingCode || null,
@@ -4729,6 +4823,12 @@ export class PosSalesService implements OnModuleInit {
             discountAmount: Number(posReturn.discountAmount),
             taxAmount: Number(posReturn.taxAmount),
             grandTotal: Number(posReturn.grandTotal),
+            voucherBonusPercent: Number(posReturn.voucherBonusPercent ?? 0),
+            voucherBonusAmount: Number(posReturn.voucherBonusAmount ?? 0),
+            voucherFaceValue:
+              posReturn.voucherFaceValue != null
+                ? Number(posReturn.voucherFaceValue)
+                : undefined,
             reason: posReturn.reason || order.notes,
             discountNotes,
             exchangeVoucher: exchangeVoucher || undefined,

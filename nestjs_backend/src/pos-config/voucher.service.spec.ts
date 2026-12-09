@@ -92,7 +92,7 @@ describe('VoucherService (two-code EXCHANGE + Free Shipping)', () => {
       }),
     );
 
-    // Normal EXCHANGE voucher keeps 30-day expiry
+    // Normal EXCHANGE voucher has no expiry by default
     const normalExcRes = await service.issueExchangeVoucher({
       faceValue: 1000,
       sourceOrderId: 'ord-normal',
@@ -101,7 +101,7 @@ describe('VoucherService (two-code EXCHANGE + Free Shipping)', () => {
     });
     await new Promise((r) => setTimeout(r, 10));
     expect(normalExcRes.data!.freeShippingOnShopify).toBe(false);
-    expect(normalExcRes.data!.expiresAt).toBeInstanceOf(Date);
+    expect(normalExcRes.data!.expiresAt).toBeUndefined();
 
     // Normal GIFT voucher must NOT enable freeShippingOnShopify
     const giftRes = await service.issueVoucher({
@@ -139,5 +139,37 @@ describe('VoucherService (two-code EXCHANGE + Free Shipping)', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(shopifyMock.deletePriceRule).toHaveBeenCalledWith('gid://shopify/DiscountCodeNode/11');
     expect(shopifyMock.deletePriceRule).toHaveBeenCalledWith('gid://shopify/DiscountCodeNode/12');
+  });
+
+  it('persists baseValue, bonusPercent, bonusAmount, and pushes uplifted faceValue to Shopify', async () => {
+    const { service, shopifyMock, vouchers } = createVoucherServiceHarness();
+
+    const res = await service.issueExchangeVoucher({
+      faceValue: 9900,
+      baseValue: 9000,
+      bonusPercent: 10,
+      bonusAmount: 900,
+      bonusReason: 'Shopify first-order size exchange',
+      bonusApprovedById: 'mgr-1',
+      sourceOrderId: 'ord-bonus-1',
+      issuedByLocationId: 'loc-1',
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(res.status).toBe(true);
+    expect(vouchers[0].faceValue).toBe(9900);
+    expect(vouchers[0].remainingBalance).toBe(9900);
+    expect(vouchers[0].baseValue).toBe(9000);
+    expect(vouchers[0].bonusPercent).toBe(10);
+    expect(vouchers[0].bonusAmount).toBe(900);
+    expect(vouchers[0].bonusReason).toBe('Shopify first-order size exchange');
+    expect(vouchers[0].bonusApprovedById).toBe('mgr-1');
+    expect(shopifyMock.pushVoucherToShopify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: res.data!.code,
+        faceValue: 9900,
+      }),
+    );
   });
 });

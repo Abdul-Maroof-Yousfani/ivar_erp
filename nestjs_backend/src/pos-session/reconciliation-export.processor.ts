@@ -222,6 +222,9 @@ export class ReconciliationExportProcessor {
           row.getCell(7).alignment = { wrapText: true, vertical: 'middle', horizontal: 'center' };
         }
       }
+      if ((data.issuedVouchers.totalExchangeVoucherBonus || 0) > 0) {
+        sheet.addRow(['Exchange Voucher Bonus (+%)', formatCurrencyCell(data.issuedVouchers.totalExchangeVoucherBonus)]);
+      }
       for (const v of data.issuedVouchers.creditVouchers || []) {
         const row = sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', v.to || '-', formatIssueFrom(v)]);
         if (v.physicalBranch) {

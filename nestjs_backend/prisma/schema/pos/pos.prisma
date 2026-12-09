@@ -302,6 +302,16 @@ model Voucher {
   discount         Decimal   @default(0) @map("discount") @db.Decimal(15, 2)
   /// Running remaining balance — starts at faceValue, reduced on each partial redemption
   remainingBalance Decimal   @default(0) @map("remaining_balance") @db.Decimal(15, 2)
+  /// Original base return value before any added percentage bonus (null for non-bonus vouchers)
+  baseValue         Decimal? @map("base_value") @db.Decimal(15, 2)
+  /// Extra percentage added on return/exchange voucher issuance (e.g. website promo size exchange)
+  bonusPercent      Decimal  @default(0) @map("bonus_percent") @db.Decimal(5, 2)
+  /// Monetary amount of the added bonus percentage
+  bonusAmount       Decimal  @default(0) @map("bonus_amount") @db.Decimal(15, 2)
+  /// Optional reason/note for adding voucher bonus percentage
+  bonusReason       String?  @map("bonus_reason")
+  /// Manager user ID who approved the voucher bonus percentage
+  bonusApprovedById String?  @map("bonus_approved_by_id")
 
   // Shopify sync fields
   /// Shopify PriceRule ID (or GraphQL DiscountCodeNode GID)
@@ -443,6 +453,9 @@ model PosReturn {
   grandTotal          Decimal         @default(0) @map("grand_total") @db.Decimal(15, 2) // Net refund / credit value
   refundMode          String?         @map("refund_mode") // VOUCHER | CASH | CARD
   voucherCode         String?         @map("voucher_code")
+  voucherBonusPercent Decimal         @default(0) @map("voucher_bonus_percent") @db.Decimal(5, 2)
+  voucherBonusAmount  Decimal         @default(0) @map("voucher_bonus_amount") @db.Decimal(15, 2)
+  voucherFaceValue    Decimal?        @map("voucher_face_value") @db.Decimal(15, 2)
   fbrCreditNoteNumber String?         @map("fbr_credit_note_number")
   fbrStatus           String          @default("PENDING") @map("fbr_status")
   reason              String?

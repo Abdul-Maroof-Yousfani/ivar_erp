@@ -593,7 +593,18 @@ export class PosSalesController {
     @ApiOperation({ summary: 'Process a partial or full return for a sales order' })
     async returnOrder(
         @Param('id') id: string,
-        @Body() body: { items: { orderItemId: string; itemId: string; quantity: number }[]; reason?: string; returnLocationId?: string; locationId?: string; freeShippingOnShopify?: boolean },
+        @Body() body: {
+            items: { orderItemId: string; itemId: string; quantity: number }[];
+            reason?: string;
+            returnLocationId?: string;
+            locationId?: string;
+            freeShippingOnShopify?: boolean;
+            voucherBonusType?: 'pct' | 'flat';
+            voucherBonusPercent?: number;
+            voucherBonusAmount?: number;
+            bonusReason?: string;
+            managerUserId?: string;
+        },
         @Req() req: any,
     ) {
         const returnLocationId = body.returnLocationId || body.locationId || req.user?.locationId || req.headers?.['x-location-id'] || req.headers?.['location-id'];
@@ -602,7 +613,21 @@ export class PosSalesController {
             ipAddress: req.ip,
             userAgent: req.headers['user-agent'],
         };
-        return this.posSalesService.returnItems(id, body.items, body.reason, returnLocationId, ctx, body.freeShippingOnShopify);
+        return this.posSalesService.returnItems(
+            id,
+            body.items,
+            body.reason,
+            returnLocationId,
+            ctx,
+            body.freeShippingOnShopify,
+            {
+                bonusType: body.voucherBonusType,
+                bonusPercent: body.voucherBonusPercent,
+                bonusAmount: body.voucherBonusAmount,
+                bonusReason: body.bonusReason,
+                managerUserId: body.managerUserId,
+            },
+        );
     }
 
     // ─── Exchange items ───────────────────────────────────────────────

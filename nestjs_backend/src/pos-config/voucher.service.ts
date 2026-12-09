@@ -258,6 +258,11 @@ export class VoucherService {
         code?: string;
         voucherType: VoucherType;
         faceValue: number;
+        baseValue?: number;
+        bonusPercent?: number;
+        bonusAmount?: number;
+        bonusReason?: string;
+        bonusApprovedById?: string;
         discount?: number;
         description?: string;
         customerId?: string;
@@ -296,6 +301,10 @@ export class VoucherService {
                 !isRefundVoucher,
             );
             const freeShippingCode = enableFreeShipping ? `FS-${code}` : null;
+            const bonusPct = Number(data.bonusPercent ?? 0);
+            const bonusAmt = Number(data.bonusAmount ?? 0);
+            const baseVal = data.baseValue !== undefined ? data.baseValue : data.faceValue;
+            const hasBonus = !isRefundVoucher && bonusAmt > 0;
 
             const voucher = await this.prisma.voucher.create({
                 data: {
@@ -303,6 +312,11 @@ export class VoucherService {
                     voucherType: data.voucherType,
                     faceValue: data.faceValue,
                     remainingBalance: isRefundVoucher ? 0 : data.faceValue,
+                    baseValue: baseVal,
+                    bonusPercent: bonusPct,
+                    bonusAmount: bonusAmt,
+                    bonusReason: data.bonusReason,
+                    bonusApprovedById: data.bonusApprovedById,
                     discount: data.discount ?? 0,
                     description: data.description,
                     customerId: data.customerId,
@@ -332,9 +346,11 @@ export class VoucherService {
                             locationId: data.issuedByLocationId,
                             notes: isRefundVoucher 
                                 ? `Refund voucher issued - Cash refunded to customer (Record only)`
-                                : data.paymentMode === 'CARD'
-                                    ? `Issued as ${data.voucherType} (Paid via Card${data.cardLast4 ? ` - ****${data.cardLast4}` : ''})`
-                                    : `Issued as ${data.voucherType} (Paid via Cash)`,
+                                : hasBonus
+                                    ? `Issued as ${data.voucherType} (Base: Rs. ${baseVal} + ${bonusPct}% Bonus: Rs. ${bonusAmt} = Rs. ${data.faceValue})`
+                                    : data.paymentMode === 'CARD'
+                                        ? `Issued as ${data.voucherType} (Paid via Card${data.cardLast4 ? ` - ****${data.cardLast4}` : ''})`
+                                        : `Issued as ${data.voucherType} (Paid via Cash)`,
                         },
                     },
                     ...(data.shopifyItems && data.shopifyItems.length > 0 && data.sourceOrderId
@@ -791,6 +807,11 @@ export class VoucherService {
     // ── Auto-issue exchange voucher on return ─────────────────────
     async issueExchangeVoucher(data: {
         faceValue: number;
+        baseValue?: number;
+        bonusPercent?: number;
+        bonusAmount?: number;
+        bonusReason?: string;
+        bonusApprovedById?: string;
         sourceOrderId: string;
         issuedByLocationId: string;
         issuedByUserId?: string;
@@ -798,24 +819,30 @@ export class VoucherService {
         expiresInDays?: number;
         freeShippingOnShopify?: boolean;
     }, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
-        // Free Shipping on Shopify exchange vouchers do not expire unless explicitly requested
+        // Exchange vouchers do not expire unless expiresInDays is explicitly requested
         let expiresAtIso: string | undefined = undefined;
-        if (!data.freeShippingOnShopify) {
-            const expiresAt = new Date();
-            expiresAt.setDate(expiresAt.getDate() + (data.expiresInDays ?? 30));
-            expiresAtIso = expiresAt.toISOString();
-        } else if (typeof data.expiresInDays === 'number') {
+        if (typeof data.expiresInDays === 'number') {
             const expiresAt = new Date();
             expiresAt.setDate(expiresAt.getDate() + data.expiresInDays);
             expiresAtIso = expiresAt.toISOString();
         }
 
+        const hasBonus = (data.bonusAmount ?? 0) > 0;
+        const baseDesc = data.freeShippingOnShopify
+            ? `Exchange voucher for return of order (Free Shipping on Shopify)`
+            : `Exchange voucher for return of order`;
+
         return this.issueVoucher({
             voucherType: 'EXCHANGE',
             faceValue: data.faceValue,
-            description: data.freeShippingOnShopify
-                ? `Exchange voucher for return of order (Free Shipping on Shopify)`
-                : `Exchange voucher for return of order`,
+            baseValue: data.baseValue,
+            bonusPercent: data.bonusPercent,
+            bonusAmount: data.bonusAmount,
+            bonusReason: data.bonusReason,
+            bonusApprovedById: data.bonusApprovedById,
+            description: hasBonus
+                ? `${baseDesc} (+${data.bonusPercent ?? 0}% bonus)`
+                : baseDesc,
             customerId: data.customerId,
             issuedByLocationId: data.issuedByLocationId,
             issuedByUserId: data.issuedByUserId,
