@@ -99,6 +99,7 @@ model User {
   loginHistory  LoginHistory[]
   preferences   UserPreference[]
   notifications Notification[]
+  fcmTokens     UserFcmToken[]
   sessions      UserSession[]
   desktopDevices DesktopDevice[]
 
@@ -301,5 +302,22 @@ model NotificationDeliveryAttempt {
   @@index([status])
   @@index([channel])
   @@index([nextAttemptAt])
+}
+
+model UserFcmToken {
+  id         String   @id @default(uuid())
+  userId     String
+  token      String   @unique
+  platform   String?
+  deviceId   String?
+  deviceName String?
+  isActive   Boolean  @default(true)
+  lastUsedAt DateTime @default(now())
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([isActive])
 }
 

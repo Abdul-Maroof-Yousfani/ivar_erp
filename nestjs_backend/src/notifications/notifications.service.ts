@@ -6,6 +6,11 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsGateway } from './notifications.gateway';
+import {
+  FirebasePushService,
+  type PushDispatchResult,
+  type PushNotificationPayload,
+} from './firebase-push.service';
 import nodemailer from 'nodemailer';
 import {
   type CreateNotificationInput,
@@ -50,6 +55,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     private prismaMaster: PrismaMasterService,
     private prisma: PrismaService,
     private gateway: NotificationsGateway,
+    private firebasePush: FirebasePushService,
   ) {
     // Initialize Nodemailer with Ethereal (Test Account)
     // In production, replace this with actual SMTP credentials via environment variables
@@ -166,6 +172,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       if (channel === 'inApp' && preferences.inAppEnabled) result.push(channel);
       if (channel === 'email' && preferences.emailEnabled) result.push(channel);
       if (channel === 'sms' && preferences.smsEnabled) result.push(channel);
+      if (channel === 'push') result.push(channel);
     }
     if (result.length === 0) return ['inApp'];
     return Array.from(new Set(result));
@@ -403,7 +410,31 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     return {
       workerEnabled: !!this.deliveryTimer,
       lastDeliveryRunAt: this.lastDeliveryRunAt,
+      firebaseConfigured: this.firebasePush.isConfigured(),
     };
+  }
+
+  async registerFcmToken(
+    userId: string,
+    input: {
+      token: string;
+      platform?: string;
+      deviceId?: string;
+      deviceName?: string;
+    },
+  ) {
+    return this.firebasePush.registerToken(userId, input);
+  }
+
+  async unregisterFcmToken(userId: string, token: string) {
+    return this.firebasePush.unregisterToken(userId, token);
+  }
+
+  async sendPushToUser(
+    userId: string,
+    payload: PushNotificationPayload,
+  ): Promise<PushDispatchResult> {
+    return this.firebasePush.sendToUser(userId, payload);
   }
 
   async sendEmail(args: {
@@ -544,6 +575,23 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           userId: attempt.notification.userId,
           message: `${attempt.notification.title}: ${attempt.notification.message}`,
         });
+      } else if (attempt.channel === 'push') {
+        const pushRes = await this.firebasePush.sendToUser(
+          attempt.notification.userId,
+          {
+            title: attempt.notification.title,
+            body: attempt.notification.message,
+            data: {
+              notificationId: attempt.notification.id,
+              category: attempt.notification.category || 'general',
+              entityType: attempt.notification.entityType || '',
+              entityId: attempt.notification.entityId || '',
+            },
+          },
+        );
+        if (!pushRes.sent) {
+          throw new Error(pushRes.error || 'Push delivery failed');
+        }
       } else {
         throw new Error(`Unsupported channel: ${attempt.channel}`);
       }

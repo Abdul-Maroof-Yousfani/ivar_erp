@@ -39,6 +39,7 @@ export const routePermissions: Record<string, string[]> = {
   "/hr/attendance/manage": ["hr.attendance.update"],
   "/hr/attendance/view": ["hr.attendance.view"],
   "/hr/attendance/summary": ["hr.attendance.summary"],
+  "/hr/attendance/warnings": ["hr.attendance.summary", "hr.attendance.view"],
   "/hr/attendance/request": ["hr.attendance.request"],
   "/hr/attendance/request-list": ["hr.attendance.request-list"],
   "/hr/attendance/exemptions": ["hr.attendance.exemptions"],

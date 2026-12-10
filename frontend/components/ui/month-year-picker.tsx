@@ -124,7 +124,7 @@ export function MonthYearPicker({
     } else {
       setSelectedMonth(month);
       setViewMonth(month);
-      const yearToUse = selectedYear !== null ? selectedYear : viewYear;
+      const yearToUse = viewYear;
       setSelectedYear(yearToUse);
       const newValue = `${yearToUse}-${String(month + 1).padStart(2, "0")}`;
       onChange?.(newValue);
@@ -420,8 +420,14 @@ export function MonthYearPicker({
                 className="flex-1"
                 onClick={() => {
                   const today = new Date();
-                  handleYearSelect(today.getFullYear());
-                  handleMonthSelect(today.getMonth());
+                  const y = today.getFullYear();
+                  const m = today.getMonth();
+                  setViewYear(y);
+                  setViewMonth(m);
+                  setSelectedYear(y);
+                  setSelectedMonth(m);
+                  onChange?.(`${y}-${String(m + 1).padStart(2, "0")}`);
+                  setOpen(false);
                 }}
               >
                 Today

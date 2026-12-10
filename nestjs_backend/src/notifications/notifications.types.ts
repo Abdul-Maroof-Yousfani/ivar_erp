@@ -1,7 +1,7 @@
 export type NotificationStatus = 'unread' | 'read';
 export type NotificationPriority = 'low' | 'normal' | 'high' | 'urgent';
 
-export type NotificationChannel = 'inApp' | 'email' | 'sms';
+export type NotificationChannel = 'inApp' | 'email' | 'sms' | 'push';
 
 export interface NotificationPreferences {
   inAppEnabled: boolean;

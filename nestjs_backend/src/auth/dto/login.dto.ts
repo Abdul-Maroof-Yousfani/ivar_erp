@@ -11,6 +11,26 @@ export class LoginDto {
   @IsNotEmpty()
   @IsString()
   password: string;
+
+  @ApiPropertyOptional({ description: 'Optional Firebase FCM token for mobile push notifications' })
+  @IsOptional()
+  @IsString()
+  fcmToken?: string;
+
+  @ApiPropertyOptional({ example: 'android' })
+  @IsOptional()
+  @IsString()
+  platform?: string;
+
+  @ApiPropertyOptional({ description: 'Optional mobile device identifier' })
+  @IsOptional()
+  @IsString()
+  deviceId?: string;
+
+  @ApiPropertyOptional({ description: 'Optional mobile device name' })
+  @IsOptional()
+  @IsString()
+  deviceName?: string;
 }
 
 export class RefreshTokenDto {

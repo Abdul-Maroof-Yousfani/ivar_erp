@@ -1171,6 +1171,11 @@ export const menuData: MenuItem[] = [
             href: "/hr/attendance/summary",
             permissions: ["hr.attendance.summary"],
           },
+          {
+            title: "Warning Letters",
+            href: "/hr/attendance/warnings",
+            permissions: ["hr.attendance.summary", "hr.attendance.view"],
+          },
           // {
           //   title: "Request",
           //   href: "/hr/attendance/request",

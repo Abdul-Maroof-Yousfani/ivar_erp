@@ -1,6 +1,9 @@
 import {
+  Body,
   Controller,
+  Delete,
   Get,
+  Post,
   Put,
   Param,
   Query,
@@ -11,6 +14,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { NotificationsService } from './notifications.service';
 import {
   ApiBearerAuth,
+  ApiBody,
   ApiOperation,
   ApiQuery,
   ApiTags,
@@ -55,6 +59,50 @@ export class NotificationsController {
   @ApiOperation({ summary: 'Mark all notifications as read' })
   async markAllRead(@Req() req: any) {
     return this.service.markAllRead(req.user?.userId);
+  }
+
+  @Post('fcm-token')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Register or refresh mobile Firebase FCM device token' })
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['token'],
+      properties: {
+        token: { type: 'string' },
+        platform: { type: 'string', example: 'android' },
+        deviceId: { type: 'string' },
+        deviceName: { type: 'string' },
+      },
+    },
+  })
+  async registerFcmToken(
+    @Req() req: any,
+    @Body()
+    body: {
+      token: string;
+      platform?: string;
+      deviceId?: string;
+      deviceName?: string;
+    },
+  ) {
+    return this.service.registerFcmToken(req.user?.userId, body);
+  }
+
+  @Delete('fcm-token')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Unregister mobile Firebase FCM device token' })
+  async unregisterFcmToken(
+    @Req() req: any,
+    @Body() body: { token?: string },
+    @Query('token') queryToken?: string,
+  ) {
+    return this.service.unregisterFcmToken(
+      req.user?.userId,
+      body?.token || queryToken || '',
+    );
   }
 
   @Get('health')

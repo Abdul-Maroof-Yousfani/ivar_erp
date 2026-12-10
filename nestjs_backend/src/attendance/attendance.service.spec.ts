@@ -1,4 +1,8 @@
-import { AttendanceService } from './attendance.service';
+import {
+  AttendanceService,
+  TWO_LATE_WARNING_MESSAGE,
+  TWO_LATE_WARNING_TITLE,
+} from './attendance.service';
 
 describe('AttendanceService - Geofence Validation (checkIn / checkOut)', () => {
   const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
@@ -596,5 +600,287 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
       'Check-in record not found for today. Please check in first.',
     );
     expect(service.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', () => {
+  const employeeUuid = 'emp-uuid-warn-1';
+  const userId = 'user-warn-1';
+  let prisma: any;
+  let notifications: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: {
+        findUnique: jest.fn(),
+        findFirst: jest.fn(),
+      },
+      workingHoursPolicyAssignment: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      workingHoursPolicy: {
+        findUnique: jest.fn(),
+      },
+      attendance: {
+        findMany: jest.fn(),
+      },
+      attendanceWarning: {
+        findUnique: jest.fn(),
+        create: jest.fn(),
+        update: jest.fn(),
+        findMany: jest.fn(),
+        count: jest.fn(),
+        findFirst: jest.fn(),
+      },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    notifications = {
+      create: jest.fn().mockResolvedValue({ status: true, data: { id: 'notif-1' } }),
+      sendPushToUser: jest.fn().mockResolvedValue({
+        sent: true,
+        successCount: 1,
+        failureCount: 0,
+        tokenCount: 1,
+      }),
+      hasNotificationForEntity: jest.fn().mockResolvedValue(false),
+      markRead: jest.fn().mockResolvedValue({ status: true }),
+      markRelatedAsRead: jest.fn().mockResolvedValue(undefined),
+    };
+    service = new AttendanceService(prisma, activityLogs, notifications);
+  });
+
+  it('issues IVAR WARNING LETTER + push notification on 2nd late arrival for every-3-lates policy', async () => {
+    prisma.employee.findUnique
+      .mockResolvedValueOnce({ workingHoursPolicyId: 'pol-1' })
+      .mockResolvedValueOnce({
+        userId,
+        employeeName: 'Ali Khan',
+        employeeId: 'EMP-101',
+      });
+    prisma.workingHoursPolicy.findUnique.mockResolvedValue({
+      id: 'pol-1',
+      lateDeductionType: 'every-3-lates',
+      lateDeductionPercent: 100,
+    });
+    prisma.attendance.findMany.mockResolvedValue([
+      { date: new Date('2026-12-03T00:00:00.000Z') },
+      { date: new Date('2026-12-09T00:00:00.000Z') },
+    ]);
+    prisma.attendanceWarning.findUnique.mockResolvedValue(null);
+    prisma.attendanceWarning.create.mockResolvedValue({
+      id: 'warn-1',
+      employeeId: employeeUuid,
+      userId,
+      yearMonth: '2026-12',
+      warningType: 'LATE_ARRIVAL_2',
+      lateCount: 2,
+      lateDates: ['2026-12-03', '2026-12-09'],
+      title: TWO_LATE_WARNING_TITLE,
+      message: TWO_LATE_WARNING_MESSAGE,
+    });
+    prisma.attendanceWarning.update.mockResolvedValue({ id: 'warn-1' });
+
+    await (service as any).checkAndSendLateArrivalNotice(
+      employeeUuid,
+      new Date('2026-12-09T00:00:00.000Z'),
+    );
+
+    expect(prisma.attendanceWarning.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        employeeId: employeeUuid,
+        userId,
+        yearMonth: '2026-12',
+        warningType: 'LATE_ARRIVAL_2',
+        lateCount: 2,
+        lateDates: ['2026-12-03', '2026-12-09'],
+        title: TWO_LATE_WARNING_TITLE,
+        message: TWO_LATE_WARNING_MESSAGE,
+      }),
+    });
+    expect(notifications.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId,
+        title: TWO_LATE_WARNING_TITLE,
+        entityType: 'AttendanceWarning',
+        entityId: 'warn-1',
+      }),
+    );
+    expect(notifications.sendPushToUser).toHaveBeenCalledWith(
+      userId,
+      expect.objectContaining({
+        title: TWO_LATE_WARNING_TITLE,
+        data: expect.objectContaining({
+          type: 'ATTENDANCE_WARNING',
+          warningId: 'warn-1',
+        }),
+      }),
+    );
+    expect(prisma.attendanceWarning.update).toHaveBeenCalledWith({
+      where: { id: 'warn-1' },
+      data: expect.objectContaining({
+        notificationId: 'notif-1',
+        pushSent: true,
+      }),
+    });
+  });
+
+  it('keeps existing 3-late notice on 3rd late without duplicating 2-late warning', async () => {
+    prisma.employee.findUnique
+      .mockResolvedValueOnce({ workingHoursPolicyId: 'pol-1' })
+      .mockResolvedValueOnce({
+        userId,
+        employeeName: 'Ali Khan',
+        employeeId: 'EMP-101',
+      });
+    prisma.workingHoursPolicy.findUnique.mockResolvedValue({
+      id: 'pol-1',
+      lateDeductionType: 'every-3-lates',
+      lateDeductionPercent: 100,
+    });
+    prisma.attendance.findMany.mockResolvedValue([
+      { date: new Date('2026-12-03T00:00:00.000Z') },
+      { date: new Date('2026-12-09T00:00:00.000Z') },
+      { date: new Date('2026-12-12T00:00:00.000Z') },
+    ]);
+    prisma.attendanceWarning.findUnique.mockResolvedValue({ id: 'warn-1' });
+
+    await (service as any).checkAndSendLateArrivalNotice(
+      employeeUuid,
+      new Date('2026-12-12T00:00:00.000Z'),
+    );
+
+    expect(prisma.attendanceWarning.create).not.toHaveBeenCalled();
+    expect(notifications.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId,
+        title: 'Late Arrival Notice (3 Late Arrivals)',
+        entityType: 'AttendanceLateNotice',
+      }),
+    );
+  });
+
+  it('returns employee warnings and unread summary via getMyWarnings', async () => {
+    prisma.employee.findFirst.mockResolvedValue({
+      id: employeeUuid,
+      userId,
+      employeeId: 'EMP-101',
+      employeeName: 'Ali Khan',
+    });
+    const unreadWarning = {
+      id: 'warn-1',
+      employeeId: employeeUuid,
+      title: TWO_LATE_WARNING_TITLE,
+      isRead: false,
+    };
+    prisma.attendanceWarning.findMany.mockResolvedValue([unreadWarning]);
+    prisma.attendanceWarning.count.mockResolvedValue(1);
+
+    const res = await service.getMyWarnings({ userId });
+
+    expect(res.status).toBe(true);
+    expect(res.data?.unreadCount).toBe(1);
+    expect(res.data?.latestUnread).toEqual(unreadWarning);
+    expect(res.data?.warnings).toHaveLength(1);
+  });
+
+  it('marks own warning as read and syncs linked notification via markWarningAsRead', async () => {
+    prisma.employee.findFirst.mockResolvedValue({
+      id: employeeUuid,
+      userId,
+      employeeId: 'EMP-101',
+      employeeName: 'Ali Khan',
+    });
+    prisma.attendanceWarning.findUnique.mockResolvedValue({
+      id: 'warn-1',
+      employeeId: employeeUuid,
+      userId,
+      notificationId: 'notif-1',
+      isRead: false,
+    });
+    prisma.attendanceWarning.update.mockResolvedValue({
+      id: 'warn-1',
+      isRead: true,
+      readAt: new Date('2026-12-09T10:00:00.000Z'),
+    });
+
+    const res = await service.markWarningAsRead('warn-1', { userId });
+
+    expect(res.status).toBe(true);
+    expect(res.data?.isRead).toBe(true);
+    expect(notifications.markRead).toHaveBeenCalledWith(userId, 'notif-1');
+    expect(notifications.markRelatedAsRead).toHaveBeenCalledWith(userId, {
+      entityType: 'AttendanceWarning',
+      entityId: 'warn-1',
+    });
+  });
+
+  it('rejects markWarningAsRead when warning belongs to another employee', async () => {
+    prisma.employee.findFirst.mockResolvedValue({
+      id: 'other-emp',
+      userId: 'other-user',
+      employeeId: 'EMP-999',
+      employeeName: 'Other User',
+    });
+    prisma.attendanceWarning.findUnique.mockResolvedValue({
+      id: 'warn-1',
+      employeeId: employeeUuid,
+      userId,
+      isRead: false,
+    });
+
+    const res = await service.markWarningAsRead('warn-1', { userId: 'other-user' });
+
+    expect(res.status).toBe(false);
+    expect(res.message).toContain('not authorized');
+    expect(prisma.attendanceWarning.update).not.toHaveBeenCalled();
+  });
+
+  it('returns HR report rows and summary counts via getWarningsReport', async () => {
+    prisma.attendanceWarning.findMany.mockResolvedValue([
+      {
+        id: 'warn-1',
+        employeeId: employeeUuid,
+        yearMonth: '2026-12',
+        warningType: 'LATE_ARRIVAL_2',
+        lateCount: 2,
+        lateDates: ['2026-12-03', '2026-12-09'],
+        title: TWO_LATE_WARNING_TITLE,
+        message: TWO_LATE_WARNING_MESSAGE,
+        isRead: true,
+        readAt: new Date('2026-12-09T12:00:00.000Z'),
+        pushSent: true,
+        pushSentAt: new Date('2026-12-09T09:30:00.000Z'),
+        pushError: null,
+        issuedAt: new Date('2026-12-09T09:30:00.000Z'),
+        employee: {
+          id: employeeUuid,
+          employeeId: 'EMP-101',
+          employeeName: 'Ali Khan',
+          departmentId: 'dept-1',
+          subDepartmentId: null,
+          designationId: 'des-1',
+          contactNumber: '03001234567',
+          officialEmail: 'ali@ivar.com',
+          department: { id: 'dept-1', name: 'Operations' },
+          subDepartment: null,
+          designation: { id: 'des-1', name: 'Coordinator' },
+        },
+      },
+    ]);
+
+    const res = await service.getWarningsReport({ yearMonth: '2026-12' });
+
+    expect(res.status).toBe(true);
+    expect(res.summary).toEqual({ total: 1, read: 1, unread: 0, pushSent: 1 });
+    expect(res.data?.[0]).toEqual(
+      expect.objectContaining({
+        employeeId: 'EMP-101',
+        employeeName: 'Ali Khan',
+        departmentName: 'Operations',
+        isRead: true,
+        pushSent: true,
+      }),
+    );
   });
 });

@@ -13,6 +13,7 @@ import { AuthService } from './auth.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionGuard } from '../common/guards/permission.guard';
 import { PrismaService } from '../database/prisma.service';
+import { FirebasePushService } from '../notifications/firebase-push.service';
 
 import { SetMetadata } from '@nestjs/common';
 
@@ -37,6 +38,7 @@ export class AuthController {
   constructor(
     private service: AuthService,
     private prisma: PrismaService,
+    private firebasePush: FirebasePushService,
   ) { }
 
   private getCookieOptions(req: any) {
@@ -173,6 +175,17 @@ export class AuthController {
         ...cookieOptions,
         maxAge: 30 * 24 * 60 * 60,
       });
+
+      if (body.fcmToken && result.data.user?.id) {
+        await this.firebasePush
+          .registerToken(result.data.user.id, {
+            token: body.fcmToken,
+            platform: body.platform,
+            deviceId: body.deviceId,
+            deviceName: body.deviceName,
+          })
+          .catch(() => undefined);
+      }
 
       return res.send({
         status: true,

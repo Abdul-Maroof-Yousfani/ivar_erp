@@ -6,6 +6,20 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { Decimal } from '@prisma/client/runtime/client';
 import { runInBackground } from '../common/utils/run-in-background.util';
 
+export const TWO_LATE_WARNING_TITLE = 'IVAR WARNING LETTER';
+export const TWO_LATE_WARNING_MESSAGE = `Dear Employee,
+Our attendance records show that you reported late to work on two (2) occasions. Repeated late arrival breaks company attendance policy. It disturbs daily operations and is unfair to colleagues who report on time. This letter is a formal warning and will be kept in your personal record.
+You are required to follow these instructions from now on:
+1.\tBe at your workplace and mark your attendance before the official reporting time every day.
+2.\tIf an emergency may make you late, tell your line manager and HR before your reporting time. Notice given after you are already late will not be accepted.
+3.\tAny late arrival, short leave or absence must be requested and approved through the HRMS in advance.
+4.\tAttendance must be marked by you personally. Proxy attendance is strictly prohibited.
+Please note: If you are late again, salary will be deducted as per company policy and a final warning will be issued. Any further violation after that may lead to strict disciplinary action, which can include suspension or termination.
+We value you as part of our team and expect immediate improvement in your punctuality.
+Please acknowledge this letter in the HRMS.
+Regards,
+Human Resources Department`;
+
 @Injectable()
 export class AttendanceService {
   constructor(
@@ -435,7 +449,7 @@ export class AttendanceService {
   }
 
   /**
-   * Send automatic HRMS notice when an employee reaches 3 late arrivals in a month
+   * Send automatic HRMS warning letter (at 2 lates) and deduction notice (at 3 lates) in a month
    * (only when the employee's active WorkingHoursPolicy uses 'every-3-lates' deduction)
    */
   private async checkAndSendLateArrivalNotice(
@@ -461,24 +475,129 @@ export class AttendanceService {
       const monthStart = new Date(Date.UTC(year, month, 1, 0, 0, 0, 0));
       const monthEnd = new Date(Date.UTC(year, month + 1, 0, 23, 59, 59, 999));
 
-      const lateCount = await this.prisma.attendance.count({
+      const lateRecords = await this.prisma.attendance.findMany({
         where: {
           employeeId,
           date: { gte: monthStart, lte: monthEnd },
           status: { notIn: ['absent', 'half-day', 'halfday', 'short-day'] },
           OR: [{ status: 'late' }, { lateMinutes: { gt: 0 } }],
         },
+        select: { date: true },
+        orderBy: { date: 'asc' },
       });
 
-      if (lateCount < 3) return;
+      const lateCount = lateRecords.length;
+      if (lateCount < 2) return;
 
       const employee = await this.prisma.employee.findUnique({
         where: { id: employeeId },
-        select: { userId: true, employeeName: true },
+        select: { userId: true, employeeName: true, employeeId: true },
       });
-      if (!employee?.userId) return;
+      if (!employee) return;
 
       const yearMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
+      const lateDates = lateRecords.map(
+        (r) => new Date(r.date).toISOString().split('T')[0],
+      );
+
+      // 1) At 2+ lates: Issue formal IVAR WARNING LETTER once per month
+      const warningType = 'LATE_ARRIVAL_2';
+      const existingWarning = await this.prisma.attendanceWarning.findUnique({
+        where: {
+          employeeId_yearMonth_warningType: {
+            employeeId,
+            yearMonth,
+            warningType,
+          },
+        },
+      });
+
+      if (!existingWarning) {
+        const warning = await this.prisma.attendanceWarning.create({
+          data: {
+            employeeId,
+            userId: employee.userId || null,
+            yearMonth,
+            warningType,
+            lateCount,
+            lateDates,
+            title: TWO_LATE_WARNING_TITLE,
+            message: TWO_LATE_WARNING_MESSAGE,
+          },
+        });
+
+        if (employee.userId) {
+          let notificationId: string | null = null;
+          try {
+            const notifResult = await this.notifications.create({
+              userId: employee.userId,
+              title: TWO_LATE_WARNING_TITLE,
+              message: TWO_LATE_WARNING_MESSAGE,
+              category: 'attendance_warning',
+              priority: 'urgent',
+              actionType: 'attendance.warning-letter',
+              actionPayload: {
+                warningId: warning.id,
+                employeeId,
+                yearMonth,
+                lateCount,
+                lateDates,
+              },
+              entityType: 'AttendanceWarning',
+              entityId: warning.id,
+              channels: ['inApp', 'email'],
+            });
+            notificationId = notifResult?.data?.id || null;
+          } catch (err) {
+            console.error('Failed to create warning notification:', err);
+          }
+
+          let pushSent = false;
+          let pushSentAt: Date | null = null;
+          let pushError: string | null = null;
+
+          if (typeof this.notifications.sendPushToUser === 'function') {
+            try {
+              const pushResult = await this.notifications.sendPushToUser(
+                employee.userId,
+                {
+                  title: TWO_LATE_WARNING_TITLE,
+                  body: 'Our attendance records show you reported late on two (2) occasions. Please open HRMS to review and acknowledge this formal warning.',
+                  data: {
+                    type: 'ATTENDANCE_WARNING',
+                    warningId: warning.id,
+                    warningType,
+                    yearMonth,
+                    employeeId,
+                    lateCount: String(lateCount),
+                  },
+                },
+              );
+              pushSent = !!pushResult?.sent;
+              pushSentAt = pushSent ? new Date() : null;
+              pushError = pushSent ? null : pushResult?.error || null;
+            } catch (err: any) {
+              pushError = err?.message || 'Push dispatch failed';
+            }
+          }
+
+          await this.prisma.attendanceWarning
+            .update({
+              where: { id: warning.id },
+              data: {
+                notificationId,
+                pushSent,
+                pushSentAt,
+                pushError,
+              },
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      // 2) At 3+ lates: Keep existing 3-late-arrivals HRMS notice
+      if (lateCount < 3 || !employee.userId) return;
+
       const entityType = 'AttendanceLateNotice';
       const entityId = `${employeeId}:${yearMonth}`;
 
@@ -495,10 +614,12 @@ export class AttendanceService {
         timeZone: 'UTC',
       });
 
+      const noticeMessage = `You have reached ${lateCount} late arrivals in ${monthLabel}. As per IVAR HR Policy, please ensure timely attendance to avoid salary deductions.`;
+
       await this.notifications.create({
         userId: employee.userId,
         title: 'Late Arrival Notice (3 Late Arrivals)',
-        message: `You have reached ${lateCount} late arrivals in ${monthLabel}. As per IVAR HR Policy, please ensure timely attendance to avoid salary deductions.`,
+        message: noticeMessage,
         category: 'attendance',
         priority: 'high',
         actionType: 'attendance.late-notice',
@@ -507,8 +628,23 @@ export class AttendanceService {
         entityId,
         channels: ['inApp', 'email'],
       });
+
+      if (typeof this.notifications.sendPushToUser === 'function') {
+        await this.notifications
+          .sendPushToUser(employee.userId, {
+            title: 'Late Arrival Notice (3 Late Arrivals)',
+            body: noticeMessage,
+            data: {
+              type: 'ATTENDANCE_LATE_NOTICE',
+              yearMonth,
+              employeeId,
+              lateCount: String(lateCount),
+            },
+          })
+          .catch(() => undefined);
+      }
     } catch (error) {
-      console.error('Failed to send 3-late-arrivals notice:', error);
+      console.error('Failed to send late arrival warning/notice:', error);
     }
   }
 
@@ -3664,6 +3800,291 @@ export class AttendanceService {
       return {
         status: false,
         message: error?.message || 'Failed to get monthly attendance summary',
+      };
+    }
+  }
+
+  private async resolveEmployeeForUser(user: {
+    userId?: string;
+    id?: string;
+    employeeId?: string;
+  }) {
+    const userId = user?.userId || user?.id;
+    const orClauses: any[] = [];
+    if (userId) orClauses.push({ userId });
+    if (user?.employeeId) {
+      orClauses.push({ employeeId: user.employeeId });
+      orClauses.push({ id: user.employeeId });
+    }
+    if (orClauses.length === 0) return null;
+
+    return this.prisma.employee.findFirst({
+      where: { OR: orClauses },
+      select: {
+        id: true,
+        userId: true,
+        employeeId: true,
+        employeeName: true,
+      },
+    });
+  }
+
+  /**
+   * Mobile API 1: Fetch warning letters for the currently authenticated employee
+   */
+  async getMyWarnings(
+    user: { userId?: string; id?: string; employeeId?: string },
+    filters?: { unreadOnly?: boolean; yearMonth?: string },
+  ) {
+    try {
+      const userId = user?.userId || user?.id;
+      const employee = await this.resolveEmployeeForUser(user);
+
+      if (!employee && !userId) {
+        return { status: false, message: 'User context not found' };
+      }
+
+      const baseWhere: any = employee
+        ? { employeeId: employee.id }
+        : { userId };
+
+      if (filters?.yearMonth) {
+        baseWhere.yearMonth = filters.yearMonth;
+      }
+
+      const where: any = { ...baseWhere };
+      if (filters?.unreadOnly) {
+        where.isRead = false;
+      }
+
+      const [warnings, unreadCount] = await Promise.all([
+        this.prisma.attendanceWarning.findMany({
+          where,
+          orderBy: { issuedAt: 'desc' },
+        }),
+        this.prisma.attendanceWarning.count({
+          where: { ...baseWhere, isRead: false },
+        }),
+      ]);
+
+      const latestUnread =
+        warnings.find((w) => !w.isRead) ||
+        (filters?.unreadOnly
+          ? null
+          : await this.prisma.attendanceWarning.findFirst({
+              where: { ...baseWhere, isRead: false },
+              orderBy: { issuedAt: 'desc' },
+            }));
+
+      return {
+        status: true,
+        data: {
+          warnings,
+          unreadCount,
+          latestUnread: latestUnread || null,
+        },
+      };
+    } catch (error: any) {
+      return {
+        status: false,
+        message: error?.message || 'Failed to fetch warning messages',
+      };
+    }
+  }
+
+  /**
+   * Mobile API 2: Mark a warning letter as read / acknowledged by the employee
+   */
+  async markWarningAsRead(
+    warningId: string,
+    user: { userId?: string; id?: string; employeeId?: string },
+  ) {
+    try {
+      const userId = user?.userId || user?.id;
+      const employee = await this.resolveEmployeeForUser(user);
+
+      const warning = await this.prisma.attendanceWarning.findUnique({
+        where: { id: warningId },
+      });
+
+      if (!warning) {
+        return { status: false, message: 'Warning letter not found' };
+      }
+
+      const ownsWarning =
+        (employee && warning.employeeId === employee.id) ||
+        (userId && warning.userId === userId);
+
+      if (!ownsWarning) {
+        return {
+          status: false,
+          message: 'You are not authorized to acknowledge this warning letter',
+        };
+      }
+
+      const updated = warning.isRead
+        ? warning
+        : await this.prisma.attendanceWarning.update({
+            where: { id: warning.id },
+            data: {
+              isRead: true,
+              readAt: new Date(),
+              readByUserId: userId || null,
+            },
+          });
+
+      if (userId) {
+        if (
+          warning.notificationId &&
+          typeof this.notifications.markRead === 'function'
+        ) {
+          await this.notifications
+            .markRead(userId, warning.notificationId)
+            .catch(() => undefined);
+        }
+        if (typeof this.notifications.markRelatedAsRead === 'function') {
+          await this.notifications
+            .markRelatedAsRead(userId, {
+              entityType: 'AttendanceWarning',
+              entityId: warning.id,
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      return {
+        status: true,
+        message: 'Warning letter acknowledged successfully',
+        data: updated,
+      };
+    } catch (error: any) {
+      return {
+        status: false,
+        message: error?.message || 'Failed to mark warning letter as read',
+      };
+    }
+  }
+
+  /**
+   * HR Web Report API: List all issued late-arrival warning letters with employee & read status
+   */
+  async getWarningsReport(filters?: {
+    employeeId?: string;
+    departmentId?: string;
+    subDepartmentId?: string;
+    yearMonth?: string;
+    dateFrom?: Date;
+    dateTo?: Date;
+    status?: 'all' | 'read' | 'unread';
+  }) {
+    try {
+      const employeeIdsFilter = filters?.employeeId
+        ? filters.employeeId
+            .split(',')
+            .map((id) => id.trim())
+            .filter(Boolean)
+        : [];
+
+      const employeeWhere: any = {};
+      if (employeeIdsFilter.length > 0) {
+        employeeWhere.OR = [
+          { id: { in: employeeIdsFilter } },
+          { employeeId: { in: employeeIdsFilter } },
+        ];
+      }
+      if (filters?.departmentId && filters.departmentId !== 'all') {
+        employeeWhere.departmentId = filters.departmentId;
+      }
+      if (filters?.subDepartmentId && filters.subDepartmentId !== 'all') {
+        employeeWhere.subDepartmentId = filters.subDepartmentId;
+      }
+
+      const where: any = {};
+      if (Object.keys(employeeWhere).length > 0) {
+        where.employee = employeeWhere;
+      }
+      if (filters?.yearMonth) {
+        where.yearMonth = filters.yearMonth;
+      }
+      if (filters?.dateFrom || filters?.dateTo) {
+        where.issuedAt = {};
+        if (filters.dateFrom) {
+          const from = new Date(filters.dateFrom);
+          from.setUTCHours(0, 0, 0, 0);
+          where.issuedAt.gte = from;
+        }
+        if (filters.dateTo) {
+          const to = new Date(filters.dateTo);
+          to.setUTCHours(23, 59, 59, 999);
+          where.issuedAt.lte = to;
+        }
+      }
+      if (filters?.status === 'read') {
+        where.isRead = true;
+      } else if (filters?.status === 'unread') {
+        where.isRead = false;
+      }
+
+      const warnings = await this.prisma.attendanceWarning.findMany({
+        where,
+        orderBy: { issuedAt: 'desc' },
+        include: {
+          employee: {
+            select: {
+              id: true,
+              employeeId: true,
+              employeeName: true,
+              departmentId: true,
+              subDepartmentId: true,
+              designationId: true,
+              contactNumber: true,
+              officialEmail: true,
+              department: { select: { id: true, name: true } },
+              subDepartment: { select: { id: true, name: true } },
+              designation: { select: { id: true, name: true } },
+            },
+          },
+        },
+      });
+
+      const data = warnings.map((w) => ({
+        id: w.id,
+        employeeUuid: w.employeeId,
+        employeeId: w.employee?.employeeId || '-',
+        employeeName: w.employee?.employeeName || '-',
+        departmentId: w.employee?.departmentId || null,
+        departmentName: w.employee?.department?.name || '-',
+        subDepartmentId: w.employee?.subDepartmentId || null,
+        subDepartmentName: w.employee?.subDepartment?.name || '-',
+        designationName: w.employee?.designation?.name || '-',
+        contactNumber: w.employee?.contactNumber || null,
+        officialEmail: w.employee?.officialEmail || null,
+        yearMonth: w.yearMonth,
+        warningType: w.warningType,
+        lateCount: w.lateCount,
+        lateDates: Array.isArray(w.lateDates) ? w.lateDates : [],
+        title: w.title,
+        message: w.message,
+        isRead: w.isRead,
+        readAt: w.readAt,
+        pushSent: w.pushSent,
+        pushSentAt: w.pushSentAt,
+        pushError: w.pushError,
+        issuedAt: w.issuedAt,
+      }));
+
+      const summary = {
+        total: data.length,
+        read: data.filter((d) => d.isRead).length,
+        unread: data.filter((d) => !d.isRead).length,
+        pushSent: data.filter((d) => d.pushSent).length,
+      };
+
+      return { status: true, data, summary };
+    } catch (error: any) {
+      return {
+        status: false,
+        message: error?.message || 'Failed to generate warning letters report',
       };
     }
   }

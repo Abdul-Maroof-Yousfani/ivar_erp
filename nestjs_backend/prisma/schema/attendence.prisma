@@ -137,3 +137,33 @@ model WorkingHoursPolicyAssignment {
   @@index([startDate])
   @@index([endDate])
 }
+
+model AttendanceWarning {
+  id             String    @id @default(uuid())
+  employeeId     String
+  userId         String?
+  yearMonth      String
+  warningType    String    @default("LATE_ARRIVAL_2")
+  lateCount      Int
+  lateDates      Json?
+  title          String
+  message        String
+  isRead         Boolean   @default(false)
+  readAt         DateTime?
+  readByUserId   String?
+  notificationId String?
+  pushSent       Boolean   @default(false)
+  pushSentAt     DateTime?
+  pushError      String?
+  issuedAt       DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  employee       Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, yearMonth, warningType])
+  @@index([employeeId])
+  @@index([userId])
+  @@index([yearMonth])
+  @@index([isRead])
+  @@index([issuedAt])
+}

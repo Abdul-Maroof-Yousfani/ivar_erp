@@ -101,6 +101,7 @@ model Employee {
   headedSubDepartment             SubDepartment?                   @relation("SubDepartmentHead")
   policyAssignments               WorkingHoursPolicyAssignment[]
   kpiReviews                      KpiReview[]
+  attendanceWarnings              AttendanceWarning[]
 }
 
 model EmployeeRejoiningHistory {

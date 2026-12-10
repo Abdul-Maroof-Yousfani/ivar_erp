@@ -175,6 +175,63 @@ export class AttendanceController {
     res.send(buffer);
   }
 
+  @Get('attendances/warnings/my')
+  @ApiOperation({ summary: 'Get warning messages for current employee (Mobile App)' })
+  @ApiQuery({ name: 'unreadOnly', required: false, description: 'true to return only unread warnings' })
+  @ApiQuery({ name: 'yearMonth', required: false, description: 'Filter by YYYY-MM e.g. 2026-12' })
+  async getMyWarnings(
+    @Req() req: any,
+    @Query('unreadOnly') unreadOnly?: string,
+    @Query('yearMonth') yearMonth?: string,
+  ) {
+    return this.service.getMyWarnings(req.user, {
+      unreadOnly: unreadOnly === 'true',
+      yearMonth,
+    });
+  }
+
+  @Put('attendances/warnings/:id/read')
+  @ApiOperation({ summary: 'Mark warning message as read / acknowledged (Mobile App)' })
+  async markWarningReadPut(@Param('id') id: string, @Req() req: any) {
+    return this.service.markWarningAsRead(id, req.user);
+  }
+
+  @Post('attendances/warnings/:id/read')
+  @ApiOperation({ summary: 'Mark warning message as read / acknowledged (Mobile App POST alias)' })
+  async markWarningReadPost(@Param('id') id: string, @Req() req: any) {
+    return this.service.markWarningAsRead(id, req.user);
+  }
+
+  @Get('attendances/warnings/report')
+  @Permissions('hr.attendance.summary', 'hr.attendance.view')
+  @ApiOperation({ summary: 'HR report of issued late-arrival warning letters' })
+  @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'subDepartmentId', required: false })
+  @ApiQuery({ name: 'yearMonth', required: false })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({ name: 'status', required: false, description: 'all | read | unread' })
+  async getWarningsReport(
+    @Query('employeeId') employeeId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('yearMonth') yearMonth?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('status') status?: 'all' | 'read' | 'unread',
+  ) {
+    return this.service.getWarningsReport({
+      employeeId,
+      departmentId,
+      subDepartmentId,
+      yearMonth,
+      dateFrom: dateFrom ? new Date(dateFrom) : undefined,
+      dateTo: dateTo ? new Date(dateTo) : undefined,
+      status,
+    });
+  }
+
   @Get('attendances/:id')
   @Permissions('hr.attendance.view')
   @ApiOperation({ summary: 'Get attendance by id' })
