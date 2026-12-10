@@ -154,6 +154,14 @@ export function useUploadProgress(uploadId: string | null, uploadType: 'item' | 
             const eventSource = new EventSource(sseUrl);
             eventSourceRef.current = eventSource;
 
+            // Re-sync from DB as soon as SSE opens so fast jobs that finished during
+            // the connection handshake are never missed.
+            eventSource.onopen = () => {
+                if (!isTerminalRef.current) {
+                    fetchInitialStatus();
+                }
+            };
+
             eventSource.onmessage = (event) => {
                 try {
                     const eventData = JSON.parse(event.data);
@@ -182,10 +190,16 @@ export function useUploadProgress(uploadId: string | null, uploadType: 'item' | 
                             completedAt: null
                         } as UploadStatusResponse;
 
+                        // Never regress an already-settled status back to validating/pending from delayed events
+                        const settled = ['validated', 'completed', 'failed', 'cancelled'];
+                        if (settled.includes(base.status) && type !== 'completed' && type !== 'failed' && payload?.status !== 'processing') {
+                            return prev;
+                        }
+
                         const updated = { ...base };
 
                         if (type === 'status') {
-                            if (!['completed', 'failed', 'validated'].includes(updated.status)) {
+                            if (!['completed', 'failed', 'validated'].includes(updated.status) || payload.status === 'processing' || payload.status === 'pending') {
                                 updated.status = payload.status || updated.status;
                             }
                             updated.message = payload.message || updated.message;
@@ -214,6 +228,11 @@ export function useUploadProgress(uploadId: string | null, uploadType: 'item' | 
 
                         return updated;
                     });
+
+                    // Fetch DB status when validation finishes so preview errors & exact counts load immediately
+                    if (type === 'completed' && payload?.status === 'validated') {
+                        fetchInitialStatus();
+                    }
 
                     // Close SSE once terminal — no point keeping the connection open
                     const isTerminal = (['completed', 'failed', 'cancelled'].includes(type) || 
@@ -263,6 +282,20 @@ export function useUploadProgress(uploadId: string | null, uploadType: 'item' | 
             stopStreaming();
         };
     }, [uploadId, getApiEndpoint, stopStreaming]); // fetchInitialStatus removed from deps — called once on mount only
+
+    // Safety poll while a job is actively validating/processing so missed SSE events
+    // (e.g. very fast jobs or proxy drops) never leave the UI stuck at 0%.
+    useEffect(() => {
+        if (!uploadId) return;
+        const isActive = !data || ['pending', 'validating', 'processing'].includes(data.status);
+        if (!isActive) return;
+
+        const interval = setInterval(() => {
+            fetchInitialStatus();
+        }, 2000);
+
+        return () => clearInterval(interval);
+    }, [uploadId, data?.status, fetchInitialStatus]);
 
     // Speed calculation using refs to avoid stale closure issues
     useEffect(() => {
