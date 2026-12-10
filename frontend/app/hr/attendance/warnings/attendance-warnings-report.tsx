@@ -464,13 +464,16 @@ export function AttendanceWarningsReport({
           if (!open) setSelectedLetter(null);
         }}
       >
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <AlertTriangle className="h-5 w-5 text-amber-500" />
-              {selectedLetter?.title || "IVAR WARNING LETTER"}
+        <DialogContent
+          noScroll
+          className="w-[95vw] sm:max-w-2xl max-h-[85vh] overflow-y-auto p-6"
+        >
+          <DialogHeader className="pr-8 pb-3 border-b text-left">
+            <DialogTitle className="flex items-center gap-2 text-lg">
+              <AlertTriangle className="h-5 w-5 shrink-0 text-amber-500" />
+              <span>{selectedLetter?.title || "IVAR WARNING LETTER"}</span>
             </DialogTitle>
-            <DialogDescription>
+            <DialogDescription className="text-sm">
               {selectedLetter && (
                 <span>
                   {selectedLetter.employeeName} ({selectedLetter.employeeId}) •{" "}
@@ -482,31 +485,39 @@ export function AttendanceWarningsReport({
           </DialogHeader>
 
           {selectedLetter && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap gap-2">
+            <div className="space-y-4 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="outline">
                   Late Count: {selectedLetter.lateCount}
                 </Badge>
-                {selectedLetter.lateDates?.length > 0 && (
-                  <Badge variant="secondary">
-                    Dates: {selectedLetter.lateDates.join(", ")}
-                  </Badge>
-                )}
                 {selectedLetter.isRead ? (
-                  <Badge className="bg-emerald-100 text-emerald-800">
+                  <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300">
                     Acknowledged{" "}
                     {selectedLetter.readAt
                       ? `on ${format(new Date(selectedLetter.readAt), "dd MMM yyyy, hh:mm a")}`
                       : ""}
                   </Badge>
                 ) : (
-                  <Badge className="bg-rose-100 text-rose-800">
+                  <Badge className="bg-rose-100 text-rose-800 hover:bg-rose-100 dark:bg-rose-900/30 dark:text-rose-300">
                     Pending Acknowledgement
                   </Badge>
                 )}
               </div>
 
-              <div className="rounded-lg border bg-muted/30 p-4 whitespace-pre-line text-sm leading-relaxed">
+              {selectedLetter.lateDates?.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="font-medium text-muted-foreground mr-1">
+                    Late Dates:
+                  </span>
+                  {selectedLetter.lateDates.map((d) => (
+                    <Badge key={d} variant="secondary" className="font-mono text-[11px]">
+                      {d}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+
+              <div className="rounded-lg border bg-muted/30 p-5 whitespace-pre-wrap break-words text-sm leading-7 text-foreground">
                 {selectedLetter.message}
               </div>
             </div>

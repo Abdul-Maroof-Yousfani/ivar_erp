@@ -121,7 +121,7 @@ export function createWarningColumns(
               {row.original.lateCount} Lates
             </Badge>
             {dates.length > 0 && (
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[11px] text-muted-foreground break-words whitespace-normal max-w-[220px]">
                 {dates.join(", ")}
               </div>
             )}
