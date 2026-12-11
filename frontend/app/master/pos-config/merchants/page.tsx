@@ -30,6 +30,7 @@ import { queueMerchantsExport } from "@/lib/actions/pos-config";
 import { MerchantBulkUploadModal } from "@/components/master/merchant-bulk-upload-modal";
 import { ChartOfAccountSelect } from "@/components/ui/chart-of-account-select";
 import { getChartOfAccountsTree } from "@/lib/actions/chart-of-account";
+import { getBanks, type Bank } from "@/lib/actions/bank";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Location { id: string; name: string; code: string; }
@@ -47,11 +48,6 @@ interface MerchantConfig {
   locations: { id: string; locationId: string; location: Location }[];
 }
 
-const BANK_OPTIONS = [
-  "HBL", "AL-Falah", "Keenu", "AL-Falah | AMEX", "Allied Bank",
-  "Meezan", "HBL IPG", "AL-Falah IPG",
-];
-
 const MERCHANT_CODE_LABELS: Record<number, string> = {
   1: "1 – HBL",
   2: "2 – AL-Falah",
@@ -61,17 +57,6 @@ const MERCHANT_CODE_LABELS: Record<number, string> = {
   6: "6 – Meezan",
   7: "7 – HBL IPG",
   8: "8 – BAFL IPG",
-};
-
-const BANK_TO_MERCHANT_CODE: Record<string, number> = {
-  "HBL": 1,
-  "AL-Falah": 2,
-  "Keenu": 3,
-  "AL-Falah | AMEX": 4,
-  "Allied Bank": 5,
-  "Meezan": 6,
-  "HBL IPG": 7,
-  "AL-Falah IPG": 8,
 };
 
 // ─── Form defaults ─────────────────────────────────────────────────────────────
@@ -91,6 +76,7 @@ const EMPTY_FORM = {
 export default function MerchantsPage() {
   const [merchants, setMerchants] = useState<MerchantConfig[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
+  const [banks, setBanks] = useState<Bank[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filterBank, setFilterBank] = useState("all");
@@ -132,6 +118,11 @@ export default function MerchantsPage() {
     // Correct location API path
     authFetch("/locations")
       .then(res => { if (res.ok && res.data?.status) setLocations(res.data.data || []); })
+      .catch(() => {});
+
+    // Load Banks from API
+    getBanks()
+      .then(res => { if (res.status) setBanks(res.data || []); })
       .catch(() => {});
 
     // Load Chart of Accounts Tree
@@ -547,7 +538,8 @@ export default function MerchantsPage() {
                 <Select
                   value={form.bankName}
                   onValueChange={v => {
-                    const code = BANK_TO_MERCHANT_CODE[v] || 1;
+                    const bankIndex = banks.findIndex(b => b.name === v);
+                    const code = bankIndex >= 0 ? bankIndex + 1 : 1;
                     setForm(f => {
                       const nextForm = {
                         ...f,
@@ -565,7 +557,7 @@ export default function MerchantsPage() {
                     <SelectValue placeholder="Select bank..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {BANK_OPTIONS.map(b => <SelectItem key={b} value={b}>{b}</SelectItem>)}
+                    {banks.map(b => <SelectItem key={b.id} value={b.name}>{b.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </div>

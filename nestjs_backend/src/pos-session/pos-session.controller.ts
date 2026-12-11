@@ -4,6 +4,7 @@ import { PosSessionService } from './pos-session.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
+import { resolveScopedLocations } from '../common/utils/location-scope.util';
 import * as jwt from 'jsonwebtoken';
 
 @ApiTags('POS Terminal Session')
@@ -87,14 +88,11 @@ export class PosSessionController {
         );
     }
 
-    @Get('reconciliation/daywise')
-    @ApiOperation({ summary: 'Get detailed reconciliation report metrics for a date' })
-    async getDaywiseReconciliation(
-        @Req() req: any,
-        @Query('date') date: string,
-        @Query('endDate') endDate?: string,
-        @Query('locationId') queryLocationId?: string,
-    ) {
+    private resolveDaywiseLocation(req: any, queryLocationId?: string): string {
+        const scope = resolveScopedLocations(req, queryLocationId);
+        if (scope.isRestricted) {
+            return scope.effectiveLocationId || '';
+        }
         let locationId = queryLocationId;
         if (locationId === undefined || locationId === null) {
             try {
@@ -103,7 +101,19 @@ export class PosSessionController {
                 locationId = req.user?.locationId || '';
             }
         }
-        return this.sessionService.getDaywiseReconciliation(locationId || '', date, endDate);
+        return locationId || '';
+    }
+
+    @Get('reconciliation/daywise')
+    @ApiOperation({ summary: 'Get detailed reconciliation report metrics for a date' })
+    async getDaywiseReconciliation(
+        @Req() req: any,
+        @Query('date') date: string,
+        @Query('endDate') endDate?: string,
+        @Query('locationId') queryLocationId?: string,
+    ) {
+        const locationId = this.resolveDaywiseLocation(req, queryLocationId);
+        return this.sessionService.getDaywiseReconciliation(locationId, date, endDate);
     }
 
     @Get('reconciliation/daywise/excel')
@@ -114,15 +124,8 @@ export class PosSessionController {
         @Query('locationId') queryLocationId: string,
         @Res() res: any,
     ) {
-        let locationId = queryLocationId;
-        if (locationId === undefined || locationId === null) {
-            try {
-                locationId = this.extractTerminalContext(req).locationId;
-            } catch {
-                locationId = req.user?.locationId || '';
-            }
-        }
-        return this.sessionService.exportDaywiseReconciliationExcel(locationId || '', date, res);
+        const locationId = this.resolveDaywiseLocation(req, queryLocationId);
+        return this.sessionService.exportDaywiseReconciliationExcel(locationId, date, res);
     }
 
     @Post('reconciliation/daywise/export/queue')
@@ -133,16 +136,9 @@ export class PosSessionController {
         @Query('endDate') endDate?: string,
         @Query('locationId') queryLocationId?: string,
     ) {
-        let locationId = queryLocationId;
-        if (locationId === undefined || locationId === null) {
-            try {
-                locationId = this.extractTerminalContext(req).locationId;
-            } catch {
-                locationId = req.user?.locationId || '';
-            }
-        }
+        const locationId = this.resolveDaywiseLocation(req, queryLocationId);
         const userId = req.user?.userId;
-        const result = await this.sessionService.queueDaywiseReconciliationExcel(userId, locationId || '', date, endDate);
+        const result = await this.sessionService.queueDaywiseReconciliationExcel(userId, locationId, date, endDate);
         return {
             status: true,
             message: "Reconciliation export queued. You'll receive a notification when it is ready.",

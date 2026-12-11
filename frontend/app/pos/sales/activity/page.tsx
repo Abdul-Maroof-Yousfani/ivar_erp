@@ -58,8 +58,9 @@ const ACTIVITY_CONFIG: Record<string, { label: string; color: string; icon: any 
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export default function SalesActivityPage() {
-    const { hasPermission } = useAuth();
+    const { hasPermission, user } = useAuth();
     const canPrint = hasPermission("pos.sales.history.print");
+    const outletLocationId = user?.terminal?.location?.id || user?.locationId;
 
     // Filters state
     const [search, setSearch] = useState("");
@@ -82,7 +83,7 @@ export default function SalesActivityPage() {
 
     // Fetch activities query
     const { data, isLoading, isError, refetch } = useQuery({
-        queryKey: ["sales-activities", currentPage, search, dateRange.from, dateRange.to, activityType],
+        queryKey: ["sales-activities", currentPage, search, dateRange.from, dateRange.to, activityType, outletLocationId],
         queryFn: () => listSalesActivities({
             page: currentPage,
             limit: pageSize,
@@ -90,6 +91,7 @@ export default function SalesActivityPage() {
             startDate: dateRange.from?.toISOString(),
             endDate: dateRange.to?.toISOString(),
             activityType: activityType === "all" ? undefined : activityType,
+            locationId: outletLocationId || undefined,
         }),
         placeholderData: keepPreviousData,
         staleTime: 10_000,
@@ -113,6 +115,7 @@ export default function SalesActivityPage() {
                 startDate: dateRange.from?.toISOString(),
                 endDate: dateRange.to?.toISOString(),
                 activityType: activityType === "all" ? undefined : activityType,
+                locationId: outletLocationId || undefined,
             });
             if (res.status) {
                 toast.success(res.message || "Export job queued. Check notifications when ready.");

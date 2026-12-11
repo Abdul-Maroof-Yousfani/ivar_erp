@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -17,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import {
     ArrowLeft, Search, Loader2, RotateCcw, ArrowLeftRight,
-    AlertCircle, CheckCircle2, Minus, Plus, Info, FileText, Send, X, Receipt,
+    AlertCircle, CheckCircle2, Minus, Plus, Info, FileText, Send, X, Receipt, Truck,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { authFetch } from "@/lib/auth";
@@ -101,7 +102,11 @@ interface LoadedOrder {
 export default function ReturnsPage() {
     const router = useRouter();
     const { hasPermission, user } = useAuth();
-    const currentLocationId = user?.locationId || undefined;
+    const currentLocationId = user?.locationId || user?.terminal?.location?.id || undefined;
+    const isOmsLocation = !!(
+        user?.terminal?.location?.code?.toLowerCase().includes("oms") ||
+        user?.terminal?.location?.name?.toLowerCase().includes("order management")
+    );
     const canReturn = hasPermission('pos.return.create');
     const canExchange = hasPermission('pos.exchange.create');
     const canClaim = hasPermission('pos.claim.create');
@@ -129,6 +134,11 @@ export default function ReturnsPage() {
     const [showConfirmModal, setShowConfirmModal] = useState(false);
     const [reasonCode, setReasonCode] = useState("DEFECTIVE");
     const [notes, setNotes] = useState("");
+    const [freeShippingOnShopify, setFreeShippingOnShopify] = useState(false);
+    const [addVoucherBonus, setAddVoucherBonus] = useState(false);
+    const [voucherBonusType, setVoucherBonusType] = useState<"pct" | "flat">("pct");
+    const [voucherBonusValue, setVoucherBonusValue] = useState<number>(0);
+    const [bonusReason, setBonusReason] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [showVerify, setShowVerify] = useState(false);
 
@@ -145,6 +155,12 @@ export default function ReturnsPage() {
             setMode(pendingMode);
             if (pendingMode !== "return" && pendingMode !== "exchange") {
                 setNewLines([]);
+            }
+            if (pendingMode !== "return") {
+                setAddVoucherBonus(false);
+                setVoucherBonusType("pct");
+                setVoucherBonusValue(0);
+                setBonusReason("");
             }
         }
         setShowConfirmModal(false);
@@ -173,7 +189,16 @@ export default function ReturnsPage() {
             taxAmount?: number;
             taxPercent?: number;
         }[];
-        exchangeVoucher?: { code: string; faceValue: number; expiresAt: string } | null;
+        exchangeVoucher?: {
+            code: string;
+            faceValue: number;
+            baseValue?: number;
+            bonusPercent?: number;
+            bonusAmount?: number;
+            expiresAt: string;
+            freeShippingOnShopify?: boolean;
+            freeShippingCode?: string | null;
+        } | null;
     } | null>(null);
 
     // ── Core helper: Add a validated order to state ───────────────────
@@ -376,6 +401,26 @@ export default function ReturnsPage() {
     // ── Derived ───────────────────────────────────────────────────────
     const selectedLines = returnLines.filter(l => l.returnQty > 0);
     const refundTotal = selectedLines.reduce((s, l) => s + l.paidPerUnit * l.returnQty, 0);
+    const originalRetailTotal = selectedLines.reduce((s, l) => s + l.originalUnitPrice * l.returnQty, 0);
+    const retailGapAmount = Math.max(0, Math.round((originalRetailTotal - refundTotal) * 100) / 100);
+    const suggestedMatchRetailPct =
+        refundTotal > 0 && originalRetailTotal > refundTotal
+            ? Math.round(((originalRetailTotal - refundTotal) / refundTotal) * 10000) / 100
+            : 0;
+    const isBonusActive = mode === "return" && addVoucherBonus;
+    const voucherBonusAmount = isBonusActive
+        ? voucherBonusType === "flat"
+            ? Math.min(refundTotal, Math.max(0, Math.round((Number(voucherBonusValue) || 0) * 100) / 100))
+            : Math.round(refundTotal * (Math.min(100, Math.max(0, Number(voucherBonusValue) || 0)) / 100) * 100) / 100
+        : 0;
+    const effectiveBonusPct = isBonusActive
+        ? voucherBonusType === "flat"
+            ? refundTotal > 0
+                ? Math.round((voucherBonusAmount / refundTotal) * 10000) / 100
+                : 0
+            : Math.min(100, Math.max(0, Number(voucherBonusValue) || 0))
+        : 0;
+    const finalVoucherTotal = Math.round((refundTotal + voucherBonusAmount) * 100) / 100;
 
     // New items: apply item-level discount first
     const newLinesNet = newLines.map(l => {
@@ -408,6 +453,14 @@ export default function ReturnsPage() {
 
             if (mode === "return") {
                 // Single-order return (or loop per order for multi)
+                const hasBonus = voucherBonusAmount > 0;
+                const bonusMeta = hasBonus
+                    ? {
+                        voucherBonusType,
+                        bonusReason: bonusReason.trim() || "Website/Promo Exchange Uplift",
+                        managerUserId,
+                    }
+                    : {};
                 if (!isMultiOrder) {
                     const orderId = loadedOrders[0].id;
                     res = await authFetch(`/pos-sales/orders/${orderId}/return`, {
@@ -416,6 +469,13 @@ export default function ReturnsPage() {
                             items: selectedLines.map(l => ({ orderItemId: l.orderItemId, itemId: l.itemId, quantity: l.returnQty })),
                             reason: notes || undefined,
                             returnLocationId: currentLocationId,
+                            freeShippingOnShopify: isOmsLocation && freeShippingOnShopify,
+                            ...bonusMeta,
+                            ...(hasBonus
+                                ? voucherBonusType === "flat"
+                                    ? { voucherBonusAmount }
+                                    : { voucherBonusPercent: effectiveBonusPct }
+                                : {}),
                         },
                     });
                 } else {
@@ -425,18 +485,30 @@ export default function ReturnsPage() {
                     for (const order of loadedOrders) {
                         const orderLines = selectedLines.filter(l => l.orderId === order.id);
                         if (orderLines.length === 0) continue;
+                        const orderBaseTotal = orderLines.reduce((s, l) => s + l.paidPerUnit * l.returnQty, 0);
+                        const orderFlatBonus =
+                            hasBonus && voucherBonusType === "flat" && refundTotal > 0
+                                ? Math.round((voucherBonusAmount * (orderBaseTotal / refundTotal)) * 100) / 100
+                                : 0;
                         const r = await authFetch(`/pos-sales/orders/${order.id}/return`, {
                             method: "POST",
                             body: {
                                 items: orderLines.map(l => ({ orderItemId: l.orderItemId, itemId: l.itemId, quantity: l.returnQty })),
                                 reason: notes || undefined,
                                 returnLocationId: currentLocationId,
+                                freeShippingOnShopify: isOmsLocation && freeShippingOnShopify,
+                                ...bonusMeta,
+                                ...(hasBonus
+                                    ? voucherBonusType === "flat"
+                                        ? { voucherBonusAmount: orderFlatBonus }
+                                        : { voucherBonusPercent: effectiveBonusPct }
+                                    : {}),
                             },
                         });
-                        if (r.ok && r.data?.status) { totalRefund += r.data.refundAmount ?? 0; }
+                        if (r.ok && r.data?.status) { totalRefund += r.data.exchangeVoucher?.faceValue ?? r.data.refundAmount ?? 0; }
                         else { toast.error(`Failed for ${order.orderNumber}: ${r.data?.message}`); allOk = false; }
                     }
-                    if (allOk) toast.success(`Returns processed across ${loadedOrders.length} orders. Total refund: ${formatCurrency(totalRefund)}`);
+                    if (allOk) toast.success(`Returns processed across ${loadedOrders.length} orders. Total voucher value: ${formatCurrency(totalRefund)}`);
                     router.push("/pos/sales/history"); return;
                 }
             } else if (mode === "exchange") {
@@ -533,7 +605,7 @@ export default function ReturnsPage() {
             if (res?.ok && res.data?.status) {
                 if (mode === "return") {
                     const voucherMsg = res.data.exchangeVoucher 
-                        ? ` Exchange Voucher: ${res.data.exchangeVoucher.code}` 
+                        ? ` Exchange Voucher: ${res.data.exchangeVoucher.code}${res.data.exchangeVoucher.freeShippingCode ? ` (+ Free Shipping: ${res.data.exchangeVoucher.freeShippingCode})` : ""}` 
                         : ` Refund: ${formatCurrency(res.data.refundAmount ?? refundTotal)}`;
                     toast.success(`Return processed.${voucherMsg}`);
                     // Show return receipt instead of redirecting
@@ -561,7 +633,7 @@ export default function ReturnsPage() {
             } else { toast.error(res?.data?.message || "Operation failed"); }
         } catch { toast.error("Operation failed. Check connection."); }
         finally { setIsSubmitting(false); }
-    }, [loadedOrders, selectedLines, newLines, mode, notes, reasonCode, isMultiOrder, refundTotal, diff, router]);
+    }, [loadedOrders, selectedLines, newLines, mode, notes, reasonCode, isMultiOrder, refundTotal, diff, router, currentLocationId, isOmsLocation, freeShippingOnShopify, voucherBonusType, voucherBonusAmount, effectiveBonusPct, bonusReason]);
 
     return (
         <>
@@ -1094,10 +1166,22 @@ export default function ReturnsPage() {
                                         )}
                                         {mode === "return" && (
                                             <>
+                                                {voucherBonusAmount > 0 && (
+                                                    <div className="flex justify-between text-violet-600 dark:text-violet-400 font-medium">
+                                                        <span>
+                                                            Added voucher bonus (
+                                                            {voucherBonusType === "flat"
+                                                                ? `Flat, +${effectiveBonusPct}%`
+                                                                : `+${effectiveBonusPct}%`}
+                                                            )
+                                                        </span>
+                                                        <span className="font-mono">+{formatCurrency(voucherBonusAmount)}</span>
+                                                    </div>
+                                                )}
                                                 <Separator />
                                                 <div className="flex justify-between font-bold text-base text-emerald-600">
-                                                    <span>Total refund</span>
-                                                    <span>{formatCurrency(refundTotal)}</span>
+                                                    <span>{voucherBonusAmount > 0 ? "Exchange Voucher Total" : "Total refund"}</span>
+                                                    <span>{formatCurrency(voucherBonusAmount > 0 ? finalVoucherTotal : refundTotal)}</span>
                                                 </div>
                                             </>
                                         )}
@@ -1114,6 +1198,180 @@ export default function ReturnsPage() {
                                             </div>
                                         )}
                                     </div>
+                                    {mode === "return" && (
+                                        <div className="rounded-xl border border-violet-200 dark:border-violet-800/60 bg-violet-50/50 dark:bg-violet-950/20 px-4 py-3 space-y-3">
+                                            <div className="flex items-center justify-between gap-4">
+                                                <div className="space-y-0.5">
+                                                    <Label htmlFor="add-voucher-bonus" className="text-xs font-semibold text-violet-900 dark:text-violet-200 cursor-pointer">
+                                                        Add Extra Percentage / Amount to Voucher
+                                                    </Label>
+                                                    <p className="text-[11px] text-violet-700/80 dark:text-violet-300/80">
+                                                        Uplift exchange voucher by percentage (%) or flat amount (PKR), e.g. for Shopify/website promo or first-order size exchanges. Requires manager verification.
+                                                    </p>
+                                                </div>
+                                                <Switch
+                                                    id="add-voucher-bonus"
+                                                    checked={addVoucherBonus}
+                                                    onCheckedChange={(checked) => {
+                                                        setAddVoucherBonus(checked);
+                                                        if (!checked) {
+                                                            setVoucherBonusValue(0);
+                                                            setBonusReason("");
+                                                        }
+                                                    }}
+                                                />
+                                            </div>
+                                            {addVoucherBonus && (
+                                                <div className="space-y-2.5 pt-1 border-t border-violet-200/70 dark:border-violet-800/50">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <Select
+                                                            value={voucherBonusType}
+                                                            onValueChange={(v) => {
+                                                                const nextType = v as "pct" | "flat";
+                                                                setVoucherBonusType(nextType);
+                                                                setVoucherBonusValue(0);
+                                                            }}
+                                                        >
+                                                            <SelectTrigger className="h-8 w-[140px] text-xs font-medium bg-background border-violet-300 dark:border-violet-700">
+                                                                <SelectValue />
+                                                            </SelectTrigger>
+                                                            <SelectContent>
+                                                                <SelectItem value="pct">Percent (%)</SelectItem>
+                                                                <SelectItem value="flat">Amount (PKR)</SelectItem>
+                                                            </SelectContent>
+                                                        </Select>
+                                                        {voucherBonusType === "pct" ? (
+                                                            <>
+                                                                {[5, 10, 15, 20].map((pct) => (
+                                                                    <Button
+                                                                        key={pct}
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant={voucherBonusValue === pct ? "default" : "outline"}
+                                                                        className={cn(
+                                                                            "h-8 px-2.5 text-xs font-mono",
+                                                                            voucherBonusValue === pct && "bg-violet-600 hover:bg-violet-700 text-white"
+                                                                        )}
+                                                                        onClick={() => setVoucherBonusValue(pct)}
+                                                                    >
+                                                                        +{pct}%
+                                                                    </Button>
+                                                                ))}
+                                                                {suggestedMatchRetailPct > 0 && (
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant={Math.abs(voucherBonusValue - suggestedMatchRetailPct) < 0.01 ? "default" : "outline"}
+                                                                        className={cn(
+                                                                            "h-8 px-2.5 text-xs",
+                                                                            Math.abs(voucherBonusValue - suggestedMatchRetailPct) < 0.01
+                                                                                ? "bg-violet-600 hover:bg-violet-700 text-white"
+                                                                                : "border-violet-300 text-violet-700 dark:text-violet-300"
+                                                                        )}
+                                                                        onClick={() => setVoucherBonusValue(suggestedMatchRetailPct)}
+                                                                    >
+                                                                        Match Retail (+{suggestedMatchRetailPct}%)
+                                                                    </Button>
+                                                                )}
+                                                            </>
+                                                        ) : (
+                                                            <>
+                                                                {[200, 500, 1000, 1500].filter(amt => amt <= refundTotal).map((amt) => (
+                                                                    <Button
+                                                                        key={amt}
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant={voucherBonusValue === amt ? "default" : "outline"}
+                                                                        className={cn(
+                                                                            "h-8 px-2.5 text-xs font-mono",
+                                                                            voucherBonusValue === amt && "bg-violet-600 hover:bg-violet-700 text-white"
+                                                                        )}
+                                                                        onClick={() => setVoucherBonusValue(amt)}
+                                                                    >
+                                                                        +{amt}
+                                                                    </Button>
+                                                                ))}
+                                                                {retailGapAmount > 0 && (
+                                                                    <Button
+                                                                        type="button"
+                                                                        size="sm"
+                                                                        variant={Math.abs(voucherBonusValue - retailGapAmount) < 0.01 ? "default" : "outline"}
+                                                                        className={cn(
+                                                                            "h-8 px-2.5 text-xs",
+                                                                            Math.abs(voucherBonusValue - retailGapAmount) < 0.01
+                                                                                ? "bg-violet-600 hover:bg-violet-700 text-white"
+                                                                                : "border-violet-300 text-violet-700 dark:text-violet-300"
+                                                                        )}
+                                                                        onClick={() => setVoucherBonusValue(retailGapAmount)}
+                                                                    >
+                                                                        Match Retail (+{formatCurrency(retailGapAmount)})
+                                                                    </Button>
+                                                                )}
+                                                            </>
+                                                        )}
+                                                        <div className="flex items-center gap-1.5 ml-auto">
+                                                            <Input
+                                                                type="number"
+                                                                min={0}
+                                                                max={voucherBonusType === "pct" ? 100 : refundTotal}
+                                                                step={voucherBonusType === "pct" ? 0.5 : 1}
+                                                                placeholder={voucherBonusType === "pct" ? "0" : "Amount"}
+                                                                className="w-24 h-8 text-xs font-mono text-right bg-background"
+                                                                value={voucherBonusValue || ""}
+                                                                onChange={(e) => {
+                                                                    const val = parseFloat(e.target.value);
+                                                                    if (!Number.isFinite(val)) {
+                                                                        setVoucherBonusValue(0);
+                                                                        return;
+                                                                    }
+                                                                    const maxVal = voucherBonusType === "pct" ? 100 : refundTotal;
+                                                                    setVoucherBonusValue(Math.min(maxVal, Math.max(0, val)));
+                                                                }}
+                                                            />
+                                                            <span className="text-xs font-semibold text-violet-700 dark:text-violet-300">
+                                                                {voucherBonusType === "pct" ? "%" : "PKR"}
+                                                            </span>
+                                                        </div>
+                                                    </div>
+                                                    <Input
+                                                        placeholder="Reason for extra bonus (e.g. Website first-order size exchange)"
+                                                        value={bonusReason}
+                                                        onChange={(e) => setBonusReason(e.target.value)}
+                                                        className="h-8 text-xs bg-background"
+                                                    />
+                                                    {voucherBonusAmount > 0 && (
+                                                        <p className="text-[11px] font-medium text-violet-800 dark:text-violet-300">
+                                                            Base {formatCurrency(refundTotal)} +{" "}
+                                                            {voucherBonusType === "flat"
+                                                                ? `${formatCurrency(voucherBonusAmount)} (${effectiveBonusPct}%)`
+                                                                : `${effectiveBonusPct}% (${formatCurrency(voucherBonusAmount)})`}{" "}
+                                                            = <span className="font-bold">{formatCurrency(finalVoucherTotal)} Voucher</span>
+                                                        </p>
+                                                    )}
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                    {isOmsLocation && mode === "return" && (
+                                        <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/50 dark:bg-emerald-950/20 px-4 py-3">
+                                            <div className="flex items-start gap-2.5">
+                                                <Truck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                                <div className="space-y-0.5">
+                                                    <Label htmlFor="free-shipping-shopify" className="text-xs font-semibold text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                                                        Free Shipping on Shopify
+                                                    </Label>
+                                                    <p className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                                                        Also generate a combinable Free Shipping code (<span className="font-mono font-semibold">FS-EXC-...</span>) on Shopify alongside this exchange voucher.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                            <Switch
+                                                id="free-shipping-shopify"
+                                                checked={freeShippingOnShopify}
+                                                onCheckedChange={setFreeShippingOnShopify}
+                                            />
+                                        </div>
+                                    )}
                                     <div className="space-y-1.5">
                                         <Label className="text-xs text-muted-foreground">Notes (optional)</Label>
                                         <Textarea placeholder="Additional notes..." value={notes} onChange={e => setNotes(e.target.value)} rows={2} className="resize-none text-sm" />
@@ -1125,7 +1383,7 @@ export default function ReturnsPage() {
                                                 mode === "exchange" ? "bg-blue-600 hover:bg-blue-700"
                                                     : mode === "claim" ? "bg-amber-600 hover:bg-amber-700"
                                                         : "bg-destructive hover:bg-destructive/90")}
-                                            onClick={(mode === "claim" || mode === "refund") ? () => setShowVerify(true) : () => handleSubmit()}
+                                            onClick={(mode === "claim" || mode === "refund" || (mode === "return" && voucherBonusAmount > 0)) ? () => setShowVerify(true) : () => handleSubmit()}
                                             disabled={
                                                 isSubmitting ||
                                                 selectedLines.length === 0 ||
@@ -1277,15 +1535,25 @@ export default function ReturnsPage() {
                 />
             )}
 
-            {/* ── Manager Verification (ERP Claim) ─────────────────────── */}
+            {/* ── Manager Verification (Claim / Refund / Voucher Bonus) ── */}
             <ManagerVerificationDialog
                 open={showVerify}
                 onOpenChange={setShowVerify}
                 onVerified={handleSubmit}
-                title={mode === "refund" ? "Manager Verification for Refund Voucher" : "Manager Verification Required"}
-                description={mode === "refund" 
-                    ? "Preparing a refund voucher requires manager authorization. Enter manager credentials to proceed." 
-                    : "Submitting a claim to ERP requires manager authorisation. Enter manager credentials to proceed."}
+                title={
+                    mode === "refund"
+                        ? "Manager Verification for Refund Voucher"
+                        : mode === "return" && voucherBonusAmount > 0
+                            ? "Manager Verification for Voucher Bonus"
+                            : "Manager Verification Required"
+                }
+                description={
+                    mode === "refund"
+                        ? "Preparing a refund voucher requires manager authorization. Enter manager credentials to proceed."
+                        : mode === "return" && voucherBonusAmount > 0
+                            ? `Adding ${voucherBonusType === "flat" ? formatCurrency(voucherBonusAmount) : `+${effectiveBonusPct}% (${formatCurrency(voucherBonusAmount)})`} extra to the exchange voucher requires manager authorization.`
+                            : "Submitting a claim to ERP requires manager authorisation. Enter manager credentials to proceed."
+                }
             />
         </>
     );

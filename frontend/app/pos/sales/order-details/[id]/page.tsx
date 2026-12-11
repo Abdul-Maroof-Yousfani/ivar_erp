@@ -14,11 +14,12 @@ import {
     ArrowLeft, Printer, ShoppingCart, Wallet, Calendar as CalendarIcon,
     PauseCircle, RotateCcw, Clock, Pencil,
     Banknote, CreditCard, Building2, Ticket, BookOpen,
-    UserRound, QrCode, CheckCircle2,
+    UserRound, QrCode, CheckCircle2, AlertTriangle, Wrench,
 } from "lucide-react";
 import { PrintReceipt } from "@/components/pos/print-receipt";
 import { PrintReturnReceipt } from "@/components/pos/print-return-receipt";
 import { PrintClaimReceipt } from "@/components/pos/print-claim-receipt";
+import { OmsOrderReconcileModal } from "@/components/pos/oms-order-reconcile-modal";
 import { cn } from "@/lib/utils";
 import { authFetch } from "@/lib/auth";
 import { useAuth } from "@/components/providers/auth-provider";
@@ -64,6 +65,7 @@ export default function OrderDetailsPage() {
     const [selectedClaim, setSelectedClaim] = useState<any>(null);
     const [isRefundPrint, setIsRefundPrint] = useState(false);
     const [transfers, setTransfers] = useState<any[]>([]);
+    const [showReconcileModal, setShowReconcileModal] = useState(false);
 
     const { user } = useAuth();
 
@@ -261,6 +263,53 @@ export default function OrderDetailsPage() {
                 <div className="max-w-7xl mx-auto p-6">
                     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                         <div className="lg:col-span-2 space-y-6">
+                            {order.isRedFlagged && (
+                                <div className="rounded-2xl border border-red-300 bg-red-50/80 dark:bg-red-950/30 p-4 space-y-3">
+                                    <div className="flex flex-wrap items-start justify-between gap-3">
+                                        <div className="flex items-start gap-3">
+                                            <AlertTriangle className="h-5 w-5 text-red-600 shrink-0 mt-0.5" />
+                                            <div className="space-y-1">
+                                                <h3 className="text-sm font-bold text-red-700 dark:text-red-400">
+                                                    Red Flag: Item Mismatch ({order.items?.length || 0} matched vs Expected {order.expectedItemCount ?? "?"})
+                                                </h3>
+                                                {order.redFlagReason && (
+                                                    <p className="text-xs text-red-600/90 dark:text-red-300">
+                                                        {order.redFlagReason}
+                                                    </p>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {order.fbrStatus !== "SYNCED" && !order.fbrInvoiceNumber && (
+                                            <Button
+                                                size="sm"
+                                                variant="destructive"
+                                                className="gap-1.5 shrink-0"
+                                                onClick={() => setShowReconcileModal(true)}
+                                            >
+                                                <Wrench className="h-3.5 w-3.5" /> Fix Order & Update TR/STN
+                                            </Button>
+                                        )}
+                                    </div>
+                                    {Array.isArray(order.courierifySnapshot?.unmatchedLines) && order.courierifySnapshot.unmatchedLines.length > 0 && (
+                                        <div className="bg-background/80 rounded-xl border border-red-200 p-3 space-y-1.5">
+                                            <p className="text-[10px] font-bold uppercase tracking-wider text-red-700">
+                                                Skipped Items from Courierify (Barcode Not Found in ERP)
+                                            </p>
+                                            {order.courierifySnapshot.unmatchedLines.map((u: any, idx: number) => (
+                                                <div key={idx} className="flex items-center justify-between text-xs font-mono">
+                                                    <span className="font-sans font-medium truncate pr-2">
+                                                        {u.title} {u.variantTitle ? `(${u.variantTitle})` : ""}
+                                                    </span>
+                                                    <span className="shrink-0 text-red-700">
+                                                        BC: {u.barcode || "NONE"} | SKU: {u.sku || "-"} | Qty: {u.quantity}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
                             <div className="space-y-3">
                                 <h3 className="text-sm font-black uppercase tracking-widest flex items-center gap-2 text-foreground/70">
                                     <ShoppingCart className="h-5 w-5 text-muted-foreground" /> Items Breakdown
@@ -837,6 +886,16 @@ export default function OrderDetailsPage() {
                         setShowClaimReceipt(false);
                         setSelectedClaim(null);
                     }}
+                />
+            )}
+
+            {/* OMS Order Reconcile Modal */}
+            {showReconcileModal && order && (
+                <OmsOrderReconcileModal
+                    order={order}
+                    open={showReconcileModal}
+                    onOpenChange={setShowReconcileModal}
+                    onSuccess={fetchOrder}
                 />
             )}
         </div>

@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { SalesActivityExportService } from './sales-activity-export.service';
+import { resolveScopedLocations } from '../common/utils/location-scope.util';
 
 @ApiTags('POS Sales Activity Export')
 @Controller('api/pos-sales/activity/export')
@@ -26,7 +27,7 @@ export class SalesActivityExportController {
    * Queues a background sales activity export job. Returns immediately with a jobId.
    */
   @Post()
-  @Permissions('pos.sales.history.view')
+  @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
   @ApiOperation({ summary: 'Queue a POS sales activity export job' })
   async queueExport(
     @Req() req: any,
@@ -39,8 +40,9 @@ export class SalesActivityExportController {
     @Query('merchantId')   merchantId?: string,
     @Query('paymentMethod') paymentMethod?: string,
   ) {
-    let effectiveLocationId = locationId;
-    if (!effectiveLocationId) {
+    const scope = resolveScopedLocations(req, locationId);
+    let effectiveLocationId = scope.effectiveLocationId;
+    if (!scope.isRestricted && !effectiveLocationId) {
       if (req.user?.isPosUser || req.user?.isTerminal) {
         effectiveLocationId = req.user.locationId;
       }

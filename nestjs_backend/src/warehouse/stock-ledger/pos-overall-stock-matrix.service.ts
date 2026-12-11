@@ -12,6 +12,8 @@ export interface PosStockMatrixQueryOptions {
   colorId?: string;
   locationId?: string;
   currentLocationId?: string;
+  allowedLocationIds?: string[];
+  excludeWarehouses?: boolean;
   inStockOnly?: boolean;
   outOfStockHereOnly?: boolean;
   page?: number;
@@ -72,15 +74,23 @@ export class PosOverallStockMatrixService {
     // 1. Fetch active retail stock locations & warehouses
     const [locations, warehouses] = await Promise.all([
       this.prisma.location.findMany({
-        where: { isStockLocation: true, isDeleted: false },
+        where: {
+          isStockLocation: true,
+          isDeleted: false,
+          ...(opts.allowedLocationIds && opts.allowedLocationIds.length > 0
+            ? { id: { in: opts.allowedLocationIds } }
+            : {}),
+        },
         select: { id: true, name: true, code: true, shortCode: true, phone: true, address: true },
         orderBy: [{ shortCode: 'asc' }, { name: 'asc' }],
       }),
-      this.prisma.warehouse.findMany({
-        where: { isDeleted: false, isActive: true },
-        select: { id: true, name: true, code: true },
-        orderBy: { name: 'asc' },
-      }),
+      opts.excludeWarehouses
+        ? Promise.resolve([])
+        : this.prisma.warehouse.findMany({
+            where: { isDeleted: false, isActive: true },
+            select: { id: true, name: true, code: true },
+            orderBy: { name: 'asc' },
+          }),
     ]);
 
     const locationIds = locations.map((l) => l.id);
@@ -113,6 +123,7 @@ export class PosOverallStockMatrixService {
     }
 
     // 3. Database-level stock filters for POS inquiry modes
+    const isScopedStock = Boolean((opts.allowedLocationIds && opts.allowedLocationIds.length > 0) || opts.excludeWarehouses);
     if (opts.inStockOnly) {
       // Find all itemIds that currently have quantity > 0 across StockLedger or InventoryItem
       const [ledgerStock, inStockInv] = await Promise.all([
@@ -120,6 +131,7 @@ export class PosOverallStockMatrixService {
           by: ['itemId'],
           where: {
             createdAt: { lte: targetDate },
+            ...(isScopedStock ? { locationId: { in: locationIds } } : {}),
           },
           _sum: { qty: true },
         }),
@@ -129,6 +141,7 @@ export class PosOverallStockMatrixService {
             status: 'AVAILABLE',
             quantity: { gt: 0 },
             createdAt: { lte: targetDate },
+            ...(isScopedStock ? { locationId: { in: locationIds } } : {}),
           },
         }),
       ]);
@@ -333,16 +346,18 @@ export class PosOverallStockMatrixService {
         },
         _sum: { qty: true },
       }),
-      this.prisma.stockLedger.groupBy({
-        by: ['itemId', 'warehouseId'],
-        where: {
-          itemId: { in: itemFilterIds },
-          warehouseId: { in: warehouseIds },
-          locationId: null,
-          createdAt: { lte: targetDate },
-        },
-        _sum: { qty: true },
-      }),
+      opts.excludeWarehouses || warehouseIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.stockLedger.groupBy({
+            by: ['itemId', 'warehouseId'],
+            where: {
+              itemId: { in: itemFilterIds },
+              warehouseId: { in: warehouseIds },
+              locationId: null,
+              createdAt: { lte: targetDate },
+            },
+            _sum: { qty: true },
+          }),
       this.prisma.inventoryItem.groupBy({
         by: ['itemId', 'locationId'],
         where: {
@@ -353,22 +368,25 @@ export class PosOverallStockMatrixService {
         },
         _sum: { quantity: true },
       }),
-      this.prisma.inventoryItem.groupBy({
-        by: ['itemId', 'warehouseId'],
-        where: {
-          itemId: { in: itemFilterIds },
-          warehouseId: { in: warehouseIds },
-          locationId: null,
-          status: 'AVAILABLE',
-          createdAt: { lte: targetDate },
-        },
-        _sum: { quantity: true },
-      }),
+      opts.excludeWarehouses || warehouseIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.inventoryItem.groupBy({
+            by: ['itemId', 'warehouseId'],
+            where: {
+              itemId: { in: itemFilterIds },
+              warehouseId: { in: warehouseIds },
+              locationId: null,
+              status: 'AVAILABLE',
+              createdAt: { lte: targetDate },
+            },
+            _sum: { quantity: true },
+          }),
       this.prisma.transferRequestItem.findMany({
         where: {
           itemId: { in: itemFilterIds },
           transferRequest: {
             createdAt: { lte: targetDate },
+            ...(isScopedStock ? { toLocationId: { in: locationIds } } : {}),
             status: {
               in: [
                 'PENDING',
@@ -753,8 +771,15 @@ export class PosOverallStockMatrixService {
     targetDate.setHours(23, 59, 59, 999);
 
     // 1. Fetch active retail locations
+    const isScopedExport = Boolean((opts.allowedLocationIds && opts.allowedLocationIds.length > 0) || opts.excludeWarehouses);
     const locations = await this.prisma.location.findMany({
-      where: { isStockLocation: true, isDeleted: false },
+      where: {
+        isStockLocation: true,
+        isDeleted: false,
+        ...(opts.allowedLocationIds && opts.allowedLocationIds.length > 0
+          ? { id: { in: opts.allowedLocationIds } }
+          : {}),
+      },
       select: { id: true, name: true, code: true, shortCode: true },
       orderBy: [{ shortCode: 'asc' }, { name: 'asc' }],
     });
@@ -789,6 +814,7 @@ export class PosOverallStockMatrixService {
           by: ['itemId'],
           where: {
             createdAt: { lte: targetDate },
+            ...(isScopedExport ? { locationId: { in: locationIds } } : {}),
           },
           _sum: { qty: true },
         }),
@@ -798,6 +824,7 @@ export class PosOverallStockMatrixService {
             status: 'AVAILABLE',
             quantity: { gt: 0 },
             createdAt: { lte: targetDate },
+            ...(isScopedExport ? { locationId: { in: locationIds } } : {}),
           },
         }),
       ]);
@@ -869,6 +896,7 @@ export class PosOverallStockMatrixService {
           itemId: { in: itemFilterIds },
           transferRequest: {
             createdAt: { lte: targetDate },
+            ...(isScopedExport ? { toLocationId: { in: locationIds } } : {}),
             status: {
               in: [
                 'PENDING',

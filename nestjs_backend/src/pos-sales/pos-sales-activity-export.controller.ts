@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { PosSalesActivityExportService } from './pos-sales-activity-export.service';
+import { resolveScopedLocations } from '../common/utils/location-scope.util';
 import * as jwt from 'jsonwebtoken';
 
 @ApiTags('POS Sales Activity Export')
@@ -27,7 +28,7 @@ export class PosSalesActivityExportController {
    * Queues a background POS Sales Activity export job. Returns immediately with a jobId.
    */
   @Post()
-  @Permissions('pos.sales.history.view')
+  @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
   @ApiOperation({ summary: 'Queue a POS sales activity export job' })
   async queueExport(
     @Req() req: any,
@@ -40,20 +41,22 @@ export class PosSalesActivityExportController {
     @Query('merchantId') merchantId?: string,
     @Query('paymentMethod') paymentMethod?: string,
   ) {
-    // Resolve effective location and POS filters
-    // Parse locationId — may be a single ID or comma-separated list of IDs
+    const scope = resolveScopedLocations(req, locationId);
     let effectiveLocationId: string | string[] | undefined = undefined;
-    if (locationId && locationId !== 'all') {
-      const ids = locationId.split(',').map(id => id.trim()).filter(Boolean);
-      effectiveLocationId = ids.length === 1 ? ids[0] : ids.length > 1 ? ids : undefined;
+    if (scope.effectiveLocationIds && scope.effectiveLocationIds.length > 0) {
+      effectiveLocationId =
+        scope.effectiveLocationIds.length === 1
+          ? scope.effectiveLocationIds[0]
+          : scope.effectiveLocationIds;
     }
     let effectivePosId = posId && posId !== 'all' ? posId : undefined;
 
     // Only restrict to user's location if it's explicitly a terminal/cashier user with no all-locations permission and no explicit location was provided
-    if (!effectiveLocationId && req.user?.isPosUser && !req.user?.permissions?.includes('pos.reports.all_locations')) {
-      effectiveLocationId = req.user.locationId;
-      if (!effectivePosId && !search) {
-        effectivePosId = req.user.posId || req.user.terminalId;
+    if (!scope.isRestricted && !effectiveLocationId) {
+      if (req.user?.isTerminal) {
+        effectiveLocationId = req.user.locationId;
+      } else if (req.user?.isPosUser && !req.user?.permissions?.includes('pos.reports.all_locations')) {
+        effectiveLocationId = req.user.locationId;
       }
     }
 

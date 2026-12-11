@@ -24,6 +24,7 @@ import {
     PauseCircle, RotateCcw, Clock, Pencil, Plus, Trash2, Loader2,
     Banknote, CreditCard, Building2, Ticket, BookOpen, FileText,
     CheckCircle2, XCircle, Upload, ShieldCheck, RefreshCw, Download,
+    AlertTriangle, Wrench,
 } from "lucide-react";
 
 import DataTable from "@/components/common/data-table";
@@ -33,6 +34,7 @@ import { PrintReturnReceipt } from "@/components/pos/print-return-receipt";
 import { PrintClaimReceipt } from "@/components/pos/print-claim-receipt";
 import { SalesHistoryBulkUploadModal } from "@/components/pos/sales-history-bulk-upload-modal";
 import { OnlineSalesBulkUploadModal } from "@/components/pos/online-sales-bulk-upload-modal";
+import { OmsOrderReconcileModal } from "@/components/pos/oms-order-reconcile-modal";
 import { useUploadProgress } from "@/hooks/use-upload-progress";
 import { cn, getCookie } from "@/lib/utils";
 import { authFetch } from "@/lib/auth";
@@ -531,6 +533,10 @@ export default function SalesHistoryPage() {
     const [retryingFbrId, setRetryingFbrId] = useState<string | null>(null);
     const [isSyncingAllFbr, setIsSyncingAllFbr] = useState(false);
     const [isExporting, setIsExporting] = useState(false);
+    const [redFlaggedOnly, setRedFlaggedOnly] = useState(false);
+    const [redFlagCount, setRedFlagCount] = useState(0);
+    const [reconcileOrder, setReconcileOrder] = useState<any>(null);
+    const [showReconcileModal, setShowReconcileModal] = useState(false);
 
     const handleExportCSV = async () => {
         setIsExporting(true);
@@ -545,7 +551,7 @@ export default function SalesHistoryPage() {
                         search: search.trim() || undefined,
                         startDate: dateRange.from?.toISOString(),
                         endDate: (dateRange.to || dateRange.from)?.toISOString(),
-                        locationId: user?.locationId || undefined,
+                        locationId: user?.terminal?.location?.id || user?.locationId || undefined,
                     }
                 });
                 if (res.ok && res.data?.status && Array.isArray(res.data.data)) {
@@ -830,7 +836,8 @@ export default function SalesHistoryPage() {
                     search: search.trim() || undefined,
                     startDate: dateRange.from?.toISOString(),
                     endDate: dateRange.to?.toISOString(),
-                    locationId: user?.locationId || undefined,
+                    locationId: user?.terminal?.location?.id || user?.locationId || undefined,
+                    redFlaggedOnly: redFlaggedOnly ? "true" : undefined,
                 }
             });
             if (res.ok && res.data?.status) {
@@ -838,12 +845,13 @@ export default function SalesHistoryPage() {
                 setOrders(res.data.data || []);
                 setRowCount(res.data.meta?.total || 0);
                 setPageCount(res.data.meta?.totalPages || 0);
+                setRedFlagCount(res.data.meta?.redFlagCount || 0);
             }
         } catch { toast.error("Failed to load sales history"); }
         finally { setIsLoading(false); }
-    }, [pagination.pageIndex, pagination.pageSize, search, dateRange]);
+    }, [pagination.pageIndex, pagination.pageSize, search, dateRange, redFlaggedOnly, user?.terminal?.location?.id, user?.locationId]);
 
-    useEffect(() => { setPagination(p => ({ ...p, pageIndex: 0 })); }, [search, dateRange]);
+    useEffect(() => { setPagination(p => ({ ...p, pageIndex: 0 })); }, [search, dateRange, redFlaggedOnly]);
     useEffect(() => { fetchOrders(); }, [fetchOrders]);
 
     // Refresh table when a bulk import finishes
@@ -1025,7 +1033,18 @@ export default function SalesHistoryPage() {
                 const isCourierify = order.referenceNumber && order.notes?.includes("Source: Courierify");
                 return (
                     <div className="flex flex-col">
-                        <span className="font-mono font-bold text-primary">{row.getValue("orderNumber")}</span>
+                        <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-primary">{row.getValue("orderNumber")}</span>
+                            {order.isRedFlagged && (
+                                <Badge
+                                    variant="destructive"
+                                    className="text-[9px] px-1.5 py-0 h-4 gap-1"
+                                    title={order.redFlagReason || "Courierify item mismatch"}
+                                >
+                                    <AlertTriangle className="h-2.5 w-2.5" /> Red Flag
+                                </Badge>
+                            )}
+                        </div>
                         {isCourierify && (
                             <span className="text-[10px] text-muted-foreground font-mono mt-0.5">
                                 Ref No: {order.referenceNumber.replace("#", "")}
@@ -1053,7 +1072,18 @@ export default function SalesHistoryPage() {
         {
             id: "itemsCount",
             header: () => <div className="text-right">Items</div>,
-            cell: ({ row }) => <div className="text-right">{row.original.items?.length || 0}</div>,
+            cell: ({ row }) => {
+                const order = row.original;
+                const matchedCount = order.items?.length || 0;
+                if (order.isRedFlagged && order.expectedItemCount != null) {
+                    return (
+                        <div className="text-right font-mono text-xs font-bold text-red-600" title={order.redFlagReason || ""}>
+                            {matchedCount} / {order.expectedItemCount}
+                        </div>
+                    );
+                }
+                return <div className="text-right">{matchedCount}</div>;
+            },
         },
         {
             accessorKey: "grandTotal",
@@ -1168,6 +1198,18 @@ export default function SalesHistoryPage() {
                     );
                 }
 
+                if (order.isRedFlagged) {
+                    return (
+                        <Badge
+                            variant="outline"
+                            className="bg-red-500/10 text-red-700 border-red-300 text-[10px] px-1.5 py-0 h-5 gap-1"
+                            title="Fix red-flagged item mismatch before submitting to FBR"
+                        >
+                            <AlertTriangle className="h-2.5 w-2.5" /> Fix Items First
+                        </Badge>
+                    );
+                }
+
                 return (
                     <div className="flex items-center gap-1.5">
                         <Badge variant="outline" className="bg-amber-500/10 text-amber-700 border-amber-300 text-[10px] px-1.5 py-0 h-5">
@@ -1231,6 +1273,29 @@ export default function SalesHistoryPage() {
                                 <Pencil className="h-3.5 w-3.5" />
                             </Button>
                         )}
+                        {/* Edit / Reconcile OMS Order & TR/STN */}
+                        {(isOmsLocation || order.isRedFlagged) &&
+                            (order.notes?.includes("Source: Courierify") || Boolean(order.referenceNumber)) &&
+                            order.fbrStatus !== "SYNCED" &&
+                            !order.fbrInvoiceNumber &&
+                            !order.hasReturn &&
+                            order.status !== "voided" && (
+                                <Button
+                                    variant={order.isRedFlagged ? "destructive" : "ghost"}
+                                    size="icon"
+                                    className={cn(
+                                        "h-8 w-8 rounded-full",
+                                        !order.isRedFlagged && "text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/30",
+                                    )}
+                                    title={order.isRedFlagged ? "Fix Red Flagged Order & Update TR/STN" : "Edit OMS Order & TR/STN"}
+                                    onClick={() => {
+                                        setReconcileOrder(order);
+                                        setShowReconcileModal(true);
+                                    }}
+                                >
+                                    <Wrench className="h-3.5 w-3.5" />
+                                </Button>
+                            )}
                         {/* View details */}
                         <Button variant="ghost" size="icon"
                             className="h-8 w-8 rounded-full text-blue-600 hover:bg-blue-50"
@@ -1289,7 +1354,7 @@ export default function SalesHistoryPage() {
                 );
             },
         },
-    ], [handleResumeHold]);
+    ], [handleResumeHold, isOmsLocation]);
 
     return (
         <div className="flex flex-col h-full overflow-hidden">
@@ -1300,6 +1365,24 @@ export default function SalesHistoryPage() {
                     <p className="text-slate-400 text-sm">Manage and view all POS transactions.</p>
                 </div>
                 <div className="flex items-center gap-4">
+                    {(isOmsLocation || redFlagCount > 0) && (
+                        <Button
+                            variant={redFlaggedOnly ? "destructive" : "outline"}
+                            onClick={() => setRedFlaggedOnly((v) => !v)}
+                            className={cn(
+                                "gap-2",
+                                !redFlaggedOnly && redFlagCount > 0 && "border-red-300 text-red-600 hover:bg-red-50 hover:text-red-700",
+                            )}
+                        >
+                            <AlertTriangle className="h-4 w-4" />
+                            Red Flagged
+                            {redFlagCount > 0 && (
+                                <Badge variant={redFlaggedOnly ? "secondary" : "destructive"} className="text-[10px] px-1.5 py-0 h-4">
+                                    {redFlagCount}
+                                </Badge>
+                            )}
+                        </Button>
+                    )}
                     <div className="w-75">
                         <DateRangePicker
                             onUpdate={(values) => setDateRange(values.range)}
@@ -1426,6 +1509,11 @@ export default function SalesHistoryPage() {
                         ]}
                         onSearchChange={setSearch}
                         tableId="pos-sales-history"
+                        rowClassName={(row: any) =>
+                            row.isRedFlagged
+                                ? "bg-red-50/80 hover:bg-red-100/80 dark:bg-red-950/30 dark:hover:bg-red-950/50 border-l-4 border-l-red-500"
+                                : ""
+                        }
                     />
                 </div>
             </div>
@@ -1839,6 +1927,16 @@ export default function SalesHistoryPage() {
                 onOpenChange={setIsOnlineSalesUploadOpen}
                 onSuccess={fetchOrders}
             />
+
+            {/* ── OMS Order Reconcile Modal ── */}
+            {showReconcileModal && reconcileOrder && (
+                <OmsOrderReconcileModal
+                    order={reconcileOrder}
+                    open={showReconcileModal}
+                    onOpenChange={setShowReconcileModal}
+                    onSuccess={fetchOrders}
+                />
+            )}
         </div>
     );
 }

@@ -264,6 +264,7 @@ export class PosSalesActivityExportProcessor {
             sourceOrderId: { not: null },
             voucherType: { in: ['EXCHANGE', 'REFUND', 'CREDIT'] },
             createdAt: ledgerRangeQuery,
+            ...(where.locationId ? { issuedByLocationId: where.locationId } : {}),
           },
           select: { sourceOrderId: true },
         });

@@ -269,6 +269,7 @@ export default function ReconciliationReportPage() {
     const receivablesSubtotal = activeReport.receivables?.reduce((acc: number, r: any) => acc + r.amount, 0) || 0;
 
     const totalGiftVoucherDiscount = activeReport.issuedVouchers?.totalGiftVoucherDiscount || 0;
+    const totalExchangeVoucherBonus = activeReport.issuedVouchers?.totalExchangeVoucherBonus || 0;
     const issuedExchangeSubtotal = activeReport.issuedVouchers?.exchangeAndClaims?.reduce((acc: number, v: any) => acc + v.amount, 0) || 0;
     const issuedCreditSubtotal = activeReport.issuedVouchers?.creditVouchers?.reduce((acc: number, v: any) => acc + v.amount, 0) || 0;
     const issuedGiftSubtotal = activeReport.issuedVouchers?.giftVouchers?.reduce((acc: number, v: any) => acc + v.amount, 0) || 0;
@@ -437,6 +438,14 @@ export default function ReconciliationReportPage() {
                                         <span className="w-[35%] text-right font-bold">{formatVal(v.amount)}</span>
                                     </div>
                                 ))}
+                                {totalExchangeVoucherBonus > 0 && (
+                                    <div className="flex justify-between items-start text-gray-600 italic">
+                                        <div className="flex flex-col w-[65%]">
+                                            <span className="pl-2">EXCHANGE VOUCHER BONUS (+%)</span>
+                                        </div>
+                                        <span className="w-[35%] text-right font-bold">{formatVal(totalExchangeVoucherBonus)}</span>
+                                    </div>
+                                )}
                                 {/* Credit Vouchers */}
                                 {activeReport.issuedVouchers?.creditVouchers?.map((v: any, i: number) => (
                                     <div key={`iss-cv-${i}`} className="flex justify-between items-start">
@@ -916,6 +925,18 @@ export default function ReconciliationReportPage() {
                                                         <td className="py-1 px-1 text-center"><BranchCell value={v.redeemedBranch} /></td>
                                                     </tr>
                                                 ))}
+                                                {totalExchangeVoucherBonus > 0 && (
+                                                    <tr className="border-b border-gray-100 text-gray-500 hover:bg-gray-50/50 italic">
+                                                        <td className="py-1 px-1 text-left pl-8 font-medium">Exchange Voucher Bonus (+%)</td>
+                                                        <td className="py-1 px-1 text-right">{formatVal(totalExchangeVoucherBonus)}</td>
+                                                        <td className="py-1 px-1 text-right">-</td>
+                                                        <td className="py-1 px-1 text-right">-</td>
+                                                        <td className="py-1 px-1 text-center font-mono">-</td>
+                                                        <td className="py-1 px-1 text-center font-mono">-</td>
+                                                        <td className="py-1 px-1 text-center font-mono">-</td>
+                                                        <td className="py-1 px-1 text-center font-mono">-</td>
+                                                    </tr>
+                                                )}
                                                 {activeReport.issuedVouchers?.creditVouchers?.map((v: any, i: number) => (
                                                     <tr key={`iss-cv-${i}`} className="border-b border-gray-100 text-gray-700 hover:bg-gray-50/50">
                                                         <td className="py-1 px-1 text-left pl-4 font-medium">{v.type}</td>
