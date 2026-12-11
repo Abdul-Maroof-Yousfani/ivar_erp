@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +42,7 @@ import {
   getWorkingHoursPolicies,
   getPolicyAssignments,
   bulkCreatePolicyAssignments,
+  bulkAssignDefaultPolicy,
   deletePolicyAssignment,
   type WorkingHoursPolicy,
 } from "@/lib/actions/working-hours-policy";
@@ -118,6 +120,7 @@ export default function AssignWorkingHoursPage() {
 
   // Policy & date range state
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>("");
+  const [isDefaultPolicy, setIsDefaultPolicy] = useState(false);
   const [dateRange, setDateRange] = useState<{ from: Date | undefined; to: Date | undefined }>({
     from: undefined,
     to: undefined,
@@ -392,8 +395,12 @@ export default function AssignWorkingHoursPage() {
   };
 
   const handleAssignPolicy = async () => {
-    if (!hasValidTarget || !selectedPolicyId || !dateRange.from) {
-      toast.error("Please select target employee(s) or department, policy, and date range");
+    if (!hasValidTarget || !selectedPolicyId || (!isDefaultPolicy && !dateRange.from)) {
+      toast.error(
+        isDefaultPolicy
+          ? "Please select target employee(s) or department and policy"
+          : "Please select target employee(s) or department, policy, and date range"
+      );
       return;
     }
 
@@ -405,24 +412,55 @@ export default function AssignWorkingHoursPage() {
         return;
       }
 
-      const endDate = dateRange.to || dateRange.from;
-
-      const result = await bulkCreatePolicyAssignments(
+      const targetPayload =
         assignmentMode === "department"
           ? {
               departmentId: selectedDepartmentId,
               subDepartmentId: selectedSubDepartmentId || undefined,
               workingHoursPolicyId: selectedPolicyId,
-              startDate: dateRange.from,
-              endDate,
             }
           : {
               employeeIds: selectedEmployeeIds,
               workingHoursPolicyId: selectedPolicyId,
-              startDate: dateRange.from,
-              endDate,
-            }
-      );
+            };
+
+      if (isDefaultPolicy) {
+        const result = await bulkAssignDefaultPolicy(targetPayload);
+
+        if (!result.status || !result.data) {
+          toast.error(result.message || "Failed to update default policy");
+          return;
+        }
+
+        setLastSkippedResult(null);
+        if (singleEmployeeId) {
+          setSingleEmployeeDetail((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  workingHoursPolicyId: policy.id,
+                  workingHoursPolicyName: policy.name,
+                }
+              : prev
+          );
+        }
+
+        toast.success(
+          result.message || `Default policy updated to "${policy.name}" successfully`
+        );
+        setSelectedPolicyId("");
+        setDateRange({ from: undefined, to: undefined });
+        return;
+      }
+
+      const startDate = dateRange.from!;
+      const endDate = dateRange.to || startDate;
+
+      const result = await bulkCreatePolicyAssignments({
+        ...targetPayload,
+        startDate,
+        endDate,
+      });
 
       if (!result.status || !result.data) {
         if (result.data?.skipped?.length) {
@@ -506,10 +544,12 @@ export default function AssignWorkingHoursPage() {
   const singleEmployee = singleEmployeeId ? resolveEmployee(singleEmployeeId) : undefined;
   const assignButtonLabel =
     assignmentMode === "department"
-      ? `Assign Policy to ${departmentEmployees.length} Employee${departmentEmployees.length === 1 ? "" : "s"}`
+      ? `${isDefaultPolicy ? "Set Default Policy for" : "Assign Policy to"} ${departmentEmployees.length} Employee${departmentEmployees.length === 1 ? "" : "s"}`
       : selectedEmployeeIds.length > 1
-        ? `Assign Policy to ${selectedEmployeeIds.length} Employees`
-        : "Assign Policy";
+        ? `${isDefaultPolicy ? "Set Default Policy for" : "Assign Policy to"} ${selectedEmployeeIds.length} Employees`
+        : isDefaultPolicy
+          ? "Set Default Policy"
+          : "Assign Policy";
 
   return (
     <div className="max-w-5xl mx-auto pb-10">
@@ -697,9 +737,13 @@ export default function AssignWorkingHoursPage() {
             Assign Policy
           </CardTitle>
           <CardDescription>
-            {assignmentMode === "employees"
-              ? "Select one or multiple employees, policy, and date range to assign"
-              : "Select policy and date range to assign to the selected department"}
+            {isDefaultPolicy
+              ? assignmentMode === "employees"
+                ? "Select one or multiple employees and policy to update their permanent default policy"
+                : "Select policy to update the permanent default policy for the selected department"
+              : assignmentMode === "employees"
+                ? "Select one or multiple employees, policy, and date range to assign"
+                : "Select policy and date range to assign to the selected department"}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -813,10 +857,38 @@ export default function AssignWorkingHoursPage() {
               </div>
             </div>
 
+            {/* Default Policy Checkbox */}
+            <div className="flex items-start space-x-2.5 rounded-lg border p-3 bg-muted/30">
+              <Checkbox
+                id="default-policy-checkbox"
+                checked={isDefaultPolicy}
+                onCheckedChange={(checked) => {
+                  const next = checked === true;
+                  setIsDefaultPolicy(next);
+                  if (next) {
+                    setDateRange({ from: undefined, to: undefined });
+                  }
+                }}
+                disabled={isPending}
+                className="mt-0.5"
+              />
+              <div className="space-y-0.5 leading-none">
+                <Label
+                  htmlFor="default-policy-checkbox"
+                  className="text-sm font-medium cursor-pointer"
+                >
+                  Set as Default Policy
+                </Label>
+                <p className="text-xs text-muted-foreground">
+                  Updates the employee&apos;s permanent default policy instead of assigning a date-range override.
+                </p>
+              </div>
+            </div>
+
             {/* Row 2: Date Range */}
             <div className="space-y-2">
-              <Label className={!hasValidTarget ? "text-muted-foreground" : ""}>
-                Date Range <span className="text-red-500">*</span>
+              <Label className={!hasValidTarget || isDefaultPolicy ? "text-muted-foreground" : ""}>
+                Date Range {!isDefaultPolicy && <span className="text-red-500">*</span>}
               </Label>
               <DateRangePicker
                 initialDateFrom={dateRange.from}
@@ -830,13 +902,15 @@ export default function AssignWorkingHoursPage() {
                 isPreset={false}
                 disabledDateRanges={disabledDateRanges}
                 placeholder={
-                  hasValidTarget
-                    ? "Select date range for policy"
-                    : assignmentMode === "department"
-                      ? "Select department first"
-                      : "Select employee(s) first"
+                  isDefaultPolicy
+                    ? "Disabled when Default Policy is checked"
+                    : hasValidTarget
+                      ? "Select date range for policy"
+                      : assignmentMode === "department"
+                        ? "Select department first"
+                        : "Select employee(s) first"
                 }
-                disabled={!hasValidTarget}
+                disabled={!hasValidTarget || isDefaultPolicy || isPending}
               />
             </div>
 
@@ -903,7 +977,13 @@ export default function AssignWorkingHoursPage() {
                   </div>
                 )}
 
-                {dateRange.from && (
+                {isDefaultPolicy && (
+                  <div className="text-sm text-primary font-medium">
+                    Mode: Permanent Default Policy Update (no date range)
+                  </div>
+                )}
+
+                {!isDefaultPolicy && dateRange.from && (
                   <div className="text-sm">
                     <span className="font-medium">Period:</span>{" "}
                     {format(dateRange.from, "MMM d, yyyy")}
@@ -916,7 +996,7 @@ export default function AssignWorkingHoursPage() {
             )}
 
             {/* Overlap Warning Preview for Multi / Department */}
-            {targetEmployeeIds.length > 1 && overlappingTargetCount > 0 && (
+            {!isDefaultPolicy && targetEmployeeIds.length > 1 && overlappingTargetCount > 0 && (
               <Alert className="border-amber-500/40 bg-amber-50/60 dark:bg-amber-950/20">
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
                 <AlertTitle className="text-amber-800 dark:text-amber-300">
@@ -933,7 +1013,9 @@ export default function AssignWorkingHoursPage() {
             {/* Assign Button */}
             <Button
               onClick={handleAssignPolicy}
-              disabled={isPending || !hasValidTarget || !selectedPolicyId || !dateRange.from}
+              disabled={
+                isPending || !hasValidTarget || !selectedPolicyId || (!isDefaultPolicy && !dateRange.from)
+              }
               className="w-full md:w-auto"
             >
               {isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}

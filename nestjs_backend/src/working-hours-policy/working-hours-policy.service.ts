@@ -525,6 +525,166 @@ export class WorkingHoursPolicyService {
     ];
   }
 
+  /**
+   * Resolve and validate the target working hours policy and employees
+   * from either explicit employee IDs or a department/sub-department filter.
+   */
+  private async resolvePolicyAndTargets(body: {
+    employeeIds?: string[];
+    departmentId?: string;
+    subDepartmentId?: string;
+    workingHoursPolicyId: string;
+  }): Promise<
+    | { ok: false; message: string }
+    | {
+        ok: true;
+        policy: {
+          id: string;
+          name: string;
+          startWorkingHours: string;
+          endWorkingHours: string;
+        };
+        targetEmployees: Array<{
+          id: string;
+          employeeId: string;
+          employeeName: string;
+        }>;
+      }
+  > {
+    const policy = await this.prisma.workingHoursPolicy.findFirst({
+      where: { id: body.workingHoursPolicyId, isDeleted: false },
+      select: {
+        id: true,
+        name: true,
+        startWorkingHours: true,
+        endWorkingHours: true,
+      },
+    });
+    if (!policy) {
+      return { ok: false, message: 'Working hours policy not found' };
+    }
+
+    let targetEmployees: Array<{
+      id: string;
+      employeeId: string;
+      employeeName: string;
+    }> = [];
+
+    const explicitIds = Array.from(
+      new Set((body.employeeIds || []).filter(Boolean)),
+    );
+
+    if (explicitIds.length > 0) {
+      targetEmployees = await this.prisma.employee.findMany({
+        where: { id: { in: explicitIds } },
+        select: { id: true, employeeId: true, employeeName: true },
+        orderBy: { employeeName: 'asc' },
+      });
+    } else if (body.departmentId && body.departmentId !== 'all') {
+      const whereClause: any = {
+        status: 'active',
+        departmentId: body.departmentId,
+      };
+      if (body.subDepartmentId && body.subDepartmentId !== 'all') {
+        whereClause.subDepartmentId = body.subDepartmentId;
+      }
+      targetEmployees = await this.prisma.employee.findMany({
+        where: whereClause,
+        select: { id: true, employeeId: true, employeeName: true },
+        orderBy: { employeeName: 'asc' },
+      });
+    } else {
+      return {
+        ok: false,
+        message: 'Please select at least one employee or a specific department',
+      };
+    }
+
+    if (targetEmployees.length === 0) {
+      return {
+        ok: false,
+        message: 'No active employees found for the selected criteria',
+      };
+    }
+
+    return { ok: true, policy, targetEmployees };
+  }
+
+  /**
+   * Bulk update Employee.workingHoursPolicyId (default policy) for selected employees or department.
+   */
+  async bulkAssignDefaultPolicy(
+    body: {
+      employeeIds?: string[];
+      departmentId?: string;
+      subDepartmentId?: string;
+      workingHoursPolicyId: string;
+    },
+    ctx: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    try {
+      const resolved = await this.resolvePolicyAndTargets(body);
+      if (!resolved.ok) {
+        return { status: false, message: resolved.message };
+      }
+
+      const { policy, targetEmployees } = resolved;
+      const targetIds = targetEmployees.map((e) => e.id);
+
+      const updateResult = await this.prisma.employee.updateMany({
+        where: { id: { in: targetIds } },
+        data: { workingHoursPolicyId: body.workingHoursPolicyId },
+      });
+
+      runInBackground(
+        'Activity Log',
+        this.activityLogsService.log({
+          userId: ctx.userId,
+          action: 'update',
+          module: 'working_hours_policy_assignments',
+          entity: 'Employee',
+          description: `Updated default policy ${policy.name} for ${updateResult.count} employee(s)`,
+          newValues: JSON.stringify({
+            ...body,
+            updatedCount: updateResult.count,
+          }),
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          status: 'success',
+        }),
+      );
+
+      return {
+        status: true,
+        message: `Default policy "${policy.name}" updated for ${updateResult.count} employee(s)`,
+        data: {
+          updatedCount: updateResult.count,
+          policy,
+        },
+      };
+    } catch (error: any) {
+      runInBackground(
+        'Activity Log',
+        this.activityLogsService.log({
+          userId: ctx.userId,
+          action: 'update',
+          module: 'working_hours_policy_assignments',
+          entity: 'Employee',
+          description: 'Failed to bulk update default working hours policy',
+          errorMessage: error?.message,
+          newValues: JSON.stringify(body),
+          ipAddress: ctx.ipAddress,
+          userAgent: ctx.userAgent,
+          status: 'failure',
+        }),
+      );
+      return {
+        status: false,
+        message: error?.message || 'Failed to update default policy',
+      };
+    }
+  }
+
   async bulkCreateAssignments(
     body: {
       employeeIds?: string[];
@@ -538,13 +698,6 @@ export class WorkingHoursPolicyService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
-      const policy = await this.prisma.workingHoursPolicy.findFirst({
-        where: { id: body.workingHoursPolicyId, isDeleted: false },
-      });
-      if (!policy) {
-        return { status: false, message: 'Working hours policy not found' };
-      }
-
       const normalized = this.normalizeDateRange(body.startDate, body.endDate);
       if (!normalized) {
         return { status: false, message: 'Invalid start date or end date' };
@@ -557,49 +710,12 @@ export class WorkingHoursPolicyService {
         };
       }
 
-      let targetEmployees: Array<{
-        id: string;
-        employeeId: string;
-        employeeName: string;
-      }> = [];
-
-      const explicitIds = Array.from(
-        new Set((body.employeeIds || []).filter(Boolean)),
-      );
-
-      if (explicitIds.length > 0) {
-        targetEmployees = await this.prisma.employee.findMany({
-          where: { id: { in: explicitIds } },
-          select: { id: true, employeeId: true, employeeName: true },
-          orderBy: { employeeName: 'asc' },
-        });
-      } else if (body.departmentId && body.departmentId !== 'all') {
-        const whereClause: any = {
-          status: 'active',
-          departmentId: body.departmentId,
-        };
-        if (body.subDepartmentId && body.subDepartmentId !== 'all') {
-          whereClause.subDepartmentId = body.subDepartmentId;
-        }
-        targetEmployees = await this.prisma.employee.findMany({
-          where: whereClause,
-          select: { id: true, employeeId: true, employeeName: true },
-          orderBy: { employeeName: 'asc' },
-        });
-      } else {
-        return {
-          status: false,
-          message:
-            'Please select at least one employee or a specific department',
-        };
+      const resolved = await this.resolvePolicyAndTargets(body);
+      if (!resolved.ok) {
+        return { status: false, message: resolved.message };
       }
 
-      if (targetEmployees.length === 0) {
-        return {
-          status: false,
-          message: 'No active employees found for the selected criteria',
-        };
-      }
+      const { policy, targetEmployees } = resolved;
 
       const targetIds = targetEmployees.map((e) => e.id);
       const overlappingAssignments =
