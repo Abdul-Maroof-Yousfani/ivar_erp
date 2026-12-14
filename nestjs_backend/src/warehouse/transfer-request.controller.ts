@@ -6,6 +6,7 @@ import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { OptionalJwtAuth } from '../auth/auth.controller';
 import { CreateBypassedTransferRequestDto, BulkCreateBypassedTransferRequestDto } from './dto/create-bypassed-transfer.dto';
+import { getUserAllowedLocationIds } from '../common/utils/location-scope.util';
 
 @ApiTags('Transfer Request')
 @ApiBearerAuth()
@@ -53,9 +54,10 @@ export class TransferRequestController {
     }
 
     @Get()
-    @Permissions('pos.inventory.receiving.view', 'pos.inventory.returns.view', 'pos.inventory.inbound.view', 'pos.inventory.outbound.view', 'pos.inventory.receipt.view', 'erp.inventory.stock-transfer.read')
+    @Permissions('pos.inventory.receiving.view', 'pos.inventory.returns.view', 'pos.inventory.inbound.view', 'pos.inventory.outbound.view', 'pos.inventory.receipt.view', 'erp.inventory.stock-transfer.read', 'erp.inventory.delivery-note.read')
     @ApiOperation({ summary: 'Get transfer requests' })
     async getRequests(
+        @Req() req: any,
         @Query('warehouseId') warehouseId?: string,
         @Query('status') status?: string,
         @Query('id') id?: string,
@@ -64,14 +66,16 @@ export class TransferRequestController {
         @Query('dateFrom') dateFrom?: string,
         @Query('dateTo') dateTo?: string,
     ) {
+        const allowedLocationIds = getUserAllowedLocationIds(req);
         const data = await this.transferRequestService.getRequests(
-            warehouseId,
+            allowedLocationIds.length > 0 ? undefined : warehouseId,
             status,
             id,
             transferType,
             search,
             dateFrom,
-            dateTo
+            dateTo,
+            allowedLocationIds
         );
         return { status: true, data };
     }

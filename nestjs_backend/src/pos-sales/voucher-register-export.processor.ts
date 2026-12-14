@@ -34,6 +34,9 @@ const COLUMNS = [
   { header: 'Issued Outlet', key: 'outletName', width: 24 },
   { header: 'Base / Source Inv #', key: 'baseCashMemo', width: 24 },
   { header: 'Valid Till', key: 'validTill', width: 16 },
+  { header: 'Base Value (Rs.)', key: 'baseValue', width: 18, align: 'right', numFmt: '#,##0.00' },
+  { header: 'Bonus %', key: 'bonusPercent', width: 12, align: 'right', numFmt: '0.00' },
+  { header: 'Bonus (Rs.)', key: 'bonusAmount', width: 16, align: 'right', numFmt: '#,##0.00' },
   { header: 'Discount (Rs.)', key: 'discountAmount', width: 18, align: 'right', numFmt: '#,##0.00' },
   { header: 'Amount (Rs.)', key: 'faceValue', width: 18, align: 'right', numFmt: '#,##0.00' },
   { header: 'Settled In Inv #', key: 'settledInCashMemo', width: 24 },
@@ -181,6 +184,9 @@ export class VoucherRegisterExportProcessor {
         outletName: item.outletName,
         baseCashMemo: item.baseCashMemo,
         validTill: item.validTill,
+        baseValue: item.baseValue ?? item.faceValue,
+        bonusPercent: item.bonusPercent ?? 0,
+        bonusAmount: item.bonusAmount ?? 0,
         discountAmount: item.discountAmount,
         faceValue: item.faceValue,
         settledInCashMemo: item.settledInCashMemo,
@@ -208,6 +214,9 @@ export class VoucherRegisterExportProcessor {
       outletName: '-',
       baseCashMemo: '-',
       validTill: '-',
+      baseValue: '-',
+      bonusPercent: '-',
+      bonusAmount: reportData.kpis.totalBonusAmount ?? 0,
       discountAmount: reportData.kpis.totalDiscount,
       faceValue: reportData.kpis.totalAmount,
       settledInCashMemo: '-',
@@ -277,6 +286,8 @@ export class VoucherRegisterExportProcessor {
           <td>${item.outletName}</td>
           <td style="font-family: monospace; color: #64748b;">${item.baseCashMemo}</td>
           <td>${item.validTill}</td>
+          <td style="text-align: right;">PKR ${(item.baseValue ?? item.faceValue).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+          <td style="text-align: right;">${(item.bonusAmount ?? 0) > 0 ? `+${item.bonusPercent ?? 0}% (PKR ${item.bonusAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })})` : '-'}</td>
           <td style="text-align: right;">PKR ${item.discountAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
           <td style="text-align: right; font-weight: bold; color: #059669;">PKR ${item.faceValue.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
           <td style="font-family: monospace; color: #0284c7;">${item.settledInCashMemo}</td>
@@ -320,7 +331,9 @@ export class VoucherRegisterExportProcessor {
               <th style="width: 8%;">Issued Outlet</th>
               <th style="width: 8%;">Base Inv #</th>
               <th style="width: 6%;">Valid Till</th>
-              <th style="width: 7%; text-align: right;">Discount</th>
+              <th style="width: 7%; text-align: right;">Base Value</th>
+              <th style="width: 7%; text-align: right;">Bonus (+%)</th>
+              <th style="width: 6%; text-align: right;">Discount</th>
               <th style="width: 7%; text-align: right;">Amount</th>
               <th style="width: 8%;">Settled Inv #</th>
               <th style="width: 8%;">Settled Date</th>
@@ -332,7 +345,8 @@ export class VoucherRegisterExportProcessor {
           </tbody>
           <tfoot>
             <tr style="background: #0f172a; color: #fff; font-weight: bold;">
-              <td colspan="9">TOTALS (${reportData.kpis.totalVouchers} Vouchers)</td>
+              <td colspan="10">TOTALS (${reportData.kpis.totalVouchers} Vouchers)</td>
+              <td style="text-align: right;">PKR ${(reportData.kpis.totalBonusAmount ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
               <td style="text-align: right;">PKR ${reportData.kpis.totalDiscount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
               <td style="text-align: right; color: #4ade80;">PKR ${reportData.kpis.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
               <td colspan="3">Settled Total: PKR ${reportData.kpis.totalSettledAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>

@@ -72,7 +72,7 @@ export default function TransferSlipPage({ params }: { params: Promise<{ id: str
     };
 
     return (
-        <PermissionGuard permissions="erp.inventory.stock-transfer.read">
+        <PermissionGuard permissions={["erp.inventory.stock-transfer.read", "erp.inventory.delivery-note.read"]}>
             <>
                 <style jsx global>{`
                     @media print {

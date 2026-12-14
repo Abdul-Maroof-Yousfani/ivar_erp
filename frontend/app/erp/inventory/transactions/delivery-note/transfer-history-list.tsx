@@ -55,6 +55,7 @@ import { useRouter } from "next/navigation";
 import { getStockTransfers, queueDeliveryNotesExport } from "@/lib/actions/stock-transfer";
 import { Warehouse } from "@/lib/actions/warehouse";
 import { cn } from "@/lib/utils";
+import { useAuth } from "@/components/providers/auth-provider";
 
 interface StockTransferHistoryListProps {
     initialEntries: any[];
@@ -75,6 +76,11 @@ export function StockTransferHistoryList({
     initialFilters
 }: StockTransferHistoryListProps) {
     const router = useRouter();
+    const { user, isAdmin } = useAuth();
+    const isLocationRestricted =
+        !isAdmin() &&
+        Array.isArray(user?.allowedLocationIds) &&
+        user.allowedLocationIds.length > 0;
     const [entries, setEntries] = React.useState<any[]>(initialEntries);
     const [loading, setLoading] = React.useState(false);
     const [isExporting, setIsExporting] = React.useState(false);
@@ -338,22 +344,24 @@ export function StockTransferHistoryList({
                             </Select>
                         </div>
 
-                        <div className="space-y-1.5">
-                            <Label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Source Warehouse</Label>
-                            <Select value={warehouseId} onValueChange={setWarehouseId}>
-                                <SelectTrigger>
-                                    <SelectValue placeholder="Select Warehouse" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value="all">All Warehouses</SelectItem>
-                                    {warehouses?.map((w) => (
-                                        <SelectItem key={w.id} value={w.id}>
-                                            {w.name} ({w.code})
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
-                        </div>
+                        {!isLocationRestricted && (
+                            <div className="space-y-1.5">
+                                <Label className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Source Warehouse</Label>
+                                <Select value={warehouseId} onValueChange={setWarehouseId}>
+                                    <SelectTrigger>
+                                        <SelectValue placeholder="Select Warehouse" />
+                                    </SelectTrigger>
+                                    <SelectContent>
+                                        <SelectItem value="all">All Warehouses</SelectItem>
+                                        {warehouses?.map((w) => (
+                                            <SelectItem key={w.id} value={w.id}>
+                                                {w.name} ({w.code})
+                                            </SelectItem>
+                                        ))}
+                                    </SelectContent>
+                                </Select>
+                            </div>
+                        )}
 
                         <div className="space-y-1.5">
                             <Label htmlFor="dateFrom" className="text-xs font-bold text-muted-foreground uppercase tracking-wider">Date From</Label>

@@ -15,6 +15,7 @@ import {
 import { LocationService } from './location.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { PermissionGuard } from '../../common/guards/permission.guard';
+import { getUserAllowedLocationIds } from '../../common/utils/location-scope.util';
 import {
   ApiTags,
   ApiOperation,
@@ -59,8 +60,9 @@ export class LocationController {
   @UseGuards(JwtAuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'List all locations' })
-  async list() {
-    return this.service.list();
+  async list(@Req() req: any) {
+    const allowedLocationIds = getUserAllowedLocationIds(req);
+    return this.service.list(allowedLocationIds);
   }
 
   @Get('locations/:id')

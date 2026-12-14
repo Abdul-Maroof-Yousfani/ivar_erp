@@ -13,6 +13,7 @@ import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { DeliveryNoteExportService } from './delivery-note-export.service';
+import { getUserAllowedLocationIds } from '../common/utils/location-scope.util';
 
 @ApiTags('Delivery Note Export')
 @Controller('api/transfer-request/export')
@@ -38,14 +39,16 @@ export class DeliveryNoteExportController {
     @Query('dateFrom')     dateFrom?: string,
     @Query('dateTo')       dateTo?: string,
   ) {
+    const allowedLocationIds = getUserAllowedLocationIds(req);
     const result = await this.exportService.queueExport({
       userId: req.user?.userId || req.user?.id || 'system',
-      warehouseId,
+      warehouseId: allowedLocationIds.length > 0 ? undefined : warehouseId,
       status,
       transferType,
       search,
       dateFrom,
       dateTo,
+      allowedLocationIds,
     });
 
     return {

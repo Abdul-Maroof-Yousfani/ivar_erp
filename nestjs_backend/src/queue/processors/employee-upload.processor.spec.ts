@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import * as XLSX from 'xlsx';
 import { CsvParserService, ParsedRecord } from '../../common/services/csv-parser.service';
 import { EmployeeValidatorService } from '../../common/services/employee-validator.service';
 import { EmployeeUploadProcessor } from './employee-upload.processor';
@@ -314,5 +315,39 @@ describe('Employee Bulk Upload (Export CSV re-import & partial update)', () => {
     expect(importErrors[0].reason).toBe("Location 'NonExistent Branch' does not exist in master data.");
     expect(mockMasterData.getOrCreateLocation).not.toHaveBeenCalled();
     expect(employeeUpdateMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves exact calendar dates from Excel serial dates and DD-MMM-YYYY strings in UTC', async () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['IDENTITY', '', '', ''],
+      ['Employee ID', 'Employee Name', 'Date of Birth', 'Joining Date'],
+      ['IVAR-0001', 'Muhammad Saad', new Date(Date.UTC(2001, 8, 20)), '01-Dec-2026'],
+    ]);
+    // Ensure Date of Birth cell is written as an Excel date cell (serial 37154 = 2001-09-20)
+    ws['C3'] = { t: 'n', v: 37154, z: 'dd-mmm-yyyy' };
+    XLSX.utils.book_append_sheet(wb, ws, 'Employees');
+    const xlsxPath = path.join(tmpDir, 'dates.xlsx');
+    XLSX.writeFile(wb, xlsxPath);
+
+    const records: ParsedRecord[] = [];
+    await csvParser.parseExcelFromPath(xlsxPath, async (rec) => {
+      records.push(rec);
+    });
+
+    expect(records).toHaveLength(1);
+
+    const processor = new EmployeeUploadProcessor(
+      csvParser,
+      validator,
+      { emit: jest.fn() } as any,
+      { create: jest.fn() } as any,
+    );
+
+    const dob = (processor as any).parseDateValue(records[0].data['Date of Birth']);
+    const joining = (processor as any).parseDateValue(records[0].data['Joining Date']);
+
+    expect(dob.toISOString()).toBe('2001-09-20T00:00:00.000Z');
+    expect(joining.toISOString()).toBe('2026-12-01T00:00:00.000Z');
   });
 });

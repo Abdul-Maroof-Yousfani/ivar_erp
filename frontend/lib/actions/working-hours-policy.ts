@@ -1,4 +1,5 @@
 'use server';
+import { revalidatePath } from 'next/cache';
 import { authFetch } from '@/lib/auth';
 export interface WorkingHoursPolicy {
   id: string;
@@ -381,6 +382,51 @@ export async function bulkCreatePolicyAssignments(data: {
     return {
       status: false,
       message: error instanceof Error ? error.message : 'Failed to assign policy',
+    };
+  }
+}
+
+export interface BulkAssignDefaultPolicyResult {
+  updatedCount: number;
+  policy: {
+    id: string;
+    name: string;
+    startWorkingHours: string;
+    endWorkingHours: string;
+  };
+}
+
+// Bulk update employees' default working hours policy (without date-range assignment)
+export async function bulkAssignDefaultPolicy(data: {
+  employeeIds?: string[];
+  departmentId?: string;
+  subDepartmentId?: string;
+  workingHoursPolicyId: string;
+}): Promise<{ status: boolean; data?: BulkAssignDefaultPolicyResult; message?: string }> {
+  try {
+    const res = await authFetch(`/working-hours-policy-assignments/bulk-default`, {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const errorData = res.data || { message: 'Failed to update default policy' };
+      return {
+        status: false,
+        data: errorData.data,
+        message: errorData.message || `HTTP error! status: ${res.status}`,
+      };
+    }
+    if (res.data?.status) {
+      revalidatePath('/hr/working-hours/assign-policy');
+      revalidatePath('/hr/employee/list');
+      revalidatePath('/hr/employee/view/[id]', 'page');
+    }
+    return res.data;
+  } catch (error) {
+    console.error('Error bulk assigning default policy:', error);
+    return {
+      status: false,
+      message: error instanceof Error ? error.message : 'Failed to update default policy',
     };
   }
 }

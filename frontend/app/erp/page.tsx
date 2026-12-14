@@ -125,9 +125,10 @@ const ERPDashboard = () => {
   const [orders, setOrders] = useState<any[]>([]);
   const [stockLevels, setStockLevels] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const { hasPermission, isAdmin } = useAuth();
+  const { hasPermission, isAdmin, loading: authLoading } = useAuth();
 
   useEffect(() => {
+    if (authLoading) return;
     if (!isAdmin() && !hasPermission("erp.dashboard.overview.view") && !hasPermission("erp.dashboard.inventory.view")) {
       if (
         hasPermission("erp.report.available-stock-summary") ||
@@ -137,7 +138,7 @@ const ERPDashboard = () => {
         router.replace("/erp/reports/pos/available-stock-summary");
       }
     }
-  }, [hasPermission, isAdmin, router]);
+  }, [authLoading, hasPermission, isAdmin, router]);
 
   const fetchData = useCallback(async () => {
     setLoading(true);

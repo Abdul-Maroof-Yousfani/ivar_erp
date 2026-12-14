@@ -78,7 +78,8 @@ export function EmployeeBulkUploadModal({
         isValidating,
         isFailed,
         isProcessing,
-        isCancelled
+        isCancelled,
+        refetch
     } = useUploadProgress(activeId, 'employee');
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -137,6 +138,7 @@ export function EmployeeBulkUploadModal({
             const result = await response.json();
             if (result.status !== false) {
                 toast.success('Employee import started');
+                refetch();
             } else {
                 toast.error(result.message || 'Failed to start import');
                 setIsConfirming(false);

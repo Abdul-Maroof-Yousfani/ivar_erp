@@ -18,6 +18,7 @@ export interface DeliveryNoteExportJobData {
   search?: string;
   dateFrom?: string;
   dateTo?: string;
+  allowedLocationIds?: string[];
 }
 
 // ── Colour palette ────────────────────────────────────────────────────────────
@@ -72,7 +73,7 @@ export class DeliveryNoteExportProcessor {
 
   @Process()
   async handleExport(job: Job<DeliveryNoteExportJobData>): Promise<void> {
-    const { jobId, userId, tenantId, tenantDbUrl, warehouseId, status, transferType, search, dateFrom, dateTo } = job.data;
+    const { jobId, userId, tenantId, tenantDbUrl, warehouseId, status, transferType, search, dateFrom, dateTo, allowedLocationIds } = job.data;
 
     this.logger.log(`[DeliveryNoteExport ${jobId}] Starting for user ${userId}`);
 
@@ -85,6 +86,14 @@ export class DeliveryNoteExportProcessor {
     try {
       // ── Build WHERE ────────────────────────────────────────────────────────
       const andClauses: any[] = [];
+      if (allowedLocationIds && allowedLocationIds.length > 0) {
+        andClauses.push({
+          OR: [
+            { fromLocationId: { in: allowedLocationIds } },
+            { toLocationId: { in: allowedLocationIds } },
+          ],
+        });
+      }
       if (search) {
         const t = search.trim();
         andClauses.push({

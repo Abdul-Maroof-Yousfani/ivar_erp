@@ -36,7 +36,7 @@ export class LocationService {
     });
   }
 
-  async list() {
+  async list(allowedLocationIds?: string[]) {
     const items: any = await this.prisma.location.findMany({
       include: {
         pos: {
@@ -49,7 +49,12 @@ export class LocationService {
         }
       },
       orderBy: { createdAt: 'desc' },
-        where: { isDeleted: false }
+      where: {
+        isDeleted: false,
+        ...(allowedLocationIds && allowedLocationIds.length > 0
+          ? { id: { in: allowedLocationIds } }
+          : {}),
+      }
     });
     if (items?.length > 0) {
       for (const item of items) {

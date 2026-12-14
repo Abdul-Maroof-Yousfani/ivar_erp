@@ -143,7 +143,13 @@ export class SalesActivityExportProcessor {
         if (posId.length > 20) where.terminalId = posId;
         else where.posId = posId;
       }
-      if (locationId) where.locationId = locationId;
+      if (locationId) {
+        const locIds = Array.isArray(locationId)
+          ? locationId
+          : String(locationId).split(',').map((s) => s.trim()).filter(Boolean);
+        if (locIds.length === 1) where.locationId = locIds[0];
+        else if (locIds.length > 1) where.locationId = { in: locIds };
+      }
       if (merchantId) where.merchantId = merchantId;
 
       if (paymentMethod) {
@@ -226,6 +232,7 @@ export class SalesActivityExportProcessor {
             sourceOrderId: { not: null },
             voucherType: { in: ['EXCHANGE', 'REFUND', 'CREDIT'] },
             createdAt: ledgerRangeQuery,
+            ...(where.locationId ? { issuedByLocationId: where.locationId } : {}),
           },
           select: { sourceOrderId: true },
         });

@@ -10,6 +10,10 @@ export interface Voucher {
     code: string;
     voucherType: VoucherType;
     faceValue: number;
+    baseValue?: number;
+    bonusPercent?: number;
+    bonusAmount?: number;
+    bonusReason?: string;
     discount?: number;
     description?: string;
     customerId?: string;
@@ -25,6 +29,8 @@ export interface Voucher {
     createdAt: string;
     claims?: any[];
     issuedByLocation?: { id?: string; name: string; code: string } | null;
+    originalLocation?: { id?: string; name: string; code: string } | null;
+    originalOrderNumber?: string;
     redeemedLocation?: string;
     redeemedInvoice?: string;
     invoiceNumber?: string;
@@ -35,6 +41,8 @@ export interface Voucher {
     cardLast4?: string;
     slipNo?: string;
     merchantId?: string;
+    freeShippingOnShopify?: boolean;
+    shopifyFreeShippingCode?: string | null;
     shopifyItems?: { orderId: string; itemName: string; barcode?: string; sku?: string; quantity: number; price: number }[];
 }
 

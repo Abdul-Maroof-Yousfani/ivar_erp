@@ -16,6 +16,10 @@ import { CompanyService } from '../admin/company/company.service';
 import { PosService } from '../master/pos/pos.service';
 import { EncryptionService } from '../common/utils/encryption.service';
 import { PosSessionService } from '../pos-session/pos-session.service';
+import {
+  ALLOWED_LOCATIONS_PREF_KEY,
+  parseAllowedLocationIds,
+} from '../common/utils/location-scope.util';
 import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -1212,6 +1216,12 @@ export class AuthService {
     if (!user) return { status: false, message: 'Identity not found' };
 
     user.permissions = await this.getUserPermissions(userId);
+    const allowedLocPref = Array.isArray(user.preferences)
+      ? user.preferences.find((p: any) => p.key === ALLOWED_LOCATIONS_PREF_KEY)
+      : null;
+    user.allowedLocationIds = user.permissions.includes('*')
+      ? []
+      : parseAllowedLocationIds(allowedLocPref?.value);
 
     // Resolve employee details if prisma is available
     if (this.prisma) {
@@ -1452,9 +1462,19 @@ export class AuthService {
           include: {
             permission: true
           }
-        }
+        },
+        preferences: {
+          where: { key: ALLOWED_LOCATIONS_PREF_KEY },
+          select: { key: true, value: true },
+        },
       },
     })) as any[];
+
+    for (const user of users) {
+      user.allowedLocationIds = parseAllowedLocationIds(
+        user.preferences?.[0]?.value,
+      );
+    }
 
     // If tenant is connected, map employees to users
     if (this.prisma) {
@@ -1635,7 +1655,7 @@ export class AuthService {
 
 
   async updateUser(id: string, data: any) {
-    const { userPermissions, ...userData } = data;
+    const { userPermissions, allowedLocationIds, ...userData } = data;
 
     // Handle roleExpiresAt date parsing if sent as string
     if (userData.roleExpiresAt !== undefined) {
@@ -1662,6 +1682,39 @@ export class AuthService {
             isAllowed: up.isAllowed ?? true,
             expiresAt: up.expiresAt ? new Date(up.expiresAt) : null
           }))
+        });
+      }
+    }
+
+    if (allowedLocationIds !== undefined) {
+      const cleanedIds = Array.isArray(allowedLocationIds)
+        ? [
+            ...new Set(
+              allowedLocationIds
+                .map((x: any) => (typeof x === 'string' ? x.trim() : ''))
+                .filter(Boolean),
+            ),
+          ]
+        : [];
+
+      if (cleanedIds.length > 0) {
+        await this.prismaMaster.userPreference.upsert({
+          where: {
+            userId_key: {
+              userId: id,
+              key: ALLOWED_LOCATIONS_PREF_KEY,
+            },
+          },
+          update: { value: JSON.stringify(cleanedIds) },
+          create: {
+            userId: id,
+            key: ALLOWED_LOCATIONS_PREF_KEY,
+            value: JSON.stringify(cleanedIds),
+          },
+        });
+      } else {
+        await this.prismaMaster.userPreference.deleteMany({
+          where: { userId: id, key: ALLOWED_LOCATIONS_PREF_KEY },
         });
       }
     }

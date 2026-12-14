@@ -321,3 +321,33 @@ export class BulkCreatePolicyAssignmentDto {
   @IsString()
   notes?: string;
 }
+
+export class BulkAssignDefaultPolicyDto {
+  @ApiPropertyOptional({
+    type: [String],
+    description: 'Explicit list of employee IDs to update the default policy for',
+  })
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  employeeIds?: string[];
+
+  @ApiPropertyOptional({
+    description: 'Department ID to update the default policy for all active employees in the department',
+  })
+  @IsOptional()
+  @IsString()
+  departmentId?: string;
+
+  @ApiPropertyOptional({
+    description: 'Optional Sub-Department ID to narrow down department selection',
+  })
+  @IsOptional()
+  @IsString()
+  subDepartmentId?: string;
+
+  @ApiProperty({ example: 'policy-uuid' })
+  @IsNotEmpty()
+  @IsString()
+  workingHoursPolicyId: string;
+}

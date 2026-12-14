@@ -14,6 +14,7 @@ export interface QueueDeliveryNoteExportOptions {
   search?: string;
   dateFrom?: string;
   dateTo?: string;
+  allowedLocationIds?: string[];
 }
 
 @Injectable()
@@ -44,6 +45,7 @@ export class DeliveryNoteExportService {
         search:       opts.search,
         dateFrom:     opts.dateFrom,
         dateTo:       opts.dateTo,
+        allowedLocationIds: opts.allowedLocationIds,
       },
       {
         jobId,

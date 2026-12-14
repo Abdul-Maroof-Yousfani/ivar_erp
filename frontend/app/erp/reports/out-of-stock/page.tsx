@@ -46,9 +46,15 @@ import { getBrands } from "@/lib/actions/brand";
 import { getCategories } from "@/lib/actions/category";
 import { formatCurrency, cn } from "@/lib/utils";
 import { format } from "date-fns";
+import { useAuth } from "@/components/providers/auth-provider";
 
 export default function OutOfStockReportPage() {
   const router = useRouter();
+  const { user, isAdmin } = useAuth();
+  const isLocationRestricted =
+    !isAdmin() &&
+    Array.isArray(user?.allowedLocationIds) &&
+    user.allowedLocationIds.length > 0;
 
   // Filters State
   const [locationId, setLocationId] = useState<string>("all");
@@ -411,30 +417,32 @@ export default function OutOfStockReportPage() {
               </Select>
             </div>
 
-            {/* Warehouse Filter */}
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-muted-foreground">Central Warehouse</label>
-              <Select
-                value={warehouseId}
-                onValueChange={(val) => {
-                  setWarehouseId(val);
-                  if (val !== "all") setLocationId("all");
-                  setCurrentPage(1);
-                }}
-              >
-                <SelectTrigger className="h-9 text-xs">
-                  <SelectValue placeholder="All Warehouses" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">All Warehouses</SelectItem>
-                  {warehousesList.map((wh: any) => (
-                    <SelectItem key={wh.id} value={wh.id}>
-                      {wh.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {/* Warehouse Filter (hidden when outlet-restricted) */}
+            {!isLocationRestricted && (
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-muted-foreground">Central Warehouse</label>
+                <Select
+                  value={warehouseId}
+                  onValueChange={(val) => {
+                    setWarehouseId(val);
+                    if (val !== "all") setLocationId("all");
+                    setCurrentPage(1);
+                  }}
+                >
+                  <SelectTrigger className="h-9 text-xs">
+                    <SelectValue placeholder="All Warehouses" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">All Warehouses</SelectItem>
+                    {warehousesList.map((wh: any) => (
+                      <SelectItem key={wh.id} value={wh.id}>
+                        {wh.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
 
             {/* Brand Filter */}
             <div className="space-y-1.5">

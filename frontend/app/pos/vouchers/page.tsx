@@ -27,7 +27,7 @@ import { Separator } from "@/components/ui/separator";
 import {
     Gift, RefreshCw, CreditCard, Building2, MapPin,
     Plus, Copy, XCircle, CheckCircle2, Ticket, Layers,
-    Download, ChevronDown, Printer, Store,
+    Download, ChevronDown, Printer, Store, Truck,
 } from "lucide-react";
 import { cn, formatCurrency } from "@/lib/utils";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -619,8 +619,17 @@ export default function PosVouchersPage() {
 
         const rows: any[] = [];
         filtered.forEach(v => {
-            const issuedLocStr = v.issuedByLocation
+            const isCrossOutlet = !!(
+                v.originalLocation &&
+                v.issuedByLocation &&
+                v.originalLocation.id !== v.issuedByLocation.id
+            );
+            const issuedLocStr = isCrossOutlet
+                ? `${v.originalLocation!.name} (${v.originalLocation!.code}) [Returned at: ${v.issuedByLocation!.code}]`
+                : v.issuedByLocation
                 ? `${v.issuedByLocation.name} (${v.issuedByLocation.code})`
+                : v.originalLocation
+                ? `${v.originalLocation.name} (${v.originalLocation.code})`
                 : "Global / Head Office";
 
             const redeemedLocStr = v.isRedeemed
@@ -629,7 +638,10 @@ export default function PosVouchersPage() {
                     : "Redeemed")
                 : "-";
 
-            const invoiceStr = v.invoiceNumber && v.invoiceNumber !== "-" ? v.invoiceNumber : "-";
+            const baseInv = v.invoiceNumber && v.invoiceNumber !== "-" ? v.invoiceNumber : "-";
+            const invoiceStr = v.originalOrderNumber && v.originalOrderNumber !== baseInv
+                ? `${baseInv} (Orig: ${v.originalOrderNumber})`
+                : baseInv;
 
             const baseRow = [
                 v.code,
@@ -789,12 +801,27 @@ export default function PosVouchersPage() {
                                         return (
                                             <TableRow key={v.id}>
                                                 <TableCell>
-                                                    <div className="flex items-center gap-2">
-                                                        <span className="font-mono font-bold text-primary">{v.code}</span>
-                                                        <button onClick={() => copyCode(v.code)}
-                                                            className="text-muted-foreground hover:text-foreground transition-colors">
-                                                            <Copy className="w-3 h-3" />
-                                                        </button>
+                                                    <div className="space-y-1">
+                                                        <div className="flex items-center gap-2">
+                                                            <span className="font-mono font-bold text-primary">{v.code}</span>
+                                                            <button onClick={() => copyCode(v.code)}
+                                                                className="text-muted-foreground hover:text-foreground transition-colors">
+                                                                <Copy className="w-3 h-3" />
+                                                            </button>
+                                                        </div>
+                                                        {v.freeShippingOnShopify && v.shopifyFreeShippingCode && (
+                                                            <div className="flex items-center gap-1.5">
+                                                                <Badge variant="outline" className="text-[9px] px-1.5 py-0 h-4 bg-emerald-50 text-emerald-700 border-emerald-200 gap-1">
+                                                                    <Truck className="w-2.5 h-2.5" />
+                                                                    FS: <span className="font-mono font-semibold">{v.shopifyFreeShippingCode}</span>
+                                                                </Badge>
+                                                                <button onClick={() => copyCode(v.shopifyFreeShippingCode!)}
+                                                                    className="text-muted-foreground hover:text-foreground transition-colors"
+                                                                    title="Copy Free Shipping code">
+                                                                    <Copy className="w-2.5 h-2.5" />
+                                                                </button>
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </TableCell>
                                                 <TableCell>
@@ -809,6 +836,11 @@ export default function PosVouchersPage() {
                                                             <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold bg-muted px-2 py-0.5 rounded border border-border">
                                                                 {v.invoiceNumber}
                                                             </span>
+                                                            {v.originalOrderNumber && v.originalOrderNumber !== v.invoiceNumber && (
+                                                                <div className="text-[10px] text-muted-foreground font-mono">
+                                                                    Orig: {v.originalOrderNumber}
+                                                                </div>
+                                                            )}
                                                             {v.voucherType === "SHOPIFY" && (
                                                                 <div className="text-[10px] text-muted-foreground">Shopify Order</div>
                                                             )}
@@ -818,10 +850,22 @@ export default function PosVouchersPage() {
                                                     )}
                                                 </TableCell>
                                                 <TableCell className="text-sm">
-                                                    {v.issuedByLocation ? (
+                                                    {v.originalLocation && v.issuedByLocation && v.originalLocation.id !== v.issuedByLocation.id ? (
+                                                        <div className="space-y-0.5">
+                                                            <div className="font-semibold text-foreground truncate max-w-44">{v.originalLocation.name}</div>
+                                                            <div className="text-[10px] text-muted-foreground font-mono">
+                                                                {v.originalLocation.code} <span className="text-amber-600 font-semibold">(Returned at: {v.issuedByLocation.code})</span>
+                                                            </div>
+                                                        </div>
+                                                    ) : v.issuedByLocation ? (
                                                         <div className="space-y-0.5">
                                                             <div className="font-semibold text-foreground truncate max-w-40">{v.issuedByLocation.name}</div>
                                                             <div className="text-[10px] text-muted-foreground font-mono">{v.issuedByLocation.code}</div>
+                                                        </div>
+                                                    ) : v.originalLocation ? (
+                                                        <div className="space-y-0.5">
+                                                            <div className="font-semibold text-foreground truncate max-w-40">{v.originalLocation.name}</div>
+                                                            <div className="text-[10px] text-muted-foreground font-mono">{v.originalLocation.code}</div>
                                                         </div>
                                                     ) : (
                                                         <span className="text-muted-foreground italic text-xs">Global / Head Office</span>

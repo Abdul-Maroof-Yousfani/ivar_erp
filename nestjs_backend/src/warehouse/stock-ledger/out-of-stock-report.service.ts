@@ -10,6 +10,8 @@ import { UploadService } from '../../upload/upload.service';
 export interface OutOfStockReportFilterOptions {
   locationId?: string;
   warehouseId?: string;
+  allowedLocationIds?: string[];
+  excludeWarehouses?: boolean;
   brandIds?: string[];
   categoryIds?: string[];
   divisionIds?: string[];
@@ -43,6 +45,8 @@ export class OutOfStockReportService {
     const {
       locationId,
       warehouseId,
+      allowedLocationIds,
+      excludeWarehouses,
       brandIds = [],
       categoryIds = [],
       divisionIds = [],
@@ -119,15 +123,21 @@ export class OutOfStockReportService {
     const itemMap = new Map(items.map((i) => [i.id, i]));
 
     // Fetch all locations and warehouses for reference
+    const hasAllowedLocScope = Boolean(allowedLocationIds && allowedLocationIds.length > 0);
     const [allLocations, allWarehouses] = await Promise.all([
       this.prisma.location.findMany({
-        where: { isDeleted: false },
+        where: {
+          isDeleted: false,
+          ...(hasAllowedLocScope ? { id: { in: allowedLocationIds } } : {}),
+        },
         select: { id: true, name: true, code: true, shortCode: true },
       }),
-      this.prisma.warehouse.findMany({
-        where: { isDeleted: false },
-        select: { id: true, name: true, code: true, type: true },
-      }),
+      excludeWarehouses
+        ? Promise.resolve([] as Array<{ id: string; name: string; code: string; type: string }>)
+        : this.prisma.warehouse.findMany({
+            where: { isDeleted: false },
+            select: { id: true, name: true, code: true, type: true },
+          }),
     ]);
 
     const locationMap = new Map(allLocations.map((l) => [l.id, l]));
@@ -140,13 +150,18 @@ export class OutOfStockReportService {
 
     // 2. Fetch Stock Balances from StockLedger
     const isSingleLocation = !!(locationId && locationId !== 'all');
-    const isSingleWarehouse = !!(warehouseId && warehouseId !== 'all');
+    const isSingleWarehouse = !excludeWarehouses && !!(warehouseId && warehouseId !== 'all');
 
     // Aggregate stock ledger by itemId and locationId / warehouseId
     const stockGroupBy = await this.prisma.stockLedger.groupBy({
       by: ['itemId', 'locationId', 'warehouseId'],
       where: {
         itemId: { in: itemIds },
+        ...(hasAllowedLocScope
+          ? { locationId: { in: allowedLocationIds } }
+          : excludeWarehouses
+          ? { locationId: { not: null } }
+          : {}),
       },
       _sum: { qty: true },
     });
@@ -184,7 +199,11 @@ export class OutOfStockReportService {
         itemId: { in: itemIds },
         transferRequest: {
           status: { in: ['IN_TRANSIT', 'DISPATCHED', 'PENDING_RECEIPT', 'APPROVED'] },
-          ...(isSingleLocation ? { toLocationId: locationId } : {}),
+          ...(isSingleLocation
+            ? { toLocationId: locationId }
+            : hasAllowedLocScope
+            ? { toLocationId: { in: allowedLocationIds } }
+            : {}),
           ...(isSingleWarehouse ? { toWarehouseId: warehouseId } : {}),
         },
       },
@@ -235,7 +254,11 @@ export class OutOfStockReportService {
         salesOrder: {
           createdAt: { gte: thirtyDaysAgo },
           status: { notIn: ['hold', 'hold_expired', 'hold_cancelled', 'draft'] },
-          ...(isSingleLocation ? { locationId: locationId } : {}),
+          ...(isSingleLocation
+            ? { locationId: locationId }
+            : hasAllowedLocScope
+            ? { locationId: { in: allowedLocationIds } }
+            : {}),
         },
       },
       select: {
@@ -483,6 +506,8 @@ export class OutOfStockReportService {
         tenantDbUrl,
         locationId: opts.locationId,
         warehouseId: opts.warehouseId,
+        allowedLocationIds: opts.allowedLocationIds,
+        excludeWarehouses: opts.excludeWarehouses,
         brandIds: opts.brandIds,
         categoryIds: opts.categoryIds,
         divisionIds: opts.divisionIds,

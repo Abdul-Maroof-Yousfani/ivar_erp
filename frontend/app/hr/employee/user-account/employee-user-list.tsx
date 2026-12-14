@@ -17,7 +17,9 @@ import { Loader2 } from "lucide-react";
 import type { Employee } from "@/lib/actions/employee";
 import type { Role } from "@/lib/actions/roles";
 import type { User } from "@/lib/actions/users";
+import type { Location } from "@/lib/actions/location";
 import { updateUserRole, createUser, resetUserPassword, updateUserPermissionsAndRoleExpiry } from "@/lib/actions/users";
+import { MultiSelect } from "@/components/ui/multi-select";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
@@ -27,7 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import { MoreHorizontal, LayoutDashboard, KeyRound, ShieldAlert, ShieldCheck, ShieldX, Search, Calendar, Clock, FolderOpen, Shield, AlertCircle } from "lucide-react";
+import { MoreHorizontal, LayoutDashboard, KeyRound, ShieldAlert, ShieldCheck, ShieldX, Search, Calendar, Clock, FolderOpen, Shield, AlertCircle, Store } from "lucide-react";
 import Link from "next/link";
 import { ManagerVerificationDialog } from "@/components/auth/manager-verification-dialog";
 import {
@@ -60,6 +62,7 @@ interface Props {
   users: User[];
   roles: Role[];
   allPermissions: any[];
+  locations?: Location[];
   userPermissions: string[];
   userRole?: string | null;
 }
@@ -69,6 +72,7 @@ export function EmployeeUserList({
   users,
   roles,
   allPermissions,
+  locations = [],
   userPermissions,
   userRole,
 }: Props) {
@@ -92,6 +96,7 @@ export function EmployeeUserList({
   const [permissionsDialogOpen, setPermissionsDialogOpen] = useState(false);
   const [permissionsTargetRow, setPermissionsTargetRow] = useState<Row | null>(null);
   const [targetUserRoleExpiresAt, setTargetUserRoleExpiresAt] = useState<string>("");
+  const [allowedLocationIds, setAllowedLocationIds] = useState<string[]>([]);
   const [overrides, setOverrides] = useState<Record<string, { isAllowed: boolean; expiresAt: string }>>({});
   const [searchTerm, setSearchTerm] = useState("");
   const [isSavingPermissions, startSavingPermissionsTransition] = useTransition();
@@ -291,6 +296,7 @@ export function EmployeeUserList({
       });
     }
     setOverrides(initialOverrides);
+    setAllowedLocationIds(Array.isArray(matchedUser.allowedLocationIds) ? matchedUser.allowedLocationIds : []);
     setSearchTerm("");
     setPermissionsDialogOpen(true);
   };
@@ -311,7 +317,8 @@ export function EmployeeUserList({
         permissionsTargetRow.userId!,
         permissionsTargetRow.roleId,
         roleExpiryDate,
-        formattedOverrides
+        formattedOverrides,
+        allowedLocationIds
       );
 
       if (result.status) {
@@ -756,6 +763,43 @@ export function EmployeeUserList({
                   </div>
                 </div>
               </div>
+            </div>
+
+            {/* Allowed Outlets / Locations Restriction */}
+            <div className="rounded-2xl border border-violet-500/10 bg-gradient-to-r from-violet-500/5 to-fuchsia-500/5 p-5 shadow-inner hover:border-violet-500/20 transition-all duration-300 space-y-3">
+              <div className="flex items-center justify-between border-b border-violet-500/10 pb-2">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-violet-600 dark:text-violet-400 flex items-center gap-2">
+                  <Store className="h-4 w-4 text-violet-500" />
+                  Allowed Outlets / Locations
+                </h4>
+                <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                  allowedLocationIds.length > 0
+                    ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
+                    : "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                }`}>
+                  {allowedLocationIds.length > 0
+                    ? `${allowedLocationIds.length} Outlet${allowedLocationIds.length > 1 ? "s" : ""} Selected`
+                    : "All Outlets & Warehouses"}
+                </span>
+              </div>
+
+              <MultiSelect
+                options={locations.map((loc) => ({
+                  value: loc.id,
+                  label: loc.shortCode ? `${loc.name} (${loc.shortCode})` : loc.name,
+                  description: loc.code ? `Code: ${loc.code}` : undefined,
+                }))}
+                value={allowedLocationIds}
+                onValueChange={setAllowedLocationIds}
+                placeholder="All Outlets (Unrestricted)"
+                searchPlaceholder="Search outlets..."
+                emptyMessage="No outlets found"
+                disabled={isSavingPermissions}
+              />
+
+              <p className="text-[11px] text-muted-foreground leading-relaxed">
+                Leave empty to allow all outlets &amp; warehouses. Select specific outlets to restrict reports &amp; delivery notes to ONLY those outlets (warehouses hidden).
+              </p>
             </div>
 
             {/* Permission Overrides */}

@@ -95,6 +95,13 @@ model SalesOrder {
   fbrQrCode             String?             @map("fbr_qr_code") @db.Text
   fbrStatus             String              @default("PENDING") @map("fbr_status")
   isGiftReceipt         Boolean             @default(false) @map("is_gift_receipt")
+  isRedFlagged          Boolean             @default(false) @map("is_red_flagged")
+  redFlagReason         String?             @map("red_flag_reason")
+  expectedItemCount     Int?                @map("expected_item_count")
+  expectedTotalQty      Int?                @map("expected_total_qty")
+  courierifySnapshot    Json?               @map("courierify_snapshot")
+  redFlagResolvedAt     DateTime?           @map("red_flag_resolved_at")
+  redFlagResolvedById   String?             @map("red_flag_resolved_by_id")
   createdAt             DateTime            @default(now()) @map("created_at")
   updatedAt             DateTime            @updatedAt @map("updated_at")
   items                 SalesOrderItem[]
@@ -115,6 +122,7 @@ model SalesOrder {
   @@index([status])
   @@index([orderNumber])
   @@index([referenceNumber])
+  @@index([isRedFlagged])
   @@map("sales_orders")
 }
 
@@ -294,9 +302,19 @@ model Voucher {
   discount         Decimal   @default(0) @map("discount") @db.Decimal(15, 2)
   /// Running remaining balance — starts at faceValue, reduced on each partial redemption
   remainingBalance Decimal   @default(0) @map("remaining_balance") @db.Decimal(15, 2)
+  /// Original base return value before any added percentage bonus (null for non-bonus vouchers)
+  baseValue         Decimal? @map("base_value") @db.Decimal(15, 2)
+  /// Extra percentage added on return/exchange voucher issuance (e.g. website promo size exchange)
+  bonusPercent      Decimal  @default(0) @map("bonus_percent") @db.Decimal(5, 2)
+  /// Monetary amount of the added bonus percentage
+  bonusAmount       Decimal  @default(0) @map("bonus_amount") @db.Decimal(15, 2)
+  /// Optional reason/note for adding voucher bonus percentage
+  bonusReason       String?  @map("bonus_reason")
+  /// Manager user ID who approved the voucher bonus percentage
+  bonusApprovedById String?  @map("bonus_approved_by_id")
 
   // Shopify sync fields
-  /// Shopify PriceRule ID (used to manage/delete the discount rule)
+  /// Shopify PriceRule ID (or GraphQL DiscountCodeNode GID)
   shopifyPriceRuleId String?   @map("shopify_price_rule_id")
   /// Shopify DiscountCode object ID
   shopifyDiscountId  String?   @map("shopify_discount_id")
@@ -304,6 +322,12 @@ model Voucher {
   shopifySyncStatus  String?   @default("PENDING") @map("shopify_sync_status")
   /// When was this voucher last synced to Shopify
   shopifySyncedAt    DateTime? @map("shopify_synced_at")
+  /// Whether this voucher includes a paired Free Shipping code on Shopify (OMS-IV returns)
+  freeShippingOnShopify     Boolean @default(false) @map("free_shipping_on_shopify")
+  /// Paired Shopify Free Shipping discount code (e.g. FS-EXC-XXXXXX)
+  shopifyFreeShippingCode   String? @map("shopify_free_shipping_code")
+  /// Shopify GraphQL DiscountCodeNode GID for the paired Free Shipping code
+  shopifyFreeShippingRuleId String? @map("shopify_free_shipping_rule_id")
 
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
@@ -323,6 +347,7 @@ model Voucher {
   shopifyItems ShopifyVoucherDetailTemp[]
 
   @@index([code])
+  @@index([shopifyFreeShippingCode])
   @@index([customerId])
   @@index([issuedByLocationId])
   @@index([voucherType])
@@ -428,6 +453,9 @@ model PosReturn {
   grandTotal          Decimal         @default(0) @map("grand_total") @db.Decimal(15, 2) // Net refund / credit value
   refundMode          String?         @map("refund_mode") // VOUCHER | CASH | CARD
   voucherCode         String?         @map("voucher_code")
+  voucherBonusPercent Decimal         @default(0) @map("voucher_bonus_percent") @db.Decimal(5, 2)
+  voucherBonusAmount  Decimal         @default(0) @map("voucher_bonus_amount") @db.Decimal(15, 2)
+  voucherFaceValue    Decimal?        @map("voucher_face_value") @db.Decimal(15, 2)
   fbrCreditNoteNumber String?         @map("fbr_credit_note_number")
   fbrStatus           String          @default("PENDING") @map("fbr_status")
   reason              String?

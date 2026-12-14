@@ -401,8 +401,18 @@ export class TransferRequestService {
     search?: string,
     dateFrom?: string,
     dateTo?: string,
+    allowedLocationIds?: string[],
   ) {
     const andClauses: any[] = [];
+
+    if (allowedLocationIds && allowedLocationIds.length > 0) {
+      andClauses.push({
+        OR: [
+          { fromLocationId: { in: allowedLocationIds } },
+          { toLocationId: { in: allowedLocationIds } },
+        ],
+      });
+    }
 
     if (id) {
       andClauses.push({ id });

@@ -12,6 +12,7 @@ export interface User {
   isDashboardEnabled?: boolean;
   roleId?: string;
   roleExpiresAt?: string | null;
+  allowedLocationIds?: string[];
   role?: {
     id: string;
     name: string;
@@ -152,7 +153,8 @@ export async function updateUserPermissionsAndRoleExpiry(
   userId: string,
   roleId: string | null,
   roleExpiresAt: string | null,
-  userPermissions: { permissionId: string; isAllowed: boolean; expiresAt: string | null }[]
+  userPermissions: { permissionId: string; isAllowed: boolean; expiresAt: string | null }[],
+  allowedLocationIds?: string[]
 ) {
   try {
     const res = await authFetch(`/auth/users/update`, {
@@ -162,7 +164,8 @@ export async function updateUserPermissionsAndRoleExpiry(
         data: {
           roleId,
           roleExpiresAt,
-          userPermissions
+          userPermissions,
+          ...(allowedLocationIds !== undefined ? { allowedLocationIds } : {})
         }
       }),
     });

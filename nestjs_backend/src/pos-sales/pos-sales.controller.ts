@@ -24,10 +24,12 @@ import { VoucherRegisterExportService } from './voucher-register-export.service'
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { PosSalesService } from './pos-sales.service';
 import { CreatePosSalesOrderDto } from './dto/create-sales-order.dto';
+import { ReconcileOmsOrderDto } from './dto/reconcile-oms-order.dto';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../common/guards/permissions.guard';
 import { Permissions } from '../common/decorators/permissions.decorator';
 import { CustomerService } from '../sales/customer/customer.service';
+import { resolveScopedLocations } from '../common/utils/location-scope.util';
 import {
   CreateCustomerDto,
   UpdateCustomerDto,
@@ -124,7 +126,11 @@ export class PosSalesController {
   // ─── Item lookup for POS (search by barcode, SKU, description) ────
   @Get('lookup')
   @ApiOperation({ summary: 'Search items for POS by barcode/SKU/name' })
-  async lookupItem(@Query('q') query: string, @Req() req: any) {
+  async lookupItem(
+    @Query('q') query: string,
+    @Req() req: any,
+    @Query('includeAll') includeAll?: string,
+  ) {
     const locationId =
       req.user?.locationId || this.extractLocationFromCookie(req);
     if (!locationId) {
@@ -132,7 +138,11 @@ export class PosSalesController {
         'Location context is required for POS search',
       );
     }
-    return this.posSalesService.lookupItem(query, locationId);
+    return this.posSalesService.lookupItem(
+      query,
+      locationId,
+      includeAll === 'true' || includeAll === '1',
+    );
   }
 
   // ─── Barcode scan — exact match, single item ──────────────────────
@@ -216,12 +226,18 @@ export class PosSalesController {
     @Query('search') search?: string,
     @Query('merchantId') merchantId?: string,
     @Query('paymentMethod') paymentMethod?: string,
+    @Query('redFlaggedOnly') redFlaggedOnly?: string,
   ) {
     // Determine effective filtering context from query, user session, or terminal cookie
+    const scope = resolveScopedLocations(req, locationId);
     let effectivePosId = posId;
-    let effectiveLocationId: string | undefined = locationId;
+    let effectiveLocationId: string | string[] | undefined = scope.isRestricted
+      ? (scope.effectiveLocationIds?.length === 1
+          ? scope.effectiveLocationIds[0]
+          : scope.effectiveLocationIds)
+      : locationId;
 
-    if (!effectiveLocationId) {
+    if (!scope.isRestricted && !effectiveLocationId) {
       // 1. Context from logged-in user
       if (req.user?.isPosUser || req.user?.isTerminal) {
         if (!effectivePosId && !search) effectivePosId = req.user.posId || req.user.terminalId;
@@ -249,7 +265,14 @@ export class PosSalesController {
       limit ? Number(limit) : 20,
       effectivePosId,
       status,
-      { startDate, endDate, search, merchantId, paymentMethod },
+      {
+        startDate,
+        endDate,
+        search,
+        merchantId,
+        paymentMethod,
+        redFlaggedOnly: redFlaggedOnly === 'true' || redFlaggedOnly === '1',
+      },
       effectiveLocationId,
     );
   }
@@ -437,7 +460,7 @@ export class PosSalesController {
 
     // ─── List sales activities (Activity Log) ─────────────────────────
     @Get('activities')
-    @Permissions('pos.sales.history.view')
+    @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
     @ApiOperation({ summary: 'List sales activities (sales, returns, refunds, claims)' })
     async listActivities(
         @Req() req: any,
@@ -453,21 +476,21 @@ export class PosSalesController {
         @Query('paymentMethod') paymentMethod?: string,
     ) {
         // Determine effective filtering context
+        const scope = resolveScopedLocations(req, locationId);
         let effectivePosId = posId;
         // Parse locationId — may be a single ID or comma-separated list of IDs
         let effectiveLocationId: string | undefined = undefined;
         let effectiveLocationIds: string[] | undefined = undefined;
 
-        if (locationId) {
-            const ids = locationId.split(',').map(id => id.trim()).filter(Boolean);
-            if (ids.length === 1) {
-                effectiveLocationId = ids[0];
-            } else if (ids.length > 1) {
-                effectiveLocationIds = ids;
+        if (scope.effectiveLocationIds && scope.effectiveLocationIds.length > 0) {
+            if (scope.effectiveLocationIds.length === 1) {
+                effectiveLocationId = scope.effectiveLocationIds[0];
+            } else {
+                effectiveLocationIds = scope.effectiveLocationIds;
             }
         }
 
-        if (!effectiveLocationId && !effectiveLocationIds) {
+        if (!scope.isRestricted && !effectiveLocationId && !effectiveLocationIds) {
             // 1. Context from logged-in user
             if (req.user?.isPosUser || req.user?.isTerminal) {
                 if (!effectivePosId && !search) effectivePosId = req.user.posId || req.user.terminalId;
@@ -518,6 +541,30 @@ export class PosSalesController {
         return this.posSalesService.getReturnDetails(id, type);
     }
 
+    // ─── Get live Shopify/Courierify reference for OMS reconciliation ──
+    @Get('orders/:id/shopify-reference')
+    @Permissions('pos.sales.history.view', 'pos.sales.oms.reconcile')
+    @ApiOperation({ summary: 'Fetch live Shopify order lines with barcodes for OMS reconciliation' })
+    async getOmsShopifyReference(@Param('id') id: string) {
+        return this.posSalesService.getOmsShopifyReference(id);
+    }
+
+    // ─── Edit & reconcile OMS order items + linked TR/STN ─────────────
+    @Patch('orders/:id/reconcile-oms')
+    @Permissions('pos.sales.oms.reconcile', 'pos.sales.history.update-tender', 'pos.sale.create')
+    @ApiOperation({ summary: 'Reconcile OMS order items, clear red flag, and update linked TR/STN' })
+    async reconcileOmsOrder(
+        @Param('id') id: string,
+        @Body() dto: ReconcileOmsOrderDto,
+        @Req() req: any,
+    ) {
+        return this.posSalesService.reconcileOmsOrder(id, dto, {
+            userId: req.user?.id,
+            ipAddress: req.ip,
+            userAgent: req.headers?.['user-agent'],
+        });
+    }
+
     // ─── List hold orders ─────────────────────────────────────────────
     // IMPORTANT: Must be BEFORE @Get('orders/:id') — otherwise 'holds' is matched as :id
     @Get('orders/holds')
@@ -546,7 +593,18 @@ export class PosSalesController {
     @ApiOperation({ summary: 'Process a partial or full return for a sales order' })
     async returnOrder(
         @Param('id') id: string,
-        @Body() body: { items: { orderItemId: string; itemId: string; quantity: number }[]; reason?: string; returnLocationId?: string; locationId?: string },
+        @Body() body: {
+            items: { orderItemId: string; itemId: string; quantity: number }[];
+            reason?: string;
+            returnLocationId?: string;
+            locationId?: string;
+            freeShippingOnShopify?: boolean;
+            voucherBonusType?: 'pct' | 'flat';
+            voucherBonusPercent?: number;
+            voucherBonusAmount?: number;
+            bonusReason?: string;
+            managerUserId?: string;
+        },
         @Req() req: any,
     ) {
         const returnLocationId = body.returnLocationId || body.locationId || req.user?.locationId || req.headers?.['x-location-id'] || req.headers?.['location-id'];
@@ -555,7 +613,21 @@ export class PosSalesController {
             ipAddress: req.ip,
             userAgent: req.headers['user-agent'],
         };
-        return this.posSalesService.returnItems(id, body.items, body.reason, returnLocationId, ctx);
+        return this.posSalesService.returnItems(
+            id,
+            body.items,
+            body.reason,
+            returnLocationId,
+            ctx,
+            body.freeShippingOnShopify,
+            {
+                bonusType: body.voucherBonusType,
+                bonusPercent: body.voucherBonusPercent,
+                bonusAmount: body.voucherBonusAmount,
+                bonusReason: body.bonusReason,
+                managerUserId: body.managerUserId,
+            },
+        );
     }
 
     // ─── Exchange items ───────────────────────────────────────────────

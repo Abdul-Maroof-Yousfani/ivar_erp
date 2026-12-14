@@ -367,7 +367,15 @@ export class EmployeeUploadProcessor {
             return isNaN(d.getTime()) ? null : d;
         }
         const parsed = new Date(str);
-        return isNaN(parsed.getTime()) ? null : parsed;
+        if (isNaN(parsed.getTime())) return null;
+
+        // Date-only strings with month names (e.g. "01-Dec-2026") parse in local timezone;
+        // normalize to UTC midnight so they never shift 1 day back when stored in Postgres.
+        const hasTimeOrZone = /\d{1,2}:\d{2}|GMT|UTC|Z$/i.test(str);
+        if (!hasTimeOrZone && !/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+            return new Date(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
+        }
+        return parsed;
     }
 
     private parseYesNo(val: any): boolean | undefined {

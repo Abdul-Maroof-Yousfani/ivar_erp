@@ -716,8 +716,25 @@ export class PosSessionService {
       amount: number;
       from: string;
       createdBranch?: string;
+      physicalBranch?: string;
       redeemedBranch?: string;
     }> = [];
+
+    // Pre-fetch source order locations for redeemed EXCHANGE/REFUND vouchers
+    const sessionRedeemedSourceIds = orders
+      .flatMap((o) => o.voucherRedemptions?.map((r) => r.voucher) ?? [])
+      .filter((v) => (v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND') && !!v.sourceOrderId)
+      .map((v) => v.sourceOrderId!);
+    const sessionSourceOrderLocMap = new Map<string, string>();
+    if (sessionRedeemedSourceIds.length > 0) {
+      const srcOrders = await this.prisma.salesOrder.findMany({
+        where: { id: { in: Array.from(new Set(sessionRedeemedSourceIds)) } },
+        select: { id: true, locationId: true },
+      });
+      for (const so of srcOrders) {
+        if (so.id && so.locationId) sessionSourceOrderLocMap.set(so.id, so.locationId);
+      }
+    }
 
     // Receivables On Credit
     let totalCreditAmount = 0;
@@ -870,10 +887,20 @@ export class PosSessionService {
 
           totalVouchersReceivedAmt += amountToUse;
 
+          const isExchOrRef = v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND';
+          const origLocId = isExchOrRef && v.sourceOrderId
+            ? (sessionSourceOrderLocMap.get(v.sourceOrderId) || v.issuedByLocationId)
+            : v.issuedByLocationId;
+          const origName = locationMap.get(origLocId || '') || '-';
+          const physName = locationMap.get(v.issuedByLocationId || '') || undefined;
+
           redeemedVouchersList.push({
             type,
             amount: amountToUse,
             from: v.code,
+            createdBranch: origName,
+            physicalBranch: (isExchOrRef && physName && physName !== origName) ? physName : undefined,
+            redeemedBranch: locationMap.get(order.locationId || '') || '-',
           });
         }
       }
@@ -904,6 +931,8 @@ export class PosSessionService {
     const exchangeAndClaims: Array<{
       type: string;
       amount: number;
+      baseAmount: number;
+      bonusAmount: number;
       from: string;
       createdBranch?: string;
       redeemedBranch?: string;
@@ -936,6 +965,7 @@ export class PosSessionService {
     let cashGiftVouchersAmt = 0;
     let cardGiftVouchersAmt = 0;
     let totalGiftVoucherDiscount = 0;
+    let totalExchangeVoucherBonus = 0;
     let unusedBalanceVouchersTotal = 0;
 
     for (const v of issuedVouchers) {
@@ -950,9 +980,17 @@ export class PosSessionService {
           v.claims && v.claims.length > 0
             ? 'Claim Vouchers'
             : 'Exchange Vouchers';
+        const bonusAmt = Number((v as any).bonusAmount ?? 0);
+        const baseAmt =
+          (v as any).baseValue != null
+            ? Number((v as any).baseValue)
+            : Math.max(0, faceValue - bonusAmt);
+        totalExchangeVoucherBonus += bonusAmt;
         exchangeAndClaims.push({
           type,
           amount: faceValue,
+          baseAmount: baseAmt,
+          bonusAmount: bonusAmt,
           from: v.code,
         });
       } else if (v.voucherType === 'CREDIT') {
@@ -1135,7 +1173,7 @@ export class PosSessionService {
       refundVouchers.reduce((sum, v) => sum + v.amount, 0);
 
     const returnAmount =
-      exchangeAndClaims.reduce((sum, v) => sum + v.amount, 0) +
+      exchangeAndClaims.reduce((sum, v) => sum + (v.baseAmount ?? v.amount), 0) +
       refundVouchers.reduce((sum, v) => sum + v.amount, 0);
       
     const creditVouchersTotal = creditVouchers.reduce(
@@ -1327,6 +1365,7 @@ export class PosSessionService {
         giftVouchers,
         refundVouchers,
         totalGiftVoucherDiscount,
+        totalExchangeVoucherBonus,
         unusedBalanceVouchersTotal,
       },
       fbrCharges,
@@ -1397,10 +1436,21 @@ export class PosSessionService {
       // ── Batch-fetch source order locations for EXCHANGE/REFUND vouchers (traceability) ──
       // When BC1-KHI (Bukhari) issues an exchange voucher for a Sharfabad order,
       // "Issue from" in the report should show SFD2-KHI (original sale outlet), not BC1-KHI.
-      const exchangeRefundSourceOrderIds = issuedVouchers
+      const redeemedExchangeRefundSourceOrderIds = orders
+        .flatMap((o) => o.voucherRedemptions?.map((r) => r.voucher) ?? [])
         .filter((v) => v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND')
         .map((v) => v.sourceOrderId)
         .filter((id): id is string => !!id);
+
+      const exchangeRefundSourceOrderIds = Array.from(
+        new Set([
+          ...issuedVouchers
+            .filter((v) => v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND')
+            .map((v) => v.sourceOrderId)
+            .filter((id): id is string => !!id),
+          ...redeemedExchangeRefundSourceOrderIds,
+        ]),
+      );
 
       const sourceOrderLocationMap = new Map<string, string>();
       if (exchangeRefundSourceOrderIds.length > 0) {
@@ -1421,12 +1471,18 @@ export class PosSessionService {
       // Per Option A logic: since Sales Return is attributed to the original sale outlet,
       // the Exchange/Refund vouchers from that return also belong to the original outlet.
       let crossOutletReturnVouchers: typeof issuedVouchers = [];
-      if (targetLocWhere) {
+      const targetLocList: string[] | null =
+        typeof targetLocWhere === 'string'
+          ? [targetLocWhere]
+          : Array.isArray(targetLocWhere?.in)
+          ? targetLocWhere.in
+          : null;
+      if (targetLocList && targetLocList.length > 0) {
         const crossOutletCandidates = await this.prisma.voucher.findMany({
           where: {
             createdAt: timeFilter,
             voucherType: { in: ['EXCHANGE', 'REFUND'] },
-            issuedByLocationId: { not: targetLocWhere },
+            issuedByLocationId: { notIn: targetLocList },
             sourceOrderId: { not: null },
           },
           include: {
@@ -1496,6 +1552,7 @@ export class PosSessionService {
         amount: number;
         from: string;
         createdBranch?: string;
+        physicalBranch?: string;
         redeemedBranch?: string;
       }> = [];
 
@@ -1644,11 +1701,19 @@ export class PosSessionService {
 
             totalVouchersReceivedAmt += amountToUse;
 
+            const isExchOrRef = v.voucherType === 'EXCHANGE' || v.voucherType === 'REFUND';
+            const origLocId = (isExchOrRef && v.sourceOrderId)
+              ? (sourceOrderLocationMap.get(v.sourceOrderId) || v.issuedByLocationId)
+              : v.issuedByLocationId;
+            const origName = locationMap.get(origLocId || '') || '-';
+            const physName = locationMap.get(v.issuedByLocationId || '') || undefined;
+
             redeemedVouchersList.push({
               type,
               amount: amountToUse,
               from: v.code,
-              createdBranch: locationMap.get(v.issuedByLocationId || '') || '-',
+              createdBranch: origName,
+              physicalBranch: (isExchOrRef && physName && physName !== origName) ? physName : undefined,
               redeemedBranch: locationMap.get(order.locationId || '') || '-',
             });
           }
@@ -1678,6 +1743,8 @@ export class PosSessionService {
       const exchangeAndClaims: Array<{
         type: string;
         amount: number;
+        baseAmount?: number;
+        bonusAmount?: number;
         from: string;
         createdBranch?: string;
         physicalBranch?: string;
@@ -1713,6 +1780,7 @@ export class PosSessionService {
       let cashGiftVouchersAmt = 0;
       let cardGiftVouchersAmt = 0;
       let totalGiftVoucherDiscount = 0;
+      let totalExchangeVoucherBonus = 0;
       let unusedBalanceVouchersTotal = 0;
 
       for (const v of issuedVouchers) {
@@ -1728,13 +1796,19 @@ export class PosSessionService {
           const sourceOrderLocId = v.sourceOrderId
             ? sourceOrderLocationMap.get(v.sourceOrderId)
             : undefined;
-          if (targetLocWhere && sourceOrderLocId && sourceOrderLocId !== targetLocWhere) {
+          if (targetLocList && sourceOrderLocId && !targetLocList.includes(sourceOrderLocId)) {
             continue;
           }
           const type =
             v.claims && v.claims.length > 0
               ? 'Claim Vouchers'
               : 'Exchange Vouchers';
+          const bonusAmt = Number((v as any).bonusAmount ?? 0);
+          const baseAmt =
+            (v as any).baseValue != null
+              ? Number((v as any).baseValue)
+              : Math.max(0, faceValue - bonusAmt);
+          totalExchangeVoucherBonus += bonusAmt;
           // "Issue from" = original sale outlet (traceability)
           // e.g. EXC-PWYEXZ issued at Bukhari for a Sharfabad order → shows SFD2-KHI
           const originalSaleLocId = v.sourceOrderId
@@ -1745,6 +1819,8 @@ export class PosSessionService {
           exchangeAndClaims.push({
             type,
             amount: faceValue,
+            baseAmount: baseAmt,
+            bonusAmount: bonusAmt,
             from: v.code,
             createdBranch: origName,
             physicalBranch: (physName && physName !== origName) ? physName : undefined,
@@ -1770,7 +1846,7 @@ export class PosSessionService {
           const sourceOrderLocId = v.sourceOrderId
             ? sourceOrderLocationMap.get(v.sourceOrderId)
             : undefined;
-          if (targetLocWhere && sourceOrderLocId && sourceOrderLocId !== targetLocWhere) {
+          if (targetLocList && sourceOrderLocId && !targetLocList.includes(sourceOrderLocId)) {
             continue;
           }
           // "Issue from" = original sale outlet (traceability)
@@ -1887,9 +1963,17 @@ export class PosSessionService {
         if (v.voucherType === 'EXCHANGE') {
           const type =
             v.claims && v.claims.length > 0 ? 'Claim Vouchers' : 'Exchange Vouchers';
+          const bonusAmt = Number((v as any).bonusAmount ?? 0);
+          const baseAmt =
+            (v as any).baseValue != null
+              ? Number((v as any).baseValue)
+              : Math.max(0, faceValue - bonusAmt);
+          totalExchangeVoucherBonus += bonusAmt;
           exchangeAndClaims.push({
             type,
             amount: faceValue,
+            baseAmount: baseAmt,
+            bonusAmount: bonusAmt,
             from: v.code,
             createdBranch: originalOutletName,
             physicalBranch: physicalOutletName !== originalOutletName ? physicalOutletName : undefined,
@@ -2025,6 +2109,7 @@ export class PosSessionService {
           giftVouchers,
           refundVouchers,
           totalGiftVoucherDiscount,
+          totalExchangeVoucherBonus,
           unusedBalanceVouchersTotal,
         },
         fbrCharges,
@@ -2219,12 +2304,17 @@ export class PosSessionService {
     });
     sheet.addRow([]);
 
+    const formatIssueFrom = (v: any) => {
+      if (!v.createdBranch || v.createdBranch === '-') return '-';
+      return v.physicalBranch ? `${v.createdBranch} (${v.physicalBranch})` : v.createdBranch;
+    };
+
     // 3. Received
     addSectionHeader('RECEIVED');
     addTableHeader(['Type', 'Amount', '', '', 'From', '', 'Issue from', 'Redeemed at']);
     let receivedSubtotal = 0;
     for (const v of data.receivedVouchers) {
-      sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', '', v.createdBranch || '-', v.redeemedBranch || '-']);
+      sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', '', formatIssueFrom(v), v.redeemedBranch || '-']);
       receivedSubtotal += v.amount;
     }
     const recSubRow = sheet.addRow(['RECEIVED SUBTOTAL', formatCurrencyCell(receivedSubtotal)]);
@@ -2256,6 +2346,9 @@ export class PosSessionService {
 
     for (const v of data.issuedVouchers.exchangeAndClaims || []) {
       sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', '', v.createdBranch || '-', v.redeemedBranch || '-']);
+    }
+    if ((data.issuedVouchers.totalExchangeVoucherBonus || 0) > 0) {
+      sheet.addRow(['Exchange Voucher Bonus (+%)', formatCurrencyCell(data.issuedVouchers.totalExchangeVoucherBonus)]);
     }
     for (const v of data.issuedVouchers.creditVouchers || []) {
       sheet.addRow([v.type, formatCurrencyCell(v.amount), '', '', v.from || '-', v.to || '-', v.createdBranch || '-', v.redeemedBranch || '-']);
@@ -2759,7 +2852,7 @@ export class PosSessionService {
           }
         }
 
-        // Gift Voucher Discount
+        // Gift Voucher Discount & Exchange Voucher Bonus (+%)
         const giftVoucherDiscountAmt = metrics.issuedVouchers.totalGiftVoucherDiscount || 0;
         await addLine(
           '80180012',
@@ -2767,6 +2860,14 @@ export class PosSessionService {
           giftVoucherDiscountAmt,
           0,
           `Gift Voucher Discount | ${jvDateStr}`,
+        );
+        const exchangeVoucherBonusAmt = metrics.issuedVouchers.totalExchangeVoucherBonus || 0;
+        await addLine(
+          '80180012',
+          locationCode,
+          exchangeVoucherBonusAmt,
+          0,
+          `Exchange Voucher Bonus (+%) | ${jvDateStr}`,
         );
         for (const rv of metrics.issuedVouchers.refundVouchers) {
           const refundCode = rv.from.startsWith('RF#') ? rv.from : `RF#${rv.from}`;

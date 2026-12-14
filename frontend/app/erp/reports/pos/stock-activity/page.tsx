@@ -46,7 +46,11 @@ import { cn, COMPANY_NAME, getApiBaseUrl } from "@/lib/utils";
 import * as XLSX from "xlsx";
 
 export default function ErpStockActivityReportPage() {
-  const { user } = useAuth();
+  const { user, isAdmin } = useAuth();
+  const isLocationRestricted =
+    !isAdmin() &&
+    Array.isArray(user?.allowedLocationIds) &&
+    user.allowedLocationIds.length > 0;
 
   // Outlets & Warehouses states
   const [locations, setLocations] = useState<Location[]>([]);
@@ -97,18 +101,24 @@ export default function ErpStockActivityReportPage() {
   useEffect(() => {
     async function fetchLocationsList() {
       try {
-        const data = await getLocations();
-        if (Array.isArray(data)) {
-          setLocations(data);
+        const res = await getLocations();
+        const list = Array.isArray(res) ? res : (res?.data ?? []);
+        if (Array.isArray(list)) {
+          setLocations(list);
         }
       } catch (err) {
         console.error("Error fetching locations:", err);
       }
     }
     fetchLocationsList();
-  }, []);
+  }, [user?.allowedLocationIds]);
 
   useEffect(() => {
+    if (isLocationRestricted) {
+      setWarehouses([]);
+      setSelectedWarehouseIds([]);
+      return;
+    }
     async function fetchWarehousesList() {
       try {
         const data = await getWarehouses();
@@ -120,7 +130,7 @@ export default function ErpStockActivityReportPage() {
       }
     }
     fetchWarehousesList();
-  }, []);
+  }, [isLocationRestricted]);
 
   // Format options for MultiSelect
   const locationOptions: MultiSelectOption[] = useMemo(() => {
@@ -146,10 +156,11 @@ export default function ErpStockActivityReportPage() {
   }, [selectedLocationIds]);
 
   const warehouseParam = useMemo(() => {
+    if (isLocationRestricted) return undefined;
     return selectedWarehouseIds.length > 0
       ? selectedWarehouseIds.join(",")
       : undefined;
-  }, [selectedWarehouseIds]);
+  }, [selectedWarehouseIds, isLocationRestricted]);
 
   const fetchReport = useCallback(() => {
     if (!dateRange.from || !dateRange.to) return;
@@ -816,20 +827,22 @@ export default function ErpStockActivityReportPage() {
       {/* Filters Row */}
       <div className="flex flex-col gap-4 bg-slate-50 dark:bg-slate-900/40 border p-5 rounded-xl shadow-sm no-print">
         <div className="flex flex-wrap items-end gap-4">
-          {/* Warehouse Selector */}
-          <div className="flex flex-col gap-1.5 min-w-[240px]">
-            <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5 leading-none">
-              <Layers className="h-3.5 w-3.5 text-primary" />
-              Select Warehouses
-            </span>
-            <MultiSelect
-              options={warehouseOptions}
-              value={selectedWarehouseIds}
-              onValueChange={setSelectedWarehouseIds}
-              placeholder="All Warehouses"
-              className="bg-background"
-            />
-          </div>
+          {/* Warehouse Selector (hidden when outlet-restricted) */}
+          {!isLocationRestricted && (
+            <div className="flex flex-col gap-1.5 min-w-[240px]">
+              <span className="text-[11px] font-bold text-muted-foreground uppercase tracking-wider flex items-center gap-1.5 leading-none">
+                <Layers className="h-3.5 w-3.5 text-primary" />
+                Select Warehouses
+              </span>
+              <MultiSelect
+                options={warehouseOptions}
+                value={selectedWarehouseIds}
+                onValueChange={setSelectedWarehouseIds}
+                placeholder="All Warehouses"
+                className="bg-background"
+              />
+            </div>
+          )}
 
           {/* Location selector */}
           <div className="flex flex-col gap-1.5 min-w-[240px]">

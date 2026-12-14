@@ -363,6 +363,19 @@ export class CsvParserService {
     }
 
     /**
+     * Normalize Excel date cells parsed by SheetJS (`cellDates: true`) to UTC midnight.
+     * SheetJS builds local Dates using the 1899 epoch, which introduces a historical LMT
+     * offset (~12-60s before midnight in some timezones) and shifts dates back 1 day in UTC.
+     */
+    private extractExcelCellValue(cell: XLSX.CellObject): any {
+        if (cell.t === 'd' && cell.v instanceof Date && !isNaN(cell.v.getTime())) {
+            const adjusted = new Date(cell.v.getTime() + 2 * 60 * 1000);
+            return new Date(Date.UTC(adjusted.getFullYear(), adjusted.getMonth(), adjusted.getDate()));
+        }
+        return cell.v;
+    }
+
+    /**
      * Parse Excel from a file path using XLSX.readFile.
      * Avoids holding the raw buffer AND the parsed workbook in memory simultaneously.
      */
@@ -405,7 +418,7 @@ export class CsvParserService {
                 for (let C = range.s.c; C <= range.e.c; ++C) {
                     const cell = worksheet[XLSX.utils.encode_cell({ r: R, c: C })];
                     if (cell && cell.v !== null && cell.v !== undefined) {
-                        rowObj[headers[C]] = cell.v;
+                        rowObj[headers[C]] = this.extractExcelCellValue(cell);
                         hasData = true;
                     }
                 }
@@ -545,7 +558,7 @@ export class CsvParserService {
                 for (let C = range.s.c; C <= range.e.c; ++C) {
                     const cell = worksheet[XLSX.utils.encode_cell({ r: R, c: C })];
                     if (cell && cell.v !== null) {
-                        rowObj[headers[C]] = cell.v;
+                        rowObj[headers[C]] = this.extractExcelCellValue(cell);
                         hasData = true;
                     }
                 }
