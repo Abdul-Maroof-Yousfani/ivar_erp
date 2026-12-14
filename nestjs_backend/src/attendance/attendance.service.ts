@@ -5,6 +5,20 @@ import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { Decimal } from '@prisma/client/runtime/client';
 import { runInBackground } from '../common/utils/run-in-background.util';
+import {
+  getAppTimezone,
+  parseAttendanceDate,
+  parseAttendanceTimeOrDateTime,
+} from '../common/utils/attendance-upload.util';
+import {
+  calculateAttendanceMetricsWithPolicy,
+  evaluateCheckInAgainstPolicy,
+  findHolidayForUtcDate as findHolidayForUtcDateUtil,
+  formatTimeInTimezone,
+  getDayOverrideConfig as getDayOverrideConfigUtil,
+  normalizeCalendarDate as normalizeCalendarDateUtil,
+  parseTimeToHours as parseTimeToHoursUtil,
+} from '../common/utils/attendance-policy.util';
 
 export const TWO_LATE_WARNING_TITLE = 'IVAR WARNING LETTER';
 export const TWO_LATE_WARNING_MESSAGE = `Dear Employee,
@@ -639,150 +653,29 @@ export class AttendanceService {
     return null;
   }
 
-  /**
-   * Normalize a date input to UTC midnight preserving the intended calendar day
-   */
   private normalizeCalendarDate(input: string | Date): Date {
-    const date = new Date(new Date(input).getTime() + 12 * 60 * 60 * 1000);
-    date.setUTCHours(0, 0, 0, 0);
-    return date;
+    return normalizeCalendarDateUtil(input);
   }
 
-  /**
-   * Find an active holiday matching a UTC calendar date (ignoring year, supporting Dec-Jan wrap)
-   */
   private findHolidayForUtcDate(holidays: any[], utcDate: Date): any | null {
-    const targetMD =
-      (utcDate.getUTCMonth() + 1) * 100 + utcDate.getUTCDate();
-    return (
-      holidays.find((holiday) => {
-        if (holiday?.isDeleted) return false;
-        const from = new Date(
-          new Date(holiday.dateFrom).getTime() + 12 * 60 * 60 * 1000,
-        );
-        const to = new Date(
-          new Date(holiday.dateTo).getTime() + 12 * 60 * 60 * 1000,
-        );
-        const fromMD = (from.getUTCMonth() + 1) * 100 + from.getUTCDate();
-        const toMD = (to.getUTCMonth() + 1) * 100 + to.getUTCDate();
-        if (fromMD <= toMD) {
-          return targetMD >= fromMD && targetMD <= toMD;
-        }
-        return targetMD >= fromMD || targetMD <= toMD;
-      }) || null
-    );
+    return findHolidayForUtcDateUtil(holidays, utcDate);
   }
 
-  /**
-   * Resolve a day-level override entry from either array-grouped or object-mapped dayOverrides
-   */
   private getDayOverrideConfig(policy: any, dayName: string): any | null {
-    if (!policy?.dayOverrides) return null;
-    if (Array.isArray(policy.dayOverrides)) {
-      return (
-        policy.dayOverrides.find(
-          (g: any) => Array.isArray(g?.days) && g.days.includes(dayName),
-        ) || null
-      );
-    }
-    if (typeof policy.dayOverrides === 'object') {
-      return (policy.dayOverrides as any)[dayName] || null;
-    }
-    return null;
+    return getDayOverrideConfigUtil(policy, dayName);
   }
 
-  /**
-   * Evaluate check-in arrival against policy (late minutes & half-day cutoff)
-   */
   private evaluateCheckInPolicy(
     policy: any,
     date: Date,
     checkIn: Date,
-  ): {
-    isDayOff: boolean;
-    startTime: string;
-    endTime: string;
-    startBreak: string | null;
-    endBreak: string | null;
-    expectedHours: number;
-    lateMinutes: number;
-    isHalfDayArrival: boolean;
-  } {
-    const dayNames = [
-      'sunday',
-      'monday',
-      'tuesday',
-      'wednesday',
-      'thursday',
-      'friday',
-      'saturday',
-    ];
-    const dayName = dayNames[date.getUTCDay()];
-
-    let startTime = policy.startWorkingHours;
-    let endTime = policy.endWorkingHours;
-    let startBreak = policy.startBreakTime || null;
-    let endBreak = policy.endBreakTime || null;
-    let expectedHours =
-      this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
-    if (expectedHours < 0) expectedHours += 24;
-    let isDayOff = dayName === 'saturday' || dayName === 'sunday';
-
-    let hasHoursOverride = false;
-    const override = this.getDayOverrideConfig(policy, dayName);
-    if (override) {
-      if (override.enabled === false || override.dayType === 'off') {
-        isDayOff = true;
-      } else if (override.enabled) {
-        isDayOff = false;
-        if (override.overrideHours) {
-          hasHoursOverride = true;
-          startTime = override.startTime || startTime;
-          endTime = override.endTime || endTime;
-          expectedHours =
-            this.parseTimeToHours(endTime) - this.parseTimeToHours(startTime);
-          if (expectedHours < 0) expectedHours += 24;
-        }
-        if (
-          override.overrideBreak &&
-          override.startBreakTime &&
-          override.endBreakTime
-        ) {
-          startBreak = override.startBreakTime;
-          endBreak = override.endBreakTime;
-        }
-      }
-    }
-    if (isDayOff) {
-      expectedHours = 0;
-    }
-
-    const checkInHours = this.parseTimeToHours(this.formatTime(checkIn));
-    const startHours = this.parseTimeToHours(startTime);
-    const lateThresholdHours =
-      !hasHoursOverride && policy.lateStartTime
-        ? this.parseTimeToHours(policy.lateStartTime)
-        : startHours;
-
-    const lateMinutes = isDayOff
-      ? 0
-      : Math.max(0, Math.round((checkInHours - lateThresholdHours) * 60));
-
-    const isHalfDayArrival =
-      !isDayOff &&
-      !!policy.halfDayStartTime &&
-      checkInHours > this.parseTimeToHours(policy.halfDayStartTime);
-
-    return {
-      isDayOff,
-      startTime,
-      endTime,
-      startBreak,
-      endBreak,
-      expectedHours,
-      lateMinutes,
-      isHalfDayArrival,
-    };
+  ) {
+    return evaluateCheckInAgainstPolicy(
+      policy,
+      date,
+      checkIn,
+      this.getAppTimezone(),
+    );
   }
 
   /**
@@ -802,120 +695,25 @@ export class AttendanceService {
     isHalfDayArrival: boolean;
   }> {
     const policy = await this.getEffectivePolicyForDate(employeeId, date);
-
-    if (!policy) {
-      // Default calculation if no policy
-      const hours = (checkOut.getTime() - checkIn.getTime()) / (1000 * 60 * 60);
-      return {
-        workingHours: new Decimal(Math.max(0, hours)),
-        overtimeHours: new Decimal(0),
-        lateMinutes: 0,
-        earlyLeaveMinutes: 0,
-        breakDuration: 0,
-        isHalfDayArrival: false,
-      };
-    }
-
-    const evaluated = this.evaluateCheckInPolicy(policy, date, checkIn);
-
-    // Parse times
-    const checkInHours = this.parseTimeToHours(this.formatTime(checkIn));
-    const checkOutHours = this.parseTimeToHours(this.formatTime(checkOut));
-    const startHours = this.parseTimeToHours(evaluated.startTime);
-    const endHours = this.parseTimeToHours(evaluated.endTime);
-    const breakStartHours = evaluated.startBreak
-      ? this.parseTimeToHours(evaluated.startBreak)
-      : null;
-    const breakEndHours = evaluated.endBreak
-      ? this.parseTimeToHours(evaluated.endBreak)
-      : null;
-
-    let spanHours = checkOutHours - checkInHours;
-    if (spanHours < 0 && checkOut.getTime() > checkIn.getTime()) {
-      spanHours += 24;
-    }
-    const effectiveCheckOutHours = checkInHours + Math.max(0, spanHours);
-
-    // Calculate break overlap duration (only subtract break if employee worked across the break window)
-    let breakDuration = 0;
-    if (breakStartHours !== null && breakEndHours !== null) {
-      let effectiveBreakEnd = breakEndHours;
-      if (effectiveBreakEnd < breakStartHours) effectiveBreakEnd += 24;
-      const overlapStart = Math.max(checkInHours, breakStartHours);
-      const overlapEnd = Math.min(effectiveCheckOutHours, effectiveBreakEnd);
-      breakDuration = Math.max(0, overlapEnd - overlapStart) * 60; // in minutes
-    }
-
-    // Calculate early leave minutes
-    let effectiveShiftEnd = endHours;
-    if (effectiveShiftEnd < startHours) effectiveShiftEnd += 24;
-    const earlyLeaveMinutes = evaluated.isDayOff
-      ? 0
-      : Math.max(0, (effectiveShiftEnd - effectiveCheckOutHours) * 60);
-
-    // Calculate total working hours (excluding overlapping break)
-    const totalHours = Math.max(0, spanHours) - breakDuration / 60;
-    const workingHours = new Decimal(Math.max(0, totalHours));
-
-    // Calculate overtime:
-    // - On day off: only if gazzetedOvertimeRate is set (> 0)
-    // - On working day: only if both overtimeRate (> 0) and otStartsAt are configured
-    let overtimeHours = new Decimal(0);
-    if (evaluated.isDayOff) {
-      if (policy.gazzetedOvertimeRate && Number(policy.gazzetedOvertimeRate) > 0) {
-        overtimeHours = new Decimal(
-          Math.max(0, totalHours - evaluated.expectedHours),
-        );
-      }
-    } else if (
-      policy.otStartsAt &&
-      policy.overtimeRate &&
-      Number(policy.overtimeRate) > 0
-    ) {
-      let otStartsAtHours = this.parseTimeToHours(policy.otStartsAt);
-      if (otStartsAtHours < startHours) otStartsAtHours += 24;
-      const otStart = Math.max(checkInHours, otStartsAtHours);
-      overtimeHours = new Decimal(Math.max(0, effectiveCheckOutHours - otStart));
-    }
-
-    return {
-      workingHours,
-      overtimeHours,
-      lateMinutes: evaluated.lateMinutes,
-      earlyLeaveMinutes: Math.round(earlyLeaveMinutes),
-      breakDuration: Math.round(breakDuration),
-      isHalfDayArrival: evaluated.isHalfDayArrival,
-    };
+    return calculateAttendanceMetricsWithPolicy(
+      policy,
+      date,
+      checkIn,
+      checkOut,
+      this.getAppTimezone(),
+    );
   }
 
-  /**
-   * Parse time string (HH:mm) to decimal hours
-   */
   private parseTimeToHours(timeStr: string): number {
-    const [hours, minutes] = timeStr.split(':').map(Number);
-    return hours + minutes / 60;
+    return parseTimeToHoursUtil(timeStr);
   }
 
-  /**
-   * Resolve configured business timezone (defaults to Asia/Karachi)
-   */
   private getAppTimezone(): string {
-    return process.env.APP_TIMEZONE || process.env.TZ || 'Asia/Karachi';
+    return getAppTimezone();
   }
 
-  /**
-   * Format Date to HH:mm string in business timezone
-   */
   private formatTime(date: Date): string {
-    const parts = new Intl.DateTimeFormat('en-GB', {
-      timeZone: this.getAppTimezone(),
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    }).formatToParts(date);
-    const hours = parts.find((p) => p.type === 'hour')?.value ?? '00';
-    const minutes = parts.find((p) => p.type === 'minute')?.value ?? '00';
-    return `${hours}:${minutes}`;
+    return formatTimeInTimezone(date, this.getAppTimezone());
   }
 
   /**
@@ -2549,15 +2347,14 @@ export class AttendanceService {
 
           // Parse date - support multiple column name formats
           const dateValue = record.DATE || record.Date || record.date;
-          const parsedDate = new Date(dateValue);
-          if (isNaN(parsedDate.getTime())) {
+          const date = parseAttendanceDate(dateValue);
+          if (!date) {
             errors.push({
               row: record,
               error: `Invalid date format: ${dateValue}`,
             });
             continue;
           }
-          const date = this.normalizeCalendarDate(parsedDate);
           const targetDateStr = date.toISOString().split('T')[0];
 
           // Joining date guard
@@ -2573,43 +2370,7 @@ export class AttendanceService {
             }
           }
 
-          // Helper function to convert 12-hour time (HH:MM:SS AM/PM) to 24-hour format (HH:MM:SS)
-          const convertTo24Hour = (timeStr: string): string => {
-            if (!timeStr || !timeStr.trim()) return timeStr;
-
-            const trimmed = timeStr.trim().toUpperCase();
-            // Check if already in 24-hour format (no AM/PM)
-            if (!trimmed.includes('AM') && !trimmed.includes('PM')) {
-              return trimmed;
-            }
-
-            // Extract time and AM/PM - handle formats like "9:45:00 AM" or "7:43:00 PM"
-            // Pattern: (hours):(minutes):(optional seconds) (AM/PM)
-            const match = trimmed.match(
-              /(""d{1,2}):(""d{2})(?::(""d{2}))?""s*(AM|PM)/,
-            );
-            if (!match) return timeStr; // Return original if can't parse
-
-            let hours = parseInt(match[1], 10);
-            const minutes = match[2];
-            const seconds = match[3] || '00';
-            const ampm = match[4];
-
-            // Convert to 24-hour format
-            if (ampm === 'PM' && hours !== 12) {
-              hours += 12;
-            } else if (ampm === 'AM' && hours === 12) {
-              hours = 0;
-            }
-
-            // Format as HH:MM:SS
-            return `${hours.toString().padStart(2, '0')}:${minutes}:${seconds}`;
-          };
-
-          // Get date string in YYYY-MM-DD format
-          const dateStr = date.toISOString().split('T')[0];
-
-          // Parse check-in and check-out times - support multiple column name formats
+          // Parse check-in and check-out times - support multiple column name formats and AM/PM + business TZ
           const checkInValue =
             record.CLOCK_IN ||
             record.clock_in ||
@@ -2619,15 +2380,12 @@ export class AttendanceService {
             record['Check In'] ||
             record['CLOCK_IN'] ||
             record['Clock In'];
-          const checkIn =
-            checkInValue && checkInValue.trim()
-              ? (() => {
-                  const time24 = convertTo24Hour(checkInValue);
-                  const dateTimeStr = `${dateStr}T${time24}`;
-                  const parsed = new Date(dateTimeStr);
-                  return isNaN(parsed.getTime()) ? undefined : parsed;
-                })()
-              : undefined;
+          const parsedCheckIn = parseAttendanceTimeOrDateTime(
+            checkInValue,
+            date,
+            this.getAppTimezone(),
+          );
+          const checkIn = parsedCheckIn?.date ?? undefined;
 
           const checkOutValue =
             record.CLOCK_OUT ||
@@ -2638,15 +2396,12 @@ export class AttendanceService {
             record['Check Out'] ||
             record['CLOCK_OUT'] ||
             record['Clock Out'];
-          const checkOut =
-            checkOutValue && checkOutValue.trim()
-              ? (() => {
-                  const time24 = convertTo24Hour(checkOutValue);
-                  const dateTimeStr = `${dateStr}T${time24}`;
-                  const parsed = new Date(dateTimeStr);
-                  return isNaN(parsed.getTime()) ? undefined : parsed;
-                })()
-              : undefined;
+          const parsedCheckOut = parseAttendanceTimeOrDateTime(
+            checkOutValue,
+            date,
+            this.getAppTimezone(),
+          );
+          const checkOut = parsedCheckOut?.date ?? undefined;
           // Check if this date is a public holiday (matched by UTC month-day)
           const holiday = this.findHolidayForUtcDate(activeHolidays, date);
 

@@ -59,7 +59,7 @@ export class CsvParserService {
         let numericValue: number | null = null;
         if (typeof value === 'number') {
             numericValue = value;
-        } else if (typeof value === 'string' && /^""d+$/.test(value.trim())) {
+        } else if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
             numericValue = parseInt(value.trim(), 10);
         }
 
@@ -120,9 +120,9 @@ export class CsvParserService {
         if (row[key] !== undefined) return row[key];
 
         // Case-insensitive match
-        const lowerKey = key.toLowerCase().replace(/""s/g, '');
+        const lowerKey = key.toLowerCase().replace(/\s/g, '');
         const actualKey = Object.keys(row).find(k =>
-            k.toLowerCase().replace(/""s/g, '') === lowerKey
+            k.toLowerCase().replace(/\s/g, '') === lowerKey
         );
 
         return actualKey ? row[actualKey] : null;
@@ -363,14 +363,32 @@ export class CsvParserService {
     }
 
     /**
-     * Normalize Excel date cells parsed by SheetJS (`cellDates: true`) to UTC midnight.
-     * SheetJS builds local Dates using the 1899 epoch, which introduces a historical LMT
-     * offset (~12-60s before midnight in some timezones) and shifts dates back 1 day in UTC.
+     * Normalize Excel date/time cells parsed by SheetJS (`cellDates: true`):
+     * - Time-only cells (year <= 1900 on Excel's 1899 epoch) -> "HH:MM:SS" string.
+     * - Date-only cells (midnight ± 2 min LMT drift) -> UTC midnight Date.
+     * - Full Date+Time cells -> "YYYY-MM-DD HH:MM:SS" wall-clock string.
      */
     private extractExcelCellValue(cell: XLSX.CellObject): any {
         if (cell.t === 'd' && cell.v instanceof Date && !isNaN(cell.v.getTime())) {
+            if (cell.v.getFullYear() <= 1900) {
+                const hh = String(cell.v.getHours()).padStart(2, '0');
+                const mm = String(cell.v.getMinutes()).padStart(2, '0');
+                const ss = String(cell.v.getSeconds()).padStart(2, '0');
+                return `${hh}:${mm}:${ss}`;
+            }
+
             const adjusted = new Date(cell.v.getTime() + 2 * 60 * 1000);
-            return new Date(Date.UTC(adjusted.getFullYear(), adjusted.getMonth(), adjusted.getDate()));
+            if (adjusted.getHours() === 0 && adjusted.getMinutes() <= 4) {
+                return new Date(Date.UTC(adjusted.getFullYear(), adjusted.getMonth(), adjusted.getDate()));
+            }
+
+            const yyyy = cell.v.getFullYear();
+            const mon = String(cell.v.getMonth() + 1).padStart(2, '0');
+            const dd = String(cell.v.getDate()).padStart(2, '0');
+            const hh = String(cell.v.getHours()).padStart(2, '0');
+            const mm = String(cell.v.getMinutes()).padStart(2, '0');
+            const ss = String(cell.v.getSeconds()).padStart(2, '0');
+            return `${yyyy}-${mon}-${dd} ${hh}:${mm}:${ss}`;
         }
         return cell.v;
     }
