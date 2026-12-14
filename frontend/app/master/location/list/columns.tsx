@@ -198,12 +198,64 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 
+type EditLocationFormState = {
+  name: string;
+  code: string;
+  shortCode: string;
+  cityId: string;
+  phone: string;
+  address: string;
+  latitude: string;
+  longitude: string;
+  geoFenceEnabled: boolean;
+  geoFenceRadius: string;
+  ipWhitelistEnabled: boolean;
+  ipWhitelist: string;
+  fbrEnabled: boolean;
+  fbrBposId: string;
+  fbrNtn: string;
+  fbrSellerName: string;
+  fbrBearerToken: string;
+};
+
+function buildInitialEditForm(location: LocationRow): EditLocationFormState {
+  return {
+    name: location.name || "",
+    code: location.code || "",
+    shortCode: location.shortCode || "",
+    cityId: location.cityId || "",
+    phone: location.phone || "",
+    address: location.address || "",
+    latitude:
+      location.latitude !== null && location.latitude !== undefined
+        ? String(location.latitude)
+        : "",
+    longitude:
+      location.longitude !== null && location.longitude !== undefined
+        ? String(location.longitude)
+        : "",
+    geoFenceEnabled: Boolean(location.geoFenceEnabled),
+    geoFenceRadius:
+      location.geoFenceRadius !== null && location.geoFenceRadius !== undefined
+        ? String(location.geoFenceRadius)
+        : "100",
+    ipWhitelistEnabled: Boolean(location.ipWhitelistEnabled),
+    ipWhitelist: location.ipWhitelist || "",
+    fbrEnabled: Boolean(location.fbrEnabled),
+    fbrBposId: location.fbrBposId || "",
+    fbrNtn: location.fbrNtn || "",
+    fbrSellerName: location.fbrSellerName || "",
+    fbrBearerToken: location.fbrBearerToken || "",
+  };
+}
+
 function RowActions({ row }: RowActionsProps) {
   const location = row.original;
   const router = useRouter();
   const { hasPermission } = useAuth();
   const [isPending, startTransition] = useTransition();
   const [editDialog, setEditDialog] = useState(false);
+  const [activeTab, setActiveTab] = useState("general");
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [posModal, setPosModal] = useState(false);
   const [cities, setCities] = useState<City[]>([]);
@@ -212,15 +264,29 @@ function RowActions({ row }: RowActionsProps) {
   const [accountsTree, setAccountsTree] = useState<any[]>([]);
   const [flatAccounts, setFlatAccounts] = useState<any[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState("");
+  const [cashGLCode, setCashGLCode] = useState<string | null>(location.cashGLCode || null);
+
+  // Controlled form state so inactive/unmounted tabs keep all field values intact
+  const [formState, setFormState] = useState<EditLocationFormState>(() =>
+    buildInitialEditForm(location)
+  );
+
+  const updateFormField = <K extends keyof EditLocationFormState>(
+    field: K,
+    value: EditLocationFormState[K]
+  ) => {
+    setFormState((prev) => ({ ...prev, [field]: value }));
+  };
 
   const handleAccountChange = (val: string) => {
     setSelectedAccountId(val);
+    if (!val) {
+      setCashGLCode(null);
+      return;
+    }
+    const selected = flatAccounts.find((a) => a.id === val);
+    setCashGLCode(selected ? selected.code : null);
   };
-
-  // Local state for toggles to handle UI conditionally
-  const [geoFenceEnabled, setGeoFenceEnabled] = useState(location.geoFenceEnabled || false);
-  const [ipWhitelistEnabled, setIpWhitelistEnabled] = useState(location.ipWhitelistEnabled || false);
-  const [fbrEnabled, setFbrEnabled] = useState(location.fbrEnabled || false);
 
   const canEdit = hasPermission("master.location.update");
   const canDelete = hasPermission("master.location.delete");
@@ -238,6 +304,10 @@ function RowActions({ row }: RowActionsProps) {
   };
 
   const handleEditOpen = () => {
+    setActiveTab("general");
+    setFormState(buildInitialEditForm(location));
+    setCashGLCode(location.cashGLCode || null);
+    setSelectedAccountId("");
     fetchCities();
     getChartOfAccountsTree().then((res) => {
       if (res.status && res.data) {
@@ -254,37 +324,42 @@ function RowActions({ row }: RowActionsProps) {
 
         if (location.cashGLCode) {
           const acc = flat.find((a) => a.code === location.cashGLCode);
-          if (acc) {
-            setSelectedAccountId(acc.id);
-          } else {
-            setSelectedAccountId("");
-          }
+          setSelectedAccountId(acc ? acc.id : "");
         } else {
           setSelectedAccountId("");
         }
       }
     });
-    setGeoFenceEnabled(location.geoFenceEnabled || false);
-    setIpWhitelistEnabled(location.ipWhitelistEnabled || false);
-    setFbrEnabled(location.fbrEnabled || false);
     setEditDialog(true);
   };
 
   const handleEditSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const formData = new FormData(e.currentTarget);
 
-    const selectedAccount = flatAccounts.find((a) => a.id === selectedAccountId);
-    const cashGLCode = selectedAccount ? selectedAccount.code : null;
+    if (!formState.name.trim()) {
+      setActiveTab("general");
+      toast.error("Location name is required");
+      return;
+    }
+    if (!formState.code.trim()) {
+      setActiveTab("general");
+      toast.error("Location code is required");
+      return;
+    }
+    if (formState.fbrEnabled && !formState.fbrBposId.trim()) {
+      setActiveTab("fbr");
+      toast.error("FBR BPOS ID is required when FBR Integration is enabled");
+      return;
+    }
 
     startTransition(async () => {
       const resGeneral = await updateLocations([{
         id: location.id,
-        name: formData.get("name") as string,
-        code: formData.get("code") as string,
-        shortCode: formData.get("shortCode") as string || null,
-        address: formData.get("address") as string,
-        cityId: formData.get("cityId") as string,
+        name: formState.name.trim(),
+        code: formState.code.trim(),
+        shortCode: formState.shortCode.trim() || null,
+        address: formState.address,
+        cityId: formState.cityId,
         cashGLCode,
       }]);
 
@@ -293,23 +368,23 @@ function RowActions({ row }: RowActionsProps) {
         return;
       }
 
-      const latVal = formData.get("latitude") ? Number(formData.get("latitude")) : undefined;
-      const lngVal = formData.get("longitude") ? Number(formData.get("longitude")) : undefined;
-      const radiusVal = formData.get("geoFenceRadius") ? Number(formData.get("geoFenceRadius")) : undefined;
+      const latVal = formState.latitude !== "" ? Number(formState.latitude) : undefined;
+      const lngVal = formState.longitude !== "" ? Number(formState.longitude) : undefined;
+      const radiusVal = formState.geoFenceRadius !== "" ? Number(formState.geoFenceRadius) : undefined;
 
       const resOther = await updateLocationOtherInfo(location.id, {
-        phone: formData.get("phone") as string,
-        latitude: latVal,
-        longitude: lngVal,
-        geoFenceEnabled,
-        geoFenceRadius: radiusVal,
-        ipWhitelistEnabled,
-        ipWhitelist: formData.get("ipWhitelist") as string,
-        fbrEnabled,
-        fbrBposId: formData.get("fbrBposId") as string,
-        fbrNtn: formData.get("fbrNtn") as string,
-        fbrSellerName: formData.get("fbrSellerName") as string,
-        fbrBearerToken: formData.get("fbrBearerToken") as string,
+        phone: formState.phone,
+        latitude: latVal !== undefined && !Number.isNaN(latVal) ? latVal : undefined,
+        longitude: lngVal !== undefined && !Number.isNaN(lngVal) ? lngVal : undefined,
+        geoFenceEnabled: formState.geoFenceEnabled,
+        geoFenceRadius: radiusVal !== undefined && !Number.isNaN(radiusVal) ? radiusVal : undefined,
+        ipWhitelistEnabled: formState.ipWhitelistEnabled,
+        ipWhitelist: formState.ipWhitelist,
+        fbrEnabled: formState.fbrEnabled,
+        fbrBposId: formState.fbrBposId,
+        fbrNtn: formState.fbrNtn,
+        fbrSellerName: formState.fbrSellerName,
+        fbrBearerToken: formState.fbrBearerToken,
       });
 
       if (resOther.status) {
@@ -402,8 +477,8 @@ function RowActions({ row }: RowActionsProps) {
             <DialogTitle>Edit Location</DialogTitle>
             <DialogDescription>Update the location details</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleEditSubmit}>
-            <Tabs defaultValue="general" className="w-full">
+          <form onSubmit={handleEditSubmit} noValidate>
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
               <TabsList className="grid w-full grid-cols-3">
                 <TabsTrigger value="general">General Info</TabsTrigger>
                 <TabsTrigger value="security">Security & Access</TabsTrigger>
@@ -414,21 +489,48 @@ function RowActions({ row }: RowActionsProps) {
                 <div className="grid grid-cols-3 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="edit-name">Name</Label>
-                    <Input id="edit-name" name="name" defaultValue={location.name} disabled={isPending} required />
+                    <Input
+                      id="edit-name"
+                      name="name"
+                      value={formState.name}
+                      onChange={(e) => updateFormField("name", e.target.value)}
+                      disabled={isPending}
+                      required
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="edit-code">Location Code</Label>
-                    <Input id="edit-code" name="code" defaultValue={location.code} disabled={isPending} required />
+                    <Input
+                      id="edit-code"
+                      name="code"
+                      value={formState.code}
+                      onChange={(e) => updateFormField("code", e.target.value)}
+                      disabled={isPending}
+                      required
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="edit-short-code">Short Code (Optional)</Label>
-                    <Input id="edit-short-code" name="shortCode" defaultValue={location.shortCode || ""} disabled={isPending} />
+                    <Input
+                      id="edit-short-code"
+                      name="shortCode"
+                      value={formState.shortCode}
+                      onChange={(e) => updateFormField("shortCode", e.target.value)}
+                      disabled={isPending}
+                    />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="edit-city">City</Label>
-                    <Select name="cityId" defaultValue={location.cityId || ""} disabled={isPending}>
+                    <Select
+                      name="cityId"
+                      value={formState.cityId || undefined}
+                      onValueChange={(val) => {
+                        if (val) updateFormField("cityId", val);
+                      }}
+                      disabled={isPending}
+                    >
                       <SelectTrigger id="edit-city">
                         <SelectValue placeholder="Select City" />
                       </SelectTrigger>
@@ -443,13 +545,26 @@ function RowActions({ row }: RowActionsProps) {
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="edit-phone">Phone</Label>
-                    <Input id="edit-phone" name="phone" defaultValue={location.phone || ""} disabled={isPending} placeholder="e.g. +92 300 1234567" />
+                    <Input
+                      id="edit-phone"
+                      name="phone"
+                      value={formState.phone}
+                      onChange={(e) => updateFormField("phone", e.target.value)}
+                      disabled={isPending}
+                      placeholder="e.g. +92 300 1234567"
+                    />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label htmlFor="edit-address">Address</Label>
-                    <Input id="edit-address" name="address" defaultValue={location.address || ""} disabled={isPending} />
+                    <Input
+                      id="edit-address"
+                      name="address"
+                      value={formState.address}
+                      onChange={(e) => updateFormField("address", e.target.value)}
+                      disabled={isPending}
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label>Cash GL Account</Label>
@@ -460,9 +575,9 @@ function RowActions({ row }: RowActionsProps) {
                       placeholder="Select Cash GL Account"
                       disabled={isPending}
                     />
-                    {location.cashGLCode && !selectedAccountId && (
+                    {cashGLCode && !selectedAccountId && (
                       <p className="text-[10px] text-muted-foreground font-mono">
-                        Current GL Code: {location.cashGLCode}
+                        Current GL Code: {cashGLCode}
                       </p>
                     )}
                   </div>
@@ -480,7 +595,8 @@ function RowActions({ row }: RowActionsProps) {
                         name="latitude"
                         type="number"
                         step="any"
-                        defaultValue={location.latitude !== null ? Number(location.latitude) : ""}
+                        value={formState.latitude}
+                        onChange={(e) => updateFormField("latitude", e.target.value)}
                         placeholder="e.g. 34.0151"
                         disabled={isPending}
                       />
@@ -492,7 +608,8 @@ function RowActions({ row }: RowActionsProps) {
                         name="longitude"
                         type="number"
                         step="any"
-                        defaultValue={location.longitude !== null ? Number(location.longitude) : ""}
+                        value={formState.longitude}
+                        onChange={(e) => updateFormField("longitude", e.target.value)}
                         placeholder="e.g. 71.5249"
                         disabled={isPending}
                       />
@@ -507,19 +624,20 @@ function RowActions({ row }: RowActionsProps) {
                       <p className="text-sm text-muted-foreground">Restrict login to a specific radius</p>
                     </div>
                     <Switch
-                      checked={geoFenceEnabled}
-                      onCheckedChange={setGeoFenceEnabled}
+                      checked={formState.geoFenceEnabled}
+                      onCheckedChange={(checked) => updateFormField("geoFenceEnabled", checked)}
                       disabled={isPending}
                     />
                   </div>
-                  {geoFenceEnabled && (
+                  {formState.geoFenceEnabled && (
                     <div className="pt-2 pl-2 border-l-2 border-primary/20 ml-1">
                       <Label htmlFor="edit-radius">Radius (meters)</Label>
                       <Input
                         id="edit-radius"
                         name="geoFenceRadius"
                         type="number"
-                        defaultValue={location.geoFenceRadius || 100}
+                        value={formState.geoFenceRadius}
+                        onChange={(e) => updateFormField("geoFenceRadius", e.target.value)}
                         disabled={isPending}
                         min={10}
                         className="mt-1.5 max-w-[200px]"
@@ -535,18 +653,19 @@ function RowActions({ row }: RowActionsProps) {
                       <p className="text-sm text-muted-foreground">Restrict login to specific IP addresses</p>
                     </div>
                     <Switch
-                      checked={ipWhitelistEnabled}
-                      onCheckedChange={setIpWhitelistEnabled}
+                      checked={formState.ipWhitelistEnabled}
+                      onCheckedChange={(checked) => updateFormField("ipWhitelistEnabled", checked)}
                       disabled={isPending}
                     />
                   </div>
-                  {ipWhitelistEnabled && (
+                  {formState.ipWhitelistEnabled && (
                     <div className="pt-2 pl-2 border-l-2 border-primary/20 ml-1">
                       <Label htmlFor="edit-ips">Allowed IPs (comma separated)</Label>
                       <Input
                         id="edit-ips"
                         name="ipWhitelist"
-                        defaultValue={location.ipWhitelist || ""}
+                        value={formState.ipWhitelist}
+                        onChange={(e) => updateFormField("ipWhitelist", e.target.value)}
                         disabled={isPending}
                         placeholder="192.168.1.1, 10.0.0.1"
                         className="mt-1.5"
@@ -564,12 +683,12 @@ function RowActions({ row }: RowActionsProps) {
                       <p className="text-sm text-muted-foreground">Enable FBR real-time sales reporting for this location</p>
                     </div>
                     <Switch
-                      checked={fbrEnabled}
-                      onCheckedChange={setFbrEnabled}
+                      checked={formState.fbrEnabled}
+                      onCheckedChange={(checked) => updateFormField("fbrEnabled", checked)}
                       disabled={isPending}
                     />
                   </div>
-                  {fbrEnabled && (
+                  {formState.fbrEnabled && (
                     <div className="space-y-4 pt-2 pl-2 border-l-2 border-primary/20 ml-1">
                       <div className="grid grid-cols-2 gap-4">
                         <div className="space-y-2">
@@ -577,10 +696,11 @@ function RowActions({ row }: RowActionsProps) {
                           <Input
                             id="edit-fbr-bpos"
                             name="fbrBposId"
-                            defaultValue={location.fbrBposId || ""}
+                            value={formState.fbrBposId}
+                            onChange={(e) => updateFormField("fbrBposId", e.target.value)}
                             disabled={isPending}
                             placeholder="e.g. 123456"
-                            required={fbrEnabled}
+                            required={formState.fbrEnabled}
                           />
                         </div>
                         <div className="space-y-2">
@@ -588,7 +708,8 @@ function RowActions({ row }: RowActionsProps) {
                           <Input
                             id="edit-fbr-ntn"
                             name="fbrNtn"
-                            defaultValue={location.fbrNtn || ""}
+                            value={formState.fbrNtn}
+                            onChange={(e) => updateFormField("fbrNtn", e.target.value)}
                             disabled={isPending}
                             placeholder="e.g. 1234567-8"
                           />
@@ -599,7 +720,8 @@ function RowActions({ row }: RowActionsProps) {
                         <Input
                           id="edit-fbr-seller"
                           name="fbrSellerName"
-                          defaultValue={location.fbrSellerName || ""}
+                          value={formState.fbrSellerName}
+                          onChange={(e) => updateFormField("fbrSellerName", e.target.value)}
                           disabled={isPending}
                           placeholder="e.g. Speed Limit Retail"
                         />
@@ -609,7 +731,8 @@ function RowActions({ row }: RowActionsProps) {
                         <Input
                           id="edit-fbr-token"
                           name="fbrBearerToken"
-                          defaultValue={location.fbrBearerToken || ""}
+                          value={formState.fbrBearerToken}
+                          onChange={(e) => updateFormField("fbrBearerToken", e.target.value)}
                           disabled={isPending}
                           placeholder="FBR Bearer Token for authorization"
                         />
