@@ -594,57 +594,8 @@ export class AttendanceService {
             .catch(() => undefined);
         }
       }
-
-      // 2) At 3+ lates: Keep existing 3-late-arrivals HRMS notice
-      if (lateCount < 3 || !employee.userId) return;
-
-      const entityType = 'AttendanceLateNotice';
-      const entityId = `${employeeId}:${yearMonth}`;
-
-      const alreadySent = await this.notifications.hasNotificationForEntity({
-        userId: employee.userId,
-        entityType,
-        entityId,
-      });
-      if (alreadySent) return;
-
-      const monthLabel = monthStart.toLocaleString('en-US', {
-        month: 'long',
-        year: 'numeric',
-        timeZone: 'UTC',
-      });
-
-      const noticeMessage = `You have reached ${lateCount} late arrivals in ${monthLabel}. As per IVAR HR Policy, please ensure timely attendance to avoid salary deductions.`;
-
-      await this.notifications.create({
-        userId: employee.userId,
-        title: 'Late Arrival Notice (3 Late Arrivals)',
-        message: noticeMessage,
-        category: 'attendance',
-        priority: 'high',
-        actionType: 'attendance.late-notice',
-        actionPayload: { employeeId, yearMonth, lateCount },
-        entityType,
-        entityId,
-        channels: ['inApp', 'email'],
-      });
-
-      if (typeof this.notifications.sendPushToUser === 'function') {
-        await this.notifications
-          .sendPushToUser(employee.userId, {
-            title: 'Late Arrival Notice (3 Late Arrivals)',
-            body: noticeMessage,
-            data: {
-              type: 'ATTENDANCE_LATE_NOTICE',
-              yearMonth,
-              employeeId,
-              lateCount: String(lateCount),
-            },
-          })
-          .catch(() => undefined);
-      }
     } catch (error) {
-      console.error('Failed to send late arrival warning/notice:', error);
+      console.error('Failed to send late arrival warning:', error);
     }
   }
 
