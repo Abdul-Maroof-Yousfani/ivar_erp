@@ -1680,6 +1680,38 @@ export class PosSalesService implements OnModuleInit {
     );
     const db = tx || this.prisma;
     try {
+      const isOriginalOrderFiscalized =
+        Boolean(order?.fbrInvoiceNumber) || order?.fbrStatus === 'SYNCED';
+      if (!isOriginalOrderFiscalized) {
+        let isOmsOrder = Boolean(order?.notes?.includes('Source: Courierify'));
+        if (!isOmsOrder && order?.locationId) {
+          const orderLocation = await db.location.findUnique({
+            where: { id: order.locationId },
+            select: { code: true, shortCode: true, name: true },
+          });
+          const codeLower = (orderLocation?.code || '').toLowerCase();
+          const shortLower = (orderLocation?.shortCode || '').toLowerCase();
+          const nameLower = (orderLocation?.name || '').toLowerCase();
+          isOmsOrder =
+            codeLower.includes('oms-iv') ||
+            shortLower.includes('oms-iv') ||
+            nameLower.includes('oms-iv') ||
+            codeLower.includes('oms') ||
+            nameLower.includes('order management');
+        }
+
+        if (isOmsOrder) {
+          this.logger.log(
+            `[FBR Return Sync] Unfiscalized OMS-IV order #${order?.orderNumber} (fbrStatus=${order?.fbrStatus || 'NONE'}) — skipping FBR Credit Note`,
+          );
+          return {
+            success: false,
+            fbrStatus: 'SKIPPED',
+            error: 'Original OMS-IV order not fiscalized with FBR',
+          };
+        }
+      }
+
       const locId = effectiveLocationId || order.locationId;
       if (!locId) {
         return { success: false, fbrStatus: 'SKIPPED', error: 'No location ID' };
