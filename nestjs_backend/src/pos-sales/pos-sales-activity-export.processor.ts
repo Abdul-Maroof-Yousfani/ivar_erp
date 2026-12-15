@@ -66,6 +66,7 @@ const COLUMNS: {
   { header: 'Activity Date & Time', key: 'activityDate', width: 20, group: 'Activity Info', numFmt: 'dd-mmm-yyyy hh:mm', align: 'center' },
   { header: 'Activity Type', key: 'activityType', width: 14, group: 'Activity Info', align: 'center' },
   { header: 'Activity Ref / Number', key: 'activityNumber', width: 22, group: 'Activity Info', align: 'center' },
+  { header: 'Shopify Order #', key: 'shopifyOrderNumber', width: 20, group: 'Activity Info', align: 'center' },
   { header: 'Parent Order #', key: 'parentOrderNumber', width: 20, group: 'Activity Info', align: 'center' },
   { header: 'Order Status', key: 'orderStatus', width: 14, group: 'Activity Info', align: 'center' },
 
@@ -204,7 +205,6 @@ export class PosSalesActivityExportProcessor {
 
       if (filters?.endDate) {
         end = new Date(filters.endDate);
-        end.setHours(23, 59, 59, 999);
       } else if (!filters?.search) {
         end = new Date();
         end.setHours(23, 59, 59, 999);
@@ -661,6 +661,7 @@ export class PosSalesActivityExportProcessor {
             id: `${order.id}-sale`,
             type: 'sale',
             number: order.orderNumber,
+            shopifyOrderNumber: order.referenceNumber || '',
             date: order.createdAt,
             amount: Number(order.grandTotal),
             orderId: order.id,
@@ -809,6 +810,7 @@ export class PosSalesActivityExportProcessor {
               id: `${order.id}-return`,
               type: 'return',
               number: order.returnNumber || 'Return',
+              shopifyOrderNumber: order.referenceNumber || '',
               date: returnDate,
               amount: exchangeVoucher ? Number(exchangeVoucher.faceValue) : returnedItems.reduce((s, i) => s + i.lineTotal, 0),
               orderId: order.id,
@@ -936,6 +938,7 @@ export class PosSalesActivityExportProcessor {
               id: `${order.id}-refund`,
               type: 'refund',
               number: order.refundNumber || 'Refund',
+              shopifyOrderNumber: order.referenceNumber || '',
               date: refundDate,
               amount: refundVouchers.length > 0 ? refundVouchers.reduce((sum, v) => sum + Number(v.faceValue), 0) : refundedItems.reduce((s, i) => s + i.lineTotal, 0),
               orderId: order.id,
@@ -988,6 +991,7 @@ export class PosSalesActivityExportProcessor {
               id: claim.id,
               type: 'claim',
               number: claim.claimNumber,
+              shopifyOrderNumber: order.referenceNumber || '',
               date: claim.submittedAt,
               status: claim.status,
               amount: Number(claim.claimedAmount),
@@ -1142,6 +1146,7 @@ export class PosSalesActivityExportProcessor {
                 activityDate: new Date(act.date),
                 activityType: act.type.toUpperCase(),
                 activityNumber: act.number,
+                shopifyOrderNumber: act.shopifyOrderNumber || '',
                 parentOrderNumber: act.type !== 'sale' ? act.orderNumber : '',
                 orderStatus: act.orderStatus || '',
 

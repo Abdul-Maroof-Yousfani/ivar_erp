@@ -52,6 +52,14 @@ function fmtTime(dateStr?: string | null): string {
     return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+// The picker represents calendar days. Send explicit day boundaries so the
+// preview and the background export use the same range in every timezone.
+function toDayBoundaryIso(date: Date, endOfDay = false): string {
+    const boundary = new Date(date);
+    boundary.setHours(endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+    return boundary.toISOString();
+}
+
 const TENDER_ICONS: Record<string, any> = {
     cash: Banknote,
     card: CreditCard,
@@ -130,8 +138,8 @@ export default function ERPSalesActivityReportPage() {
             page: currentPage,
             limit: pageSize,
             search: search.trim() || undefined,
-            startDate: dateRange.from?.toISOString(),
-            endDate: dateRange.to?.toISOString(),
+            startDate: dateRange.from ? toDayBoundaryIso(dateRange.from) : undefined,
+            endDate: dateRange.to ? toDayBoundaryIso(dateRange.to, true) : undefined,
             activityType: activityType === "all" ? undefined : activityType,
             locationId: locationId.length > 0 ? locationId.join(",") : undefined,
             merchantId: merchantId === "all" ? undefined : merchantId,
@@ -209,8 +217,8 @@ export default function ERPSalesActivityReportPage() {
         try {
             const res = await queueSalesActivityExport({
                 search: search.trim() || undefined,
-                startDate: dateRange.from?.toISOString(),
-                endDate: dateRange.to?.toISOString(),
+                startDate: dateRange.from ? toDayBoundaryIso(dateRange.from) : undefined,
+                endDate: dateRange.to ? toDayBoundaryIso(dateRange.to, true) : undefined,
                 activityType: activityType === "all" ? undefined : activityType,
                 locationId: locationId.length > 0 ? locationId.join(",") : undefined,
                 merchantId: merchantId === "all" ? undefined : merchantId,
@@ -654,6 +662,11 @@ export default function ERPSalesActivityReportPage() {
                                                 #{act.number}
                                             </span>
                                         </div>
+                                        {act.shopifyOrderNumber && (
+                                            <div className="text-[11px] font-mono text-muted-foreground">
+                                                Shopify: #{act.shopifyOrderNumber}
+                                            </div>
+                                        )}
                                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                                             <Calendar className="h-3 w-3" />
                                             <span>{fmtDate(act.date)} at {fmtTime(act.date)}</span>
@@ -896,6 +909,7 @@ export default function ERPSalesActivityReportPage() {
                                     <th className="p-3">Date / Time</th>
                                     <th className="p-3">Activity Type</th>
                                     <th className="p-3">Ref Number</th>
+                                    <th className="p-3">Shopify Order #</th>
                                     <th className="p-3">Outlet / POS</th>
                                     <th className="p-3">Customer</th>
                                     <th className="p-3">Merchant / Alliance</th>
@@ -926,6 +940,9 @@ export default function ERPSalesActivityReportPage() {
                                                         Order: #{act.orderNumber}
                                                     </div>
                                                 )}
+                                            </td>
+                                            <td className="p-3 font-mono text-muted-foreground">
+                                                {act.shopifyOrderNumber ? `#${act.shopifyOrderNumber}` : "—"}
                                             </td>
                                             <td className="p-3">
                                                 <div className="font-semibold text-foreground">{act.locationName || act.locationId}</div>

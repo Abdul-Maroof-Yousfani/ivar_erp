@@ -3021,7 +3021,6 @@ export class PosSalesService implements OnModuleInit {
 
     if (filters?.endDate) {
       end = new Date(filters.endDate);
-      end.setHours(23, 59, 59, 999);
     } else if (!filters?.search) {
       end = new Date();
       end.setHours(23, 59, 59, 999);
@@ -3461,6 +3460,7 @@ export class PosSalesService implements OnModuleInit {
         id: `${order.id}-sale`,
         type: 'sale',
         number: order.orderNumber,
+        shopifyOrderNumber: order.referenceNumber || undefined,
         date: order.createdAt,
         amount: Number(order.grandTotal),
         orderId: order.id,
@@ -3538,6 +3538,7 @@ export class PosSalesService implements OnModuleInit {
           id: `${order.id}-return`,
           type: 'return',
           number: order.returnNumber || primaryExchange?.code || 'Return',
+          shopifyOrderNumber: order.referenceNumber || undefined,
           date: returnDate,
           amount:
             totalExchangeAmount > 0
@@ -3609,6 +3610,7 @@ export class PosSalesService implements OnModuleInit {
           id: `${order.id}-refund`,
           type: 'refund',
           number: order.refundNumber || primaryRefund?.code || 'Refund',
+          shopifyOrderNumber: order.referenceNumber || undefined,
           date: refundDate,
           amount:
             totalRefundAmount > 0
@@ -3639,6 +3641,7 @@ export class PosSalesService implements OnModuleInit {
           id: claim.id,
           type: 'claim',
           number: claim.claimNumber,
+          shopifyOrderNumber: order.referenceNumber || undefined,
           date: claim.submittedAt,
           status: claim.status,
           amount: Number(claim.claimedAmount),
