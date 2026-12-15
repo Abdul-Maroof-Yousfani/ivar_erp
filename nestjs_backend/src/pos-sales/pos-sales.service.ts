@@ -311,108 +311,6 @@ export class PosSalesService implements OnModuleInit {
     return activeWarehouse.id;
   }
 
-  /**
-   * An OMS exchange voucher represents value from a sale that was never
-   * fiscalized. Only those vouchers are treated as a tax-inclusive discount
-   * on the replacement in-store sale. Normal exchange, gift and credit
-   * vouchers remain payment tenders and keep their existing FBR behaviour.
-   */
-  private async getUnfiscalizedOmsExchangeVoucherIds(
-    voucherIds: string[],
-    db: any,
-  ): Promise<Set<string>> {
-    if (!voucherIds.length) return new Set<string>();
-
-    const vouchers = await db.voucher.findMany({
-      where: {
-        id: { in: voucherIds },
-        voucherType: 'EXCHANGE',
-        isDeleted: false,
-      },
-      select: { id: true, sourceOrderId: true },
-    });
-    const sourceOrderIds = vouchers
-      .map((voucher: any) => voucher.sourceOrderId)
-      .filter((id: string | null): id is string => Boolean(id));
-    if (!sourceOrderIds.length) return new Set<string>();
-
-    const sourceOrders = await db.salesOrder.findMany({
-      where: { id: { in: sourceOrderIds } },
-      select: {
-        id: true,
-        locationId: true,
-        notes: true,
-        fbrInvoiceNumber: true,
-        fbrStatus: true,
-      },
-    });
-    const sourceLocationIds = sourceOrders
-      .map((order: any) => order.locationId)
-      .filter((id: string | null): id is string => Boolean(id));
-    const sourceLocations = sourceLocationIds.length
-      ? await db.location.findMany({
-          where: { id: { in: sourceLocationIds } },
-          select: { id: true, code: true, shortCode: true, name: true },
-        })
-      : [];
-    const sourceLocationById = new Map<string, any>(
-      sourceLocations.map((location: any) => [location.id, location]),
-    );
-    const sourceOrderById = new Map<string, any>(
-      sourceOrders.map((order: any) => [order.id, order]),
-    );
-
-    return new Set(
-      vouchers
-        .filter((voucher: any) => {
-          const sourceOrder = sourceOrderById.get(voucher.sourceOrderId);
-          if (!sourceOrder) return false;
-
-          const sourceLocation = sourceLocationById.get(
-            sourceOrder.locationId,
-          );
-          const code = String(sourceLocation?.code || '').toLowerCase();
-          const shortCode = String(sourceLocation?.shortCode || '').toLowerCase();
-          const name = String(sourceLocation?.name || '').toLowerCase();
-          const isOmsOrder =
-            Boolean(sourceOrder.notes?.includes('Source: Courierify')) ||
-            code.includes('oms') ||
-            shortCode.includes('oms') ||
-            name.includes('oms') ||
-            name.includes('order management');
-          const wasFiscalized =
-            Boolean(sourceOrder.fbrInvoiceNumber) ||
-            sourceOrder.fbrStatus === 'SYNCED';
-
-          return isOmsOrder && !wasFiscalized;
-        })
-        .map((voucher: any) => voucher.id),
-    );
-  }
-
-  private async getOmsExchangeVoucherRedemptionAmountForOrder(
-    orderId: string,
-    db: any,
-  ): Promise<number> {
-    const redemptions = await db.voucherRedemption.findMany({
-      where: { orderId },
-      select: { voucherId: true, amountUsed: true },
-    });
-    const voucherIds = redemptions.map((redemption: any) => redemption.voucherId);
-    const omsVoucherIds = await this.getUnfiscalizedOmsExchangeVoucherIds(
-      voucherIds,
-      db,
-    );
-
-    return redemptions
-      .filter((redemption: any) => omsVoucherIds.has(redemption.voucherId))
-      .reduce(
-        (sum: number, redemption: any) =>
-          sum + Number(redemption.amountUsed || 0),
-        0,
-      );
-  }
-
   async createOrder(
     dto: CreateSalesOrderDto,
     cashierUserId?: string,
@@ -797,126 +695,23 @@ export class PosSalesService implements OnModuleInit {
         }
 
         // Recalculate totalTax after alliance discount distribution (if applied)
-        let finalTotalTax = itemsData.reduce(
+        const finalTotalTax = itemsData.reduce(
           (acc, i) => acc + i.taxAmount,
           0,
         );
 
-        // Recalculate total with the chosen discount. An unfiscalized OMS
-        // exchange voucher is different from a normal payment voucher: it is
-        // the value of an OMS sale which never went to FBR, so its redeemed
-        // amount must reduce the taxable replacement sale as well.
-        let totalDiscount = finalLineItemDiscount + globalDiscAmt;
-        const omsVoucherRedemptions = dto.voucherRedemptions || [];
-        const omsVoucherIds = await this.getUnfiscalizedOmsExchangeVoucherIds(
-          omsVoucherRedemptions.map((redemption) => redemption.voucherId),
-          tx,
-        );
-        const omsVouchers = omsVoucherIds.size
-          ? await tx.voucher.findMany({
-              where: { id: { in: [...omsVoucherIds] } },
-              select: { id: true, faceValue: true, remainingBalance: true },
-            })
-          : [];
-        const omsVoucherBalanceById = new Map(
-          omsVouchers.map((voucher: any) => [
-            voucher.id,
-            Number(voucher.remainingBalance ?? voucher.faceValue),
-          ]),
-        );
-        const omsVoucherAmountsById = new Map<string, number>();
-        for (const redemption of omsVoucherRedemptions) {
-          if (!omsVoucherIds.has(redemption.voucherId)) continue;
-          omsVoucherAmountsById.set(
-            redemption.voucherId,
-            (omsVoucherAmountsById.get(redemption.voucherId) || 0) +
-              Number(redemption.amount || 0),
-          );
-        }
-        const requestedOmsVoucherAmount = [...omsVoucherAmountsById.entries()].reduce(
-          (sum, [voucherId, amount]) =>
-            sum + Math.min(amount, omsVoucherBalanceById.get(voucherId) || 0),
-          0,
-        );
-        const taxableTotalBeforeOmsVoucher = Math.max(
-          0,
-          subtotal - totalDiscount + finalTotalTax,
-        );
-        const omsVoucherDiscountGross = Math.min(
-          requestedOmsVoucherAmount,
-          taxableTotalBeforeOmsVoucher,
-        );
-
-        if (omsVoucherDiscountGross > 0) {
-          const grossBeforeOmsVoucher = itemsData.reduce(
-            (sum, item) => sum + item.lineTotal,
-            0,
-          );
-          let allocatedGrossDiscount = 0;
-          let addedWostDiscount = 0;
-
-          itemsData = itemsData.map((item, index) => {
-            const isLastItem = index === itemsData.length - 1;
-            const grossDiscount = isLastItem
-              ? omsVoucherDiscountGross - allocatedGrossDiscount
-              : Math.min(
-                  item.lineTotal,
-                  Math.round(
-                    (omsVoucherDiscountGross * item.lineTotal * 100) /
-                      Math.max(grossBeforeOmsVoucher, 1),
-                  ) / 100,
-                );
-            allocatedGrossDiscount += grossDiscount;
-
-            const taxDivisor = 1 + item.taxPercent / 100;
-            const additionalWostDiscount =
-              Math.round((grossDiscount / taxDivisor) * 100) / 100;
-            const itemWost =
-              (item.unitPrice / taxDivisor) * item.quantity;
-            const discountedWost = Math.max(
-              0,
-              itemWost - item.discountAmount - additionalWostDiscount,
-            );
-            const taxAmount =
-              Math.round(discountedWost * (item.taxPercent / 100) * 100) /
-              100;
-            addedWostDiscount += additionalWostDiscount;
-
-            return {
-              ...item,
-              discountAmount: item.discountAmount + additionalWostDiscount,
-              taxAmount,
-              lineTotal: Math.round((discountedWost + taxAmount) * 100) / 100,
-            };
-          });
-
-          totalDiscount += addedWostDiscount;
-          finalTotalTax = itemsData.reduce(
-            (sum, item) => sum + item.taxAmount,
-            0,
-          );
-        }
-
+        // Recalculate total with the chosen discount
+        const totalDiscount = finalLineItemDiscount + globalDiscAmt;
         const location = await tx.location.findUnique({
           where: { id: locationId },
           select: { fbrEnabled: true, fbrNtn: true, name: true },
         });
-        // No FBR transaction is created for an OMS-voucher-only replacement,
-        // and the approved OMS voucher rule does not add the POS fee to a
-        // replacement sale funded by such a voucher.
-        const fbrPosFee =
-          location?.fbrEnabled && location?.fbrNtn && omsVoucherDiscountGross <= 0
-            ? 1
-            : 0;
+        const fbrPosFee = location?.fbrEnabled && location?.fbrNtn ? 1 : 0;
         const grandTotal = Math.max(
           0,
           Math.round(subtotal - totalDiscount + finalTotalTax + fbrPosFee),
         );
-        const nonDiscountTenderTotal = Math.max(
-          0,
-          totalPaid - omsVoucherDiscountGross,
-        );
-        const changeAmount = Math.max(0, nonDiscountTenderTotal - grandTotal);
+        const changeAmount = Math.max(0, totalPaid - grandTotal);
 
         // Debug logging
         console.log('=== GRAND TOTAL CALCULATION ===');
@@ -953,16 +748,15 @@ export class PosSalesService implements OnModuleInit {
         }
 
         // Determine payment status - round both values to 2 decimals for comparison
-        const totalPaidRounded =
-          Math.round(nonDiscountTenderTotal * 100) / 100;
+        const totalPaidRounded = Math.round(totalPaid * 100) / 100;
         const grandTotalRounded = Math.round(grandTotal * 100) / 100;
 
         let paymentStatus: string;
 
         // Debug logging
         console.log('Payment Status Calculation:', {
-          totalPaid: nonDiscountTenderTotal,
-          totalPaidRounded: Math.round(nonDiscountTenderTotal * 100) / 100,
+          totalPaid,
+          totalPaidRounded,
           grandTotal,
           grandTotalRounded,
           difference: totalPaidRounded - grandTotalRounded,
@@ -974,12 +768,10 @@ export class PosSalesService implements OnModuleInit {
                 : 'UNPAID',
         });
 
-        const paymentTotalRounded =
-          Math.round(nonDiscountTenderTotal * 100) / 100;
-        if (paymentTotalRounded >= grandTotalRounded) {
+        if (totalPaidRounded >= grandTotalRounded) {
           // Full payment received
           paymentStatus = 'paid';
-        } else if (paymentTotalRounded > 0) {
+        } else if (totalPaidRounded > 0) {
           // Partial payment received
           paymentStatus = 'partial';
         } else {
@@ -1284,11 +1076,6 @@ export class PosSalesService implements OnModuleInit {
             where: { id: result.data.id },
             data: { fbrStatus: 'FAILED' },
           });
-        } else if (fbrResult.fbrStatus === 'SKIPPED') {
-          // The OMS-voucher-only path persists SKIPPED inside syncWithFbr;
-          // retain the returned status for checkout without changing the
-          // historical handling of other skipped FBR configurations.
-          result.data.fbrStatus = 'SKIPPED';
         }
         result.data.fbrSynced = fbrResult.success;
         result.data.fbrError = fbrResult.error;
@@ -1377,27 +1164,6 @@ export class PosSalesService implements OnModuleInit {
     );
     const db = tx || this.prisma;
     try {
-      const omsExchangeVoucherRedemptionAmount =
-        await this.getOmsExchangeVoucherRedemptionAmountForOrder(order.id, db);
-      const remainingTaxableSale = itemsData.reduce(
-        (sum, item) => sum + Number(item.lineTotal || 0),
-        0,
-      );
-      if (
-        omsExchangeVoucherRedemptionAmount > 0 &&
-        remainingTaxableSale <= 0.01
-      ) {
-        const error =
-          'OMS exchange voucher fully covers this unfiscalized OMS replacement sale';
-        this.logger.log(`[FBR Sync] ${error} — skipping FBR invoice`);
-        await db.salesOrder.update({
-          where: { id: order.id },
-          data: { fbrStatus: 'SKIPPED' },
-        });
-        order.fbrStatus = 'SKIPPED';
-        return { success: false, fbrStatus: 'SKIPPED', error };
-      }
-
       // ── Load location FBR config ───────────────────────────────
       if (!order.locationId) {
         this.logger.warn(

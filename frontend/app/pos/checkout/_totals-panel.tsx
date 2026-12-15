@@ -15,7 +15,6 @@ interface TotalsPanelProps {
     appliedCoupon: AppliedCoupon | null;
     selectedAlliance: AllianceConfig | null;
     orderDiscount: number;
-    omsExchangeVoucherAmount: number;
     itemTax: number;
     fbrPosFee: number;
     grandTotal: number;
@@ -25,7 +24,7 @@ interface TotalsPanelProps {
 export function TotalsPanel({
     cartItemCount, subtotal, finalItemDiscounts, itemDiscounts,
     discountMode, selectedPromo, appliedCoupon, selectedAlliance,
-    orderDiscount, omsExchangeVoucherAmount, itemTax, fbrPosFee, grandTotal, fmtCurrency,
+    orderDiscount, itemTax, fbrPosFee, grandTotal, fmtCurrency,
 }: TotalsPanelProps) {
     return (
         <div className="rounded-xl border bg-card px-4 py-3 space-y-2 text-sm">
@@ -61,13 +60,6 @@ export function TotalsPanel({
                         {discountMode === "manual" && "Manual Discount"}
                     </span>
                     <span className="font-mono">−{fmtCurrency(orderDiscount)}</span>
-                </div>
-            )}
-
-            {omsExchangeVoucherAmount > 0 && (
-                <div className="flex justify-between text-primary">
-                    <span>OMS Exchange Voucher (tax-inclusive)</span>
-                    <span className="font-mono">âˆ’{fmtCurrency(omsExchangeVoucherAmount)}</span>
                 </div>
             )}
 

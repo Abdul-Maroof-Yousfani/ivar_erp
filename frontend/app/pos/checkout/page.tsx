@@ -355,13 +355,9 @@ export default function CheckoutPage() {
         id: string; code: string; voucherType: string;
         faceValue: number; remainingBalance: number; description?: string;
         customerId?: string; requireCustomerMatch: boolean;
-        isUnfiscalizedOmsExchangeVoucher?: boolean;
     } | null>(null);
     const [voucherError, setVoucherError] = useState<string | null>(null);
-    const [appliedVouchers, setAppliedVouchers] = useState<{
-        voucherId: string; code: string; amount: number;
-        isUnfiscalizedOmsExchangeVoucher?: boolean;
-    }[]>([]);
+    const [appliedVouchers, setAppliedVouchers] = useState<{ voucherId: string; code: string; amount: number }[]>([]);
     const voucherDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // ── Refs for keyboard shortcuts ────────────────────────────────────
@@ -445,12 +441,7 @@ export default function CheckoutPage() {
     }, 0);
 
     const hasFbrInfo = !!(user?.terminal?.location?.fbrEnabled && user?.terminal?.location?.fbrNtn);
-    const omsExchangeVoucherAmount = appliedVouchers
-        .filter(voucher => voucher.isUnfiscalizedOmsExchangeVoucher)
-        .reduce((sum, voucher) => sum + voucher.amount, 0);
-    // A qualifying OMS exchange voucher offsets an unfiscalized OMS sale. It
-    // is therefore not an extra FBR POS-fee-bearing payment at checkout.
-    const activeFbrFee = hasFbrInfo && omsExchangeVoucherAmount <= 0 ? FBR_POS_FEE : 0;
+    const activeFbrFee = hasFbrInfo ? FBR_POS_FEE : 0;
 
     const grandTotalBeforeManual = Math.round(subtotal - itemDiscounts + defaultItemTax + activeFbrFee);
 
@@ -547,21 +538,9 @@ export default function CheckoutPage() {
         itemTax = defaultItemTax;
     }
 
-    const taxableTotalBeforeOmsVoucher = Math.max(0, subtotal - totalDiscount + itemTax);
-    const appliedOmsExchangeVoucherAmount = Math.min(
-        omsExchangeVoucherAmount,
-        taxableTotalBeforeOmsVoucher,
-    );
-    // Grand total includes FBR POS Fee. The OMS voucher amount is an
-    // inclusive-of-tax discount, matching the backend FBR payload treatment.
-    const grandTotal = Math.round(
-        Math.max(0, taxableTotalBeforeOmsVoucher - appliedOmsExchangeVoucherAmount) + activeFbrFee,
-    );
-    const omsVoucherTenderAmount = tenders.reduce((sum, tender) => {
-        const appliedVoucher = appliedVouchers.find(voucher => voucher.voucherId === tender.voucherId);
-        return sum + (appliedVoucher?.isUnfiscalizedOmsExchangeVoucher ? tender.amount : 0);
-    }, 0);
-    const totalPaid = Math.max(0, tenders.reduce((a, t) => a + t.amount, 0) - omsVoucherTenderAmount);
+    // Grand total includes FBR POS Fee
+    const grandTotal = Math.round(Math.max(0, subtotal - totalDiscount + itemTax) + activeFbrFee);
+    const totalPaid = tenders.reduce((a, t) => a + t.amount, 0);
     const balanceDue = Math.max(0, grandTotal - totalPaid);
     const changeAmount = Math.max(0, totalPaid - grandTotal);
 
@@ -702,12 +681,7 @@ export default function CheckoutPage() {
             return;
         }
         const amount = Math.min(tenderAmount, validatedVoucher.remainingBalance);
-        setAppliedVouchers(prev => [...prev, {
-            voucherId: validatedVoucher.id,
-            code: validatedVoucher.code,
-            amount,
-            isUnfiscalizedOmsExchangeVoucher: validatedVoucher.isUnfiscalizedOmsExchangeVoucher,
-        }]);
+        setAppliedVouchers(prev => [...prev, { voucherId: validatedVoucher.id, code: validatedVoucher.code, amount }]);
         setTenders(prev => [...prev, { 
             method: "voucher", 
             amount, 
@@ -845,7 +819,7 @@ export default function CheckoutPage() {
                 const orderData = res.data.data;
                 sessionStorage.removeItem("pos_cart");
                 sessionStorage.removeItem("pos_hold_order_id");
-                if (hasFbrInfo && !orderData?.fbrInvoiceNumber && orderData?.fbrStatus !== "SKIPPED") {
+                if (hasFbrInfo && !orderData?.fbrInvoiceNumber) {
                     setPendingFbrOrder(orderData);
                     setShowFbrRetryModal(true);
                 } else {
@@ -861,7 +835,6 @@ export default function CheckoutPage() {
         appliedCoupon, selectedAlliance, allianceMeta, manualDiscountType, manualDiscountValue,
         manualDiscountNote, orderDiscount, grandTotal, balanceDue, selectedCustomer, selectedCashierId,
         isGiftReceipt, appliedVouchers, holdOrderId, settings.requireCustomer, selectedMerchant,
-        hasFbrInfo,
     ]);
 
     // ── Credit Sale ────────────────────────────────────────────────────
@@ -1338,7 +1311,6 @@ export default function CheckoutPage() {
                             appliedCoupon={appliedCoupon}
                             selectedAlliance={selectedAlliance}
                             orderDiscount={orderDiscount}
-                            omsExchangeVoucherAmount={appliedOmsExchangeVoucherAmount}
                             itemTax={itemTax}
                             fbrPosFee={activeFbrFee}
                             grandTotal={grandTotal}
