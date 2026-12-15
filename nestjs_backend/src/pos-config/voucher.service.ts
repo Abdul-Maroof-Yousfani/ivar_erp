@@ -617,6 +617,36 @@ export class VoucherService {
                 }
             }
 
+            // Keep checkout totals in sync with the POS sale rule: an
+            // EXCHANGE voucher originating from an unfiscalized OMS order is
+            // a tax-inclusive offset, not an additional tender amount.
+            let isUnfiscalizedOmsExchangeVoucher = false;
+            if (voucher.voucherType === 'EXCHANGE' && voucher.sourceOrderId) {
+                const sourceOrder = await this.prisma.salesOrder.findUnique({
+                    where: { id: voucher.sourceOrderId },
+                    select: {
+                        locationId: true,
+                        notes: true,
+                        fbrInvoiceNumber: true,
+                        fbrStatus: true,
+                    },
+                });
+                const sourceLocation = sourceOrder?.locationId
+                    ? await this.prisma.location.findUnique({
+                        where: { id: sourceOrder.locationId },
+                        select: { code: true, shortCode: true, name: true },
+                    })
+                    : null;
+                const code = String(sourceLocation?.code || '').toLowerCase();
+                const shortCode = String(sourceLocation?.shortCode || '').toLowerCase();
+                const name = String(sourceLocation?.name || '').toLowerCase();
+                const isOms = Boolean(sourceOrder?.notes?.includes('Source: Courierify')) ||
+                    code.includes('oms') || shortCode.includes('oms') ||
+                    name.includes('oms') || name.includes('order management');
+                isUnfiscalizedOmsExchangeVoucher = Boolean(sourceOrder) && isOms &&
+                    !sourceOrder?.fbrInvoiceNumber && sourceOrder?.fbrStatus !== 'SYNCED';
+            }
+
             return {
                 status: true,
                 data: {
@@ -630,6 +660,7 @@ export class VoucherService {
                     customerId: voucher.customerId,
                     requireCustomerMatch: voucher.requireCustomerMatch,
                     expiresAt: voucher.expiresAt,
+                    isUnfiscalizedOmsExchangeVoucher,
                 },
                 message: 'Voucher is valid',
             };
