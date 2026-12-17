@@ -135,15 +135,17 @@ export function DashboardContent() {
                     trend={stats.overview.pendingLeaves.trend !== 0 ? `${Math.abs(stats.overview.pendingLeaves.trend || 0)}%` : undefined}
                     trendType={stats.overview.pendingLeaves.trendType}
                 />
-                <StatsCard
-                    title="Attendance Queries"
-                    value={stats.overview.pendingAttendanceQueries.value}
-                    icon={AlertCircle}
-                    description="Open regularization requests"
-                    highlight={stats.overview.pendingAttendanceQueries.value > 0}
-                    trend={stats.overview.pendingAttendanceQueries.trend !== 0 ? `${Math.abs(stats.overview.pendingAttendanceQueries.trend || 0)}%` : undefined}
-                    trendType={stats.overview.pendingAttendanceQueries.trendType}
-                />
+                <Link href="/hr/attendance/request-list" className="block">
+                    <StatsCard
+                        title="Attendance Queries"
+                        value={stats.overview.pendingAttendanceQueries.value}
+                        icon={AlertCircle}
+                        description="Open regularization requests"
+                        highlight={stats.overview.pendingAttendanceQueries.value > 0}
+                        trend={stats.overview.pendingAttendanceQueries.trend !== 0 ? `${Math.abs(stats.overview.pendingAttendanceQueries.trend || 0)}%` : undefined}
+                        trendType={stats.overview.pendingAttendanceQueries.trendType}
+                    />
+                </Link>
             </div>
 
             <div className="grid gap-6 md:grid-cols-12">

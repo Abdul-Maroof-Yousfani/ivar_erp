@@ -1143,6 +1143,7 @@ export const menuData: MenuItem[] = [
       "hr.attendance.view",
       "hr.attendance.update",
       "hr.attendance.exemptions-list",
+      "hr.attendance.request",
       "hr.attendance.request-list",
       "hr.attendance.summary",
       "hr.working-hour-policy.read",
@@ -1155,6 +1156,7 @@ export const menuData: MenuItem[] = [
           "hr.attendance.view",
           "hr.attendance.update",
           "hr.attendance.exemptions-list",
+          "hr.attendance.request",
           "hr.attendance.request-list",
           "hr.attendance.summary",
           "hr.request-forwarding.attendance",
@@ -1180,16 +1182,16 @@ export const menuData: MenuItem[] = [
             href: "/hr/attendance/warnings",
             permissions: ["hr.attendance.summary", "hr.attendance.view"],
           },
-          // {
-          //   title: "Request",
-          //   href: "/hr/attendance/request",
-          //   permissions: ["hr.attendance.request"],
-          // },
-          // {
-          //   title: "Request List",
-          //   href: "/hr/attendance/request-list",
-          //   permissions: ["hr.attendance.request-list"],
-          // },
+          {
+            title: "Request",
+            href: "/hr/attendance/request",
+            permissions: ["hr.attendance.request"],
+          },
+          {
+            title: "Request List",
+            href: "/hr/attendance/request-list",
+            permissions: ["hr.attendance.request-list"],
+          },
           // {
           //   title: "Exemptions",
           //   href: "/hr/attendance/exemptions",
