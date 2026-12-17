@@ -96,7 +96,8 @@ export class UploadController {
   // Public endpoint for viewing images (no auth required)
   async getUpload(@Param('id') id: string, @Res() reply: FastifyReply) {
     try {
-      const item = await this.uploadService.getUpload(id);
+      const result = await this.uploadService.resolveAndDownloadUpload(id);
+      const { item } = result;
       if (!item || !item.path) {
         return reply
           .status(404)
@@ -106,8 +107,6 @@ export class UploadController {
       reply.header('Access-Control-Allow-Origin', '*');
       reply.header('Access-Control-Allow-Methods', 'GET, OPTIONS');
       reply.header('Cross-Origin-Resource-Policy', 'cross-origin');
-
-      const result = await this.uploadService.downloadUpload(id);
 
       // S3 fallback: redirect to signed/public URL if stream isn't directly available
       if (result.url && (!result.stream || (result.stream as any).destroyed)) {
@@ -130,7 +129,7 @@ export class UploadController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Download upload file' })
   async downloadUpload(@Param('id') id: string, @Res() reply: FastifyReply) {
-    const result = await this.uploadService.downloadUpload(id);
+    const result = await this.uploadService.resolveAndDownloadUpload(id);
     const { item } = result;
 
     // S3: redirect to signed URL for direct download

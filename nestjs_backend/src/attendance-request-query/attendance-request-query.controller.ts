@@ -6,6 +6,7 @@ import {
   Param,
   Post,
   Put,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -17,9 +18,9 @@ import { CreateAttendanceRequestQueryDto } from './dto/create-attendance-request
 import {
   ApiTags,
   ApiOperation,
-  ApiResponse,
   ApiBearerAuth,
   ApiBody,
+  ApiQuery,
 } from '@nestjs/swagger';
 
 @ApiTags('Attendance Request Query')
@@ -27,13 +28,28 @@ import {
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('api')
 export class AttendanceRequestQueryController {
-  constructor(private service: AttendanceRequestQueryService,) {}
+  constructor(private service: AttendanceRequestQueryService) {}
 
   @Get('attendance-request-queries')
   @Permissions('hr.attendance.request-list')
   @ApiOperation({ summary: 'List attendance request queries' })
-  async list() {
-    return this.service.list();
+  @ApiQuery({ name: 'status', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'fromDate', required: false })
+  @ApiQuery({ name: 'toDate', required: false })
+  async list(
+    @Req() req: any,
+    @Query('status') status?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('employeeId') employeeId?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+  ) {
+    return this.service.list(
+      { status, departmentId, employeeId, fromDate, toDate },
+      { userId: req.user?.userId },
+    );
   }
 
   @Get('attendance-request-queries/:id')
@@ -102,19 +118,24 @@ export class AttendanceRequestQueryController {
       type: 'object',
       properties: {
         rejectionReason: { type: 'string' },
+        remarks: { type: 'string' },
       },
     },
   })
   async reject(
     @Param('id') id: string,
-    @Body() body: { rejectionReason?: string },
+    @Body() body: { rejectionReason?: string; remarks?: string },
     @Req() req: any,
   ) {
-    return this.service.reject(id, body, {
-      userId: req.user?.userId,
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-    });
+    return this.service.reject(
+      id,
+      { rejectionReason: body?.rejectionReason ?? body?.remarks },
+      {
+        userId: req.user?.userId,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
+    );
   }
 
   @Put('attendance-request-queries/:id/reject-level/:level')
@@ -127,21 +148,27 @@ export class AttendanceRequestQueryController {
       type: 'object',
       properties: {
         rejectionReason: { type: 'string' },
+        remarks: { type: 'string' },
       },
     },
   })
   async rejectLevel(
     @Param('id') id: string,
     @Param('level') level: string,
-    @Body() body: { rejectionReason?: string },
+    @Body() body: { rejectionReason?: string; remarks?: string },
     @Req() req: any,
   ) {
     const levelNumber = Number(level);
-    return this.service.rejectLevel(id, levelNumber as 1 | 2, body, {
-      userId: req.user?.userId,
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-    });
+    return this.service.rejectLevel(
+      id,
+      levelNumber as 1 | 2,
+      { rejectionReason: body?.rejectionReason ?? body?.remarks },
+      {
+        userId: req.user?.userId,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
+    );
   }
 
   @Delete('attendance-request-queries/:id')

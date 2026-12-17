@@ -93,10 +93,10 @@ export class ChangePasswordDto {
 }
 
 export class UpdateUserProfileDto {
-  @ApiProperty({ example: '550e8400-e29b-41d4-a716-446655440000' })
-  @IsNotEmpty()
+  @ApiPropertyOptional({ example: '550e8400-e29b-41d4-a716-446655440000' })
+  @IsOptional()
   @IsString()
-  id: string;
+  id?: string;
 
   @ApiPropertyOptional({ example: 'John' })
   @IsOptional()
@@ -117,6 +117,11 @@ export class UpdateUserProfileDto {
   @IsOptional()
   @IsString()
   avatar?: string;
+
+  @ApiPropertyOptional({ example: 'https://example.com/avatar.jpg' })
+  @IsOptional()
+  @IsString()
+  avatarUrl?: string;
 
   @ApiPropertyOptional({ example: 'active' })
   @IsOptional()
