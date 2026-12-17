@@ -15,6 +15,8 @@ type StoreState = {
   }>;
   salesOrder: any | null;
   salesOrderItems: any[];
+  customers: any[];
+  otherOrderCountByCustomer: Record<string, number>;
   transferRequests: any[];
   stockLedger: any[];
   inventoryItems: any[];
@@ -53,6 +55,8 @@ function createHarness(initialState: Partial<StoreState> = {}) {
     ],
     salesOrder: null,
     salesOrderItems: [],
+    customers: [],
+    otherOrderCountByCustomer: {},
     transferRequests: [],
     stockLedger: [],
     inventoryItems: [],
@@ -211,8 +215,30 @@ function createHarness(initialState: Partial<StoreState> = {}) {
       findUnique: async () => ({ id: 'wh-khi', code: 'WH-KHI', name: 'Warehouse-IV' }),
     },
     customer: {
-      findFirst: async () => ({ id: 'cust-1' }),
-      create: async () => ({ id: 'cust-1' }),
+      findUnique: async ({ where }: any) =>
+        state.customers.find((c) => c.id === where.id) || null,
+      findFirst: async ({ where }: any) => {
+        if (!where?.OR) return state.customers[0] || null;
+        return (
+          state.customers.find((c) =>
+            where.OR.some(
+              (cond: any) =>
+                (cond.contactNo && c.contactNo === cond.contactNo) ||
+                (cond.email && c.email === cond.email),
+            ),
+          ) || null
+        );
+      },
+      create: async ({ data }: any) => {
+        const cust = { id: `cust-${state.customers.length + 1}`, ...data };
+        state.customers.push(cust);
+        return cust;
+      },
+      update: async ({ where, data }: any) => {
+        const cust = state.customers.find((c) => c.id === where.id);
+        if (cust) Object.assign(cust, data);
+        return cust;
+      },
     },
     item: {
       findMany: async () => state.itemsMaster,
@@ -256,6 +282,11 @@ function createHarness(initialState: Partial<StoreState> = {}) {
               returns: state.posReturnsCount > 0 ? [{ id: 'ret-1' }] : [],
             }
           : null,
+      count: async ({ where }: any) => {
+        const cid = where?.customerId;
+        const currentMatch = state.salesOrder?.customerId === cid ? 1 : 0;
+        return currentMatch + (state.otherOrderCountByCustomer[cid] || 0);
+      },
       update: tx.salesOrder.update,
     },
     salesOrderItem: {
@@ -620,5 +651,103 @@ describe('CourierifyService order edit & cancel/rebook stock reconciliation', ()
     expect(crds.length).toBe(1);
     expect(crds[0].faceValue).toBe(500);
     expect(transactions.find((t) => t.action === 'REDEEMED_ONLINE')?.amountUsed).toBe(1000);
+  });
+
+  it('updates Customer record and SalesOrder.notes when cancelled and re-booked with updated name, phone, city, and address', async () => {
+    const { service, state } = createHarness();
+
+    await sendWebhook(service, 'ev-c1', 'shipment.booked', '2026-12-17T06:18:00Z', {
+      ...makeOrderPayload([1, 2], 'TRK-OLD', 2609),
+      customer: {
+        name: 'test order',
+        phone: '03498712798',
+        city: 'KARACHI',
+        address: 'mehran town',
+      },
+    });
+
+    expect(state.customers).toHaveLength(1);
+    expect(state.salesOrder.customerId).toBe('cust-1');
+    expect(state.salesOrder.notes).toContain('Customer: test order (03498712798)');
+    expect(state.salesOrder.notes).toContain('City: KARACHI');
+    expect(state.salesOrder.notes).toContain('Address: mehran town, KARACHI');
+
+    await sendWebhook(service, 'ev-c2', 'shipment.cancelled', '2026-12-17T06:20:00Z', {
+      orderName: '#132473',
+      orderId: 'ord-132473',
+      trackingNumber: 'TRK-OLD',
+    });
+
+    const updatedPayload = {
+      ...makeOrderPayload([1, 2], 'TRK-NEW', 2609),
+      customer: {
+        name: 'Ali Raza',
+        phone: '03001112233',
+        city: 'LAHORE',
+        address: 'House 12, Gulberg III',
+      },
+    };
+    state.remoteOrderResponse = updatedPayload;
+
+    await sendWebhook(service, 'ev-c3', 'shipment.booked', '2026-12-17T06:25:00Z', updatedPayload);
+
+    expect(state.salesOrder.status).toBe('booked');
+    expect(state.customers).toHaveLength(1);
+    expect(state.customers[0]).toMatchObject({
+      id: 'cust-1',
+      name: 'Ali Raza',
+      contactNo: '03001112233',
+      address: 'House 12, Gulberg III, LAHORE',
+    });
+    expect(state.salesOrder.notes).toContain('Customer: Ali Raza (03001112233)');
+    expect(state.salesOrder.notes).toContain('City: LAHORE');
+    expect(state.salesOrder.notes).toContain('Address: House 12, Gulberg III, LAHORE');
+    expect(state.salesOrder.notes).toContain('Tracking: TRK-NEW');
+    expect(state.transferRequests[2].notes).toContain('(Ali Raza)');
+  });
+
+  it('creates and links a new Customer when phone changes on a customer shared across multiple orders', async () => {
+    const { service, state } = createHarness({
+      otherOrderCountByCustomer: { 'cust-1': 2 },
+    });
+
+    await sendWebhook(service, 'ev-s1', 'shipment.booked', '2026-12-17T06:18:00Z', {
+      ...makeOrderPayload([1], 'TRK-1', 1410),
+      customer: {
+        name: 'Original Customer',
+        phone: '03009998888',
+        city: 'KARACHI',
+        address: 'Clifton',
+      },
+    });
+
+    const updatedPayload = {
+      ...makeOrderPayload([1], 'TRK-2', 1410),
+      customer: {
+        name: 'New Recipient',
+        phone: '03217776655',
+        city: 'ISLAMABAD',
+        address: 'F-7 Markaz',
+      },
+    };
+    state.remoteOrderResponse = updatedPayload;
+
+    await sendWebhook(service, 'ev-s2', 'shipment.booked', '2026-12-17T06:22:00Z', updatedPayload);
+
+    expect(state.customers).toHaveLength(2);
+    expect(state.customers[0]).toMatchObject({
+      id: 'cust-1',
+      name: 'Original Customer',
+      contactNo: '03009998888',
+    });
+    expect(state.customers[1]).toMatchObject({
+      id: 'cust-2',
+      name: 'New Recipient',
+      contactNo: '03217776655',
+      address: 'F-7 Markaz, ISLAMABAD',
+    });
+    expect(state.salesOrder.customerId).toBe('cust-2');
+    expect(state.salesOrder.notes).toContain('Customer: New Recipient (03217776655)');
+    expect(state.salesOrder.notes).toContain('City: ISLAMABAD');
   });
 });
