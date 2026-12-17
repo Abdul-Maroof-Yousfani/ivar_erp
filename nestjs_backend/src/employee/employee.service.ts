@@ -803,11 +803,13 @@ export class EmployeeService {
         if (user) {
           userId = user.id;
 
-          // Update user avatar and employeeId if provided
+          // Update user avatar, phone, and employeeId if provided
           const avatarUrlValue = getBodyString('avatarUrl');
+          const contactNumberValue = getBodyString('contactNumber');
           const updateData: any = {};
           if (avatarUrlValue) updateData.avatar = avatarUrlValue;
           if (employeeIdValue) updateData.employeeId = employeeIdValue;
+          if (contactNumberValue) updateData.phone = contactNumberValue;
           if (Object.keys(updateData).length > 0) {
             await this.prismaMaster.user.update({
               where: { id: user.id },
@@ -1763,6 +1765,7 @@ export class EmployeeService {
           if (avatarUrlValue !== undefined) updateData.avatar = avatarUrlValue;
           if (employeeIdValue !== undefined) updateData.employeeId = employeeIdValue;
           if (officialEmailValue !== undefined) updateData.email = officialEmailValue || null;
+          if (contactNumberValue !== undefined) updateData.phone = contactNumberValue || null;
           if (Object.keys(updateData).length > 0) {
             await this.prismaMaster.user.update({
               where: { id: updated.userId },
@@ -1793,6 +1796,7 @@ export class EmployeeService {
             if (avatarUrlValue !== undefined) updateData.avatar = avatarUrlValue;
             if (employeeIdValue !== undefined) updateData.employeeId = employeeIdValue;
             if (officialEmailValue !== undefined) updateData.email = officialEmailValue || null;
+            if (contactNumberValue !== undefined) updateData.phone = contactNumberValue || null;
             if (Object.keys(updateData).length > 0) {
               await this.prismaMaster.user.update({
                 where: { id: user.id },
@@ -2799,7 +2803,15 @@ export class EmployeeService {
       if (existing.userId) {
         await this.prismaMaster.user.update({
           where: { id: existing.userId },
-          data: { status: 'active' },
+          data: {
+            status: 'active',
+            ...(updateData.contactNumber
+              ? { phone: updateData.contactNumber as string }
+              : {}),
+            ...(updateData.employeeId
+              ? { employeeId: updateData.employeeId as string }
+              : {}),
+          },
         });
       }
 
