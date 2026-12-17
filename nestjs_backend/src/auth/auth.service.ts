@@ -20,6 +20,7 @@ import {
   ALLOWED_LOCATIONS_PREF_KEY,
   parseAllowedLocationIds,
 } from '../common/utils/location-scope.util';
+import { formatUploadUrl } from '../common/utils/upload-url.util';
 import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -1225,6 +1226,10 @@ export class AuthService {
       ? []
       : parseAllowedLocationIds(allowedLocPref?.value);
 
+    if (user.avatar) {
+      user.avatar = formatUploadUrl(user.avatar);
+    }
+
     // Resolve employee details if prisma is available
     await this.enrichUserWithEmployee(user, userId);
 
@@ -1262,6 +1267,7 @@ export class AuthService {
 
         user.employee = {
           ...employee,
+          avatarUrl: formatUploadUrl(user.avatar) || null,
           department: dept,
           designation: desg,
         };
@@ -1402,6 +1408,9 @@ export class AuthService {
         updateData[key] = data[key];
       }
     }
+    if (updateData.avatar === undefined && data.avatarUrl !== undefined) {
+      updateData.avatar = data.avatarUrl;
+    }
 
     if (Object.keys(updateData).length === 0) {
       return { status: false, message: 'No valid fields to update' };
@@ -1414,6 +1423,10 @@ export class AuthService {
         role: { include: { permissions: { include: { permission: true } } } },
       },
     })) as any;
+
+    if (user.avatar) {
+      user.avatar = formatUploadUrl(user.avatar);
+    }
 
     // Resolve employee details if prisma is available
     await this.enrichUserWithEmployee(user, userId);

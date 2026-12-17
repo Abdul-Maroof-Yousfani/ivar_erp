@@ -52,7 +52,7 @@ describe('AuthService - me & updateMe employee contactNumber', () => {
         firstName: 'KASHAN',
         lastName: 'ALI',
         phone: null,
-        avatar: null,
+        avatar: '/uploads/file-123',
         employeeId: 'IVAR-0003',
         status: 'active',
         roleId: 'role-1',
@@ -93,7 +93,9 @@ describe('AuthService - me & updateMe employee contactNumber', () => {
       },
     });
     expect(res.data.phone).toBeNull();
+    expect(res.data.avatar).toBe('/api/uploads/file-123');
     expect(res.data.employee.contactNumber).toBe('03001234567');
+    expect(res.data.employee.avatarUrl).toBe('/api/uploads/file-123');
     expect(res.data.employee.department).toEqual({ id: 'dept-1', name: 'FRP' });
     expect(res.data.employee.designation).toEqual({ id: 'desg-1', name: 'Head of FRP' });
   });
@@ -122,9 +124,20 @@ describe('AuthService - me & updateMe employee contactNumber', () => {
       employeeFindUnique,
     });
 
-    const res = await service.updateMe('user-1', { phone: '03334445566' });
+    const res = await service.updateMe('user-1', {
+      phone: '03334445566',
+      avatarUrl: '/api/uploads/new-pic?companyId=comp-1',
+    });
 
     expect(res.status).toBe(true);
+    expect(userUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: {
+          phone: '03334445566',
+          avatar: '/api/uploads/new-pic?companyId=comp-1',
+        },
+      }),
+    );
     expect(res.data.employee.contactNumber).toBe('03001234567');
   });
 });

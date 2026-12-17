@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger, Optional } from '@nestjs/common';
 import type { MultipartFile } from '@fastify/multipart';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -13,6 +13,9 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { PrismaService } from '../database/prisma.service';
+import { PrismaMasterService } from '../database/prisma-master.service';
+import { EncryptionService } from '../common/utils/encryption.service';
+import { resolveCompanyDbUrl } from '../database/tenant-db-url.util';
 import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { runInBackground } from '../common/utils/run-in-background.util';
 
@@ -55,6 +58,8 @@ export class UploadService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly activityLogs: ActivityLogsService,
+    @Optional() private readonly prismaMaster?: PrismaMasterService,
+    @Optional() private readonly encryptionService?: EncryptionService,
   ) {
     if (!USE_S3 && !fs.existsSync(this.uploadRoot)) {
       fs.mkdirSync(this.uploadRoot, { recursive: true });
@@ -149,7 +154,13 @@ export class UploadService {
       },
     });
     // Resolve the URL to return to the caller
-    const fileUrl = publicUrl ? publicUrl : `/api/uploads/${record.id}`;
+    const store = PrismaService.asyncLocalStorage.getStore();
+    const tenantQuery = store?.companyId
+      ? `?companyId=${encodeURIComponent(store.companyId)}`
+      : store?.tenantId
+        ? `?tenantId=${encodeURIComponent(store.tenantId)}`
+        : '';
+    const fileUrl = publicUrl ? publicUrl : `/api/uploads/${record.id}${tenantQuery}`;
 
     runInBackground(
       'Upload File',
@@ -217,6 +228,51 @@ export class UploadService {
   // ---------------------------------------------------------------------------
   // Stream / download
   // ---------------------------------------------------------------------------
+  async resolveAndDownloadUpload(
+    id: string,
+  ): Promise<{ item: any; stream: Readable; url?: string }> {
+    const existingStore = PrismaService.asyncLocalStorage.getStore();
+    if (existingStore) {
+      return this.downloadUpload(id);
+    }
+
+    // Public image/download requests from mobile apps or <img> tags may omit tenant headers/cookies
+    if (this.prismaMaster && this.encryptionService) {
+      const companies = await this.prismaMaster.company.findMany({
+        where: { status: 'active', tenant: { isActive: true } },
+        include: { tenant: true },
+      });
+
+      for (const company of companies) {
+        if (!company.tenant) continue;
+        let dbUrl: string | null = null;
+        try {
+          dbUrl = resolveCompanyDbUrl(company, this.encryptionService);
+        } catch {
+          continue;
+        }
+        if (!dbUrl) continue;
+
+        const found = await PrismaService.asyncLocalStorage.run(
+          {
+            tenantId: company.tenant.id,
+            companyId: company.id,
+            dbUrl,
+          },
+          async () => {
+            const item = await this.prisma.fileUpload.findUnique({ where: { id } });
+            if (!item || !item.path) return null;
+            return this.downloadUpload(id);
+          },
+        );
+
+        if (found) return found;
+      }
+    }
+
+    throw new NotFoundException('File not found');
+  }
+
   async downloadUpload(id: string): Promise<{ item: any; stream: Readable; url?: string }> {
     const item = await this.prisma.fileUpload.findUnique({ where: { id } });
     if (!item || !item.path) throw new NotFoundException('File not found');

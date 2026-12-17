@@ -9,14 +9,7 @@ import { Prisma } from '@prisma/client';
 import { SocialSecurityInstitution } from '@prisma/client';
 import { Decimal } from '@prisma/client/runtime/client';
 import * as bcrypt from 'bcrypt';
-
-function formatUploadUrl(url: string | null | undefined): string | null {
-  if (!url) return null;
-  if (url.includes('/uploads/') && !url.includes('/api/uploads/')) {
-    return url.replace('/uploads/', '/api/uploads/');
-  }
-  return url;
-}
+import { formatUploadUrl } from '../common/utils/upload-url.util';
 
 @Injectable()
 export class EmployeeService {
