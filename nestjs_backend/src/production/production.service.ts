@@ -9,6 +9,8 @@ import { PurchaseInvoiceService } from '../purchase/purchase-invoice/purchase-in
 import { CalculateCostingDto } from './dto/calculate-costing.dto';
 import { CreateProductionBatchDto } from './dto/create-production-batch.dto';
 import { RefreshBGradeDto } from './dto/refresh-b-grade.dto';
+import { CreateBGradeRefreshOrderDto } from './dto/create-b-grade-refresh-order.dto';
+import { CreateBGradeRefreshReceivingDto } from './dto/create-b-grade-refresh-receiving.dto';
 import {
   MovementType,
   FabricStatus,
@@ -22,7 +24,7 @@ export class ProductionService {
     private readonly prisma: PrismaService,
     private readonly stockLedgerService: StockLedgerService,
     private readonly purchaseInvoiceService: PurchaseInvoiceService,
-  ) {}
+  ) { }
 
   /**
    * Pure calculation engine matching COSTING FILE.xlsx and Ivar Production Flow Document.
@@ -50,8 +52,8 @@ export class ProductionService {
         cmtRate: Number(it.cmtRate),
         qtyFabricUsed:
           it.qtyFabricUsed !== undefined &&
-          it.qtyFabricUsed !== null &&
-          it.qtyFabricUsed !== ('' as any)
+            it.qtyFabricUsed !== null &&
+            it.qtyFabricUsed !== ('' as any)
             ? Number(it.qtyFabricUsed)
             : undefined,
       }));
@@ -203,9 +205,9 @@ export class ProductionService {
     const avgCmtRate =
       rawItems.length > 0
         ? rawItems.reduce(
-            (acc, it) => acc + it.cmtRate * it.qtyTotalReceived,
-            0,
-          ) / batchQtyTotalReceived
+          (acc, it) => acc + it.cmtRate * it.qtyTotalReceived,
+          0,
+        ) / batchQtyTotalReceived
         : 0;
 
     return {
@@ -1193,5 +1195,417 @@ export class ProductionService {
     } catch (e) {
       console.warn('syncInventoryItem warning:', e);
     }
+  }
+
+  // ───────────────────────────────────────────────────────────────
+  // B-GRADE REFRESH WORKFLOW (Two-Phase: Send Out → Receive Back)
+  // ───────────────────────────────────────────────────────────────
+
+  async createBGradeRefreshOrder(
+    dto: CreateBGradeRefreshOrderDto,
+    ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    if (!dto.items || dto.items.length === 0) {
+      throw new BadRequestException('At least one item is required.');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      // Generate order number
+      const year = new Date().getFullYear();
+      const count = await tx.bGradeRefreshOrder.count();
+      const orderNumber = `BGO-${year}-${(count + 1).toString().padStart(4, '0')}`;
+
+      // Create the order
+      const order = await tx.bGradeRefreshOrder.create({
+        data: {
+          orderNumber,
+          supplierId: dto.supplierId,
+          bGradeWarehouseId: dto.bGradeWarehouseId,
+          sentDate: dto.sentDate ? new Date(dto.sentDate) : new Date(),
+          notes: dto.notes,
+          status: 'PENDING',
+          items: {
+            create: dto.items.map((item) => ({
+              itemId: item.itemId,
+              qtySent: item.qtySent,
+              qtyReceived: 0,
+              bUnitValue: item.bUnitValue,
+              aFinalUnitCost: item.aFinalUnitCost,
+            })),
+          },
+        },
+        include: {
+          items: true,
+          supplier: true,
+          bGradeWarehouse: true,
+        },
+      });
+
+      // Deduct from B-grade warehouse immediately (stock leaves warehouse on send)
+      for (const item of dto.items) {
+        await this.stockLedgerService.createEntry(
+          {
+            itemId: item.itemId,
+            warehouseId: dto.bGradeWarehouseId,
+            qty: -Number(item.qtySent),
+            movementType: MovementType.OUTBOUND,
+            referenceType: 'B_GRADE_REFRESH_SEND',
+            referenceId: order.id,
+            rate: Number(item.bUnitValue),
+            allowNegativeStock: true,
+          },
+          tx as any,
+          ctx,
+        );
+
+        await this.syncInventoryItem(tx, {
+          itemId: item.itemId,
+          warehouseId: dto.bGradeWarehouseId,
+          qty: -Number(item.qtySent),
+        });
+      }
+
+      return order;
+    });
+  }
+
+  async createBGradeRefreshReceiving(
+    dto: CreateBGradeRefreshReceivingDto,
+    ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    const refreshCostPerPc = Number(dto.refreshCostPerPc || 0);
+
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.bGradeRefreshOrder.findUnique({
+        where: { id: dto.orderId },
+        include: {
+          items: { include: { item: true } },
+          supplier: true,
+        },
+      });
+
+      if (!order) throw new NotFoundException(`Refresh order ${dto.orderId} not found.`);
+      if (order.status === 'CANCELLED') throw new BadRequestException('Cannot receive against a cancelled order.');
+      if (order.status === 'COMPLETED') throw new BadRequestException('This refresh order is already fully completed.');
+
+      // Validate qty constraints
+      for (const ri of dto.items) {
+        const orderItem = order.items.find((oi) => oi.id === ri.orderItemId);
+        if (!orderItem) throw new NotFoundException(`Order item ${ri.orderItemId} not found.`);
+        const processedBefore = Number(orderItem.qtyReceived) + Number(orderItem.qtyReturnedBGrade || 0);
+        const remaining = Number(orderItem.qtySent) - processedBefore;
+        const nowProcessing = (Number(ri.qtyReceived) || 0) + (Number(ri.qtyReturnedBGrade) || 0);
+        if (nowProcessing > remaining + 0.0001) {
+          throw new BadRequestException(
+            `Cannot receive ${nowProcessing} pcs (${ri.qtyReceived || 0} fresh, ${ri.qtyReturnedBGrade || 0} returned B-grade) for item ${orderItem.item?.sku || orderItem.itemId}. Only ${remaining} pcs remain pending with vendor.`,
+          );
+        }
+      }
+
+      // Generate receiving number
+      const year = new Date().getFullYear();
+      const count = await tx.bGradeRefreshReceiving.count();
+      const receivingNumber = `BGR-${year}-${(count + 1).toString().padStart(4, '0')}`;
+
+      const totalQtyFresh = dto.items.reduce((s, i) => s + (Number(i.qtyReceived) || 0), 0);
+      const totalQtyReturnedBGrade = dto.items.reduce((s, i) => s + (Number(i.qtyReturnedBGrade) || 0), 0);
+
+      if (totalQtyFresh <= 0 && totalQtyReturnedBGrade <= 0) {
+        throw new BadRequestException('Please enter at least 1 piece to receive (either fresh A-grade or returned B-grade).');
+      }
+
+      // Determine rate for returned B-grade pieces (0 if vendor does not charge, custom or 50% if charged)
+      let bRefreshRatePerPc = 0;
+      if (dto.bRefreshCostPerPc !== undefined) {
+        bRefreshRatePerPc = Math.max(0, Number(dto.bRefreshCostPerPc));
+      } else if (dto.chargeDefectiveCmt !== false) {
+        bRefreshRatePerPc = refreshCostPerPc * 0.5;
+      }
+
+      const freshCostTotal = totalQtyFresh * refreshCostPerPc;
+      const bCostTotal = totalQtyReturnedBGrade * bRefreshRatePerPc;
+      const totalRefreshCost = freshCostTotal + bCostTotal;
+
+      // Create purchase invoice if refresh cost > 0
+      let purchaseInvoiceId: string | null = null;
+      if (totalRefreshCost > 0) {
+        const piCount = await tx.purchaseInvoice.count();
+        const invoiceNumber = `PI-REFRESH-${year}-${(piCount + 1).toString().padStart(4, '0')}`;
+
+        // Build separate line items: Fresh (Full Rate) + Returned B-Grade (Defective Rate if > 0)
+        const invoiceLines: Array<{
+          itemId: string;
+          description: string;
+          quantity: number;
+          unitPrice: number;
+          lineTotal: number;
+        }> = [];
+
+        for (const i of dto.items) {
+          const qRecv = Number(i.qtyReceived) || 0;
+          const qBRet = Number(i.qtyReturnedBGrade) || 0;
+          const oi = order.items.find((x) => x.id === i.orderItemId)!;
+
+          if (qRecv > 0 && refreshCostPerPc > 0) {
+            invoiceLines.push({
+              itemId: i.itemId,
+              description: `Refresh CMT (Fresh A-Grade) — ${oi.item?.sku || oi.itemId} (${qRecv} pcs @ Rs ${refreshCostPerPc}/pc)`,
+              quantity: qRecv,
+              unitPrice: refreshCostPerPc,
+              lineTotal: qRecv * refreshCostPerPc,
+            });
+          }
+
+          if (qBRet > 0 && bRefreshRatePerPc > 0) {
+            invoiceLines.push({
+              itemId: i.itemId,
+              description: `Refresh CMT (Returned B-Grade) — ${oi.item?.sku || oi.itemId} (${qBRet} pcs @ Rs ${bRefreshRatePerPc}/pc)`,
+              quantity: qBRet,
+              unitPrice: bRefreshRatePerPc,
+              lineTotal: qBRet * bRefreshRatePerPc,
+            });
+          }
+        }
+
+        const inv = await tx.purchaseInvoice.create({
+          data: {
+            invoiceNumber,
+            invoiceDate: dto.receivedDate ? new Date(dto.receivedDate) : new Date(),
+            supplierId: order.supplierId,
+            warehouseId: dto.aGradeWarehouseId,
+            invoiceType: 'PRODUCTION_REFRESH',
+            purchaseType: 'REFRESH_CMT',
+            subtotal: totalRefreshCost,
+            taxAmount: 0,
+            discountAmount: 0,
+            totalAmount: totalRefreshCost,
+            remainingAmount: totalRefreshCost,
+            paidAmount: 0,
+            paymentStatus: 'UNPAID',
+            status: 'SUBMITTED',
+            notes: bRefreshRatePerPc > 0
+              ? `B-Grade Refresh charges — Order ${order.orderNumber}. ${totalQtyFresh} fresh pcs @ Rs ${refreshCostPerPc}/pc (Rs ${freshCostTotal}) + ${totalQtyReturnedBGrade} returned B-grade pcs @ Rs ${bRefreshRatePerPc}/pc (Rs ${bCostTotal}) = Total Rs ${totalRefreshCost}`
+              : `B-Grade Refresh charges — Order ${order.orderNumber}. ${totalQtyFresh} fresh pcs @ Rs ${refreshCostPerPc}/pc (Rs ${freshCostTotal}). ${totalQtyReturnedBGrade} returned B-grade pcs (Free / No charge) = Total Rs ${totalRefreshCost}`,
+            items: {
+              create: invoiceLines,
+            },
+          },
+        });
+        purchaseInvoiceId = inv.id;
+      }
+
+      // Create receiving record
+      const receiving = await tx.bGradeRefreshReceiving.create({
+        data: {
+          receivingNumber,
+          orderId: dto.orderId,
+          supplierId: order.supplierId,
+          aGradeWarehouseId: dto.aGradeWarehouseId,
+          refreshCostPerPc,
+          bRefreshCostPerPc: bRefreshRatePerPc,
+          totalRefreshCost,
+          purchaseInvoiceId,
+          receivedDate: dto.receivedDate ? new Date(dto.receivedDate) : new Date(),
+          notes: dto.notes,
+          items: {
+            create: dto.items.map((i) => {
+              const qRecv = Number(i.qtyReceived) || 0;
+              const qBRet = Number(i.qtyReturnedBGrade) || 0;
+              const oi = order.items.find((x) => x.id === i.orderItemId)!;
+              const freshACost = Number(oi.aFinalUnitCost) + refreshCostPerPc;
+              const bUnitVal = bRefreshRatePerPc > 0 ? (freshACost * 0.5) : Number(oi.bUnitValue);
+              return {
+                orderItemId: i.orderItemId,
+                itemId: i.itemId,
+                qtyReceived: qRecv,
+                qtyReturnedBGrade: qBRet,
+                refreshCostPerPc,
+                bUnitValue: bUnitVal,
+              };
+            }),
+          },
+        },
+        include: { items: true },
+      });
+
+      // Update order items & stock ledgers:
+      // 1. Fresh A-Grade pieces inbound to aGradeWarehouseId at (aFinalUnitCost + refreshCostPerPc)
+      // 2. Returned B-Grade pieces inbound to bGradeWarehouseId at 50% of the fresh A-Grade unit cost
+      for (const ri of dto.items) {
+        const qRecv = Number(ri.qtyReceived) || 0;
+        const qBRet = Number(ri.qtyReturnedBGrade) || 0;
+        if (qRecv <= 0 && qBRet <= 0) continue;
+
+        const orderItem = order.items.find((oi) => oi.id === ri.orderItemId)!;
+        const freshACost = Number(orderItem.aFinalUnitCost) + refreshCostPerPc;
+        const bUnitVal = bRefreshRatePerPc > 0 ? (freshACost * 0.5) : Number(orderItem.bUnitValue);
+
+        // Inbound Fresh pieces to A-grade warehouse
+        if (qRecv > 0) {
+          await this.stockLedgerService.createEntry(
+            {
+              itemId: ri.itemId,
+              warehouseId: dto.aGradeWarehouseId,
+              qty: qRecv,
+              movementType: MovementType.INBOUND,
+              referenceType: 'B_GRADE_REFRESH_RECEIVE',
+              referenceId: receiving.id,
+              rate: freshACost,
+              allowNegativeStock: true,
+            },
+            tx as any,
+            ctx,
+          );
+
+          await this.syncInventoryItem(tx, {
+            itemId: ri.itemId,
+            warehouseId: dto.aGradeWarehouseId,
+            qty: qRecv,
+          });
+        }
+
+        // Inbound Defective / Returned pieces back to B-grade warehouse
+        if (qBRet > 0) {
+          await this.stockLedgerService.createEntry(
+            {
+              itemId: ri.itemId,
+              warehouseId: order.bGradeWarehouseId,
+              qty: qBRet,
+              movementType: MovementType.INBOUND,
+              referenceType: 'B_GRADE_REFRESH_RETURN',
+              referenceId: receiving.id,
+              rate: bUnitVal,
+              allowNegativeStock: true,
+            },
+            tx as any,
+            ctx,
+          );
+
+          await this.syncInventoryItem(tx, {
+            itemId: ri.itemId,
+            warehouseId: order.bGradeWarehouseId,
+            qty: qBRet,
+          });
+        }
+
+        // Update order item tracked quantities
+        await tx.bGradeRefreshOrderItem.update({
+          where: { id: ri.orderItemId },
+          data: {
+            qtyReceived: { increment: qRecv },
+            qtyReturnedBGrade: { increment: qBRet },
+          },
+        });
+      }
+
+      // Recalculate order status: COMPLETED if all sent pieces are accounted for (Fresh + Returned B-Grade)
+      const updatedItems = await tx.bGradeRefreshOrderItem.findMany({ where: { orderId: dto.orderId } });
+      const totalSent = updatedItems.reduce((s, i) => s + Number(i.qtySent), 0);
+      const totalAccounted = updatedItems.reduce(
+        (s, i) => s + Number(i.qtyReceived) + Number(i.qtyReturnedBGrade || 0),
+        0,
+      );
+      const newStatus = totalAccounted >= totalSent - 0.0001 ? 'COMPLETED' : 'PARTIALLY_RECEIVED';
+
+      await tx.bGradeRefreshOrder.update({
+        where: { id: dto.orderId },
+        data: { status: newStatus },
+      });
+
+      return { success: true, receiving, orderStatus: newStatus };
+    });
+  }
+
+  async getBGradeRefreshOrders(filters?: { status?: string; supplierId?: string }) {
+    return this.prisma.bGradeRefreshOrder.findMany({
+      where: {
+        ...(filters?.status && { status: filters.status }),
+        ...(filters?.supplierId && { supplierId: filters.supplierId }),
+      },
+      include: {
+        supplier: { select: { id: true, code: true, name: true } },
+        bGradeWarehouse: { select: { id: true, code: true, name: true } },
+        items: {
+          include: { item: { select: { id: true, sku: true, description: true } } },
+        },
+        receivings: { select: { id: true, receivingNumber: true, receivedDate: true, totalRefreshCost: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async getBGradeRefreshOrderById(id: string) {
+    const order = await this.prisma.bGradeRefreshOrder.findUnique({
+      where: { id },
+      include: {
+        supplier: true,
+        bGradeWarehouse: true,
+        items: {
+          include: {
+            item: { select: { id: true, sku: true, description: true, uom: true } },
+            receivingItems: true,
+          },
+        },
+        receivings: {
+          include: {
+            items: {
+              include: {
+                item: { select: { id: true, sku: true, description: true, uom: true } },
+              },
+            },
+            aGradeWarehouse: { select: { id: true, code: true, name: true } },
+            purchaseInvoice: { select: { id: true, invoiceNumber: true, totalAmount: true, paymentStatus: true } },
+          },
+          orderBy: { receivedDate: 'desc' },
+        },
+      },
+    });
+    if (!order) throw new NotFoundException(`Refresh order ${id} not found.`);
+    return order;
+  }
+
+  async cancelBGradeRefreshOrder(
+    id: string,
+    ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const order = await tx.bGradeRefreshOrder.findUnique({
+        where: { id },
+        include: { items: true },
+      });
+      if (!order) throw new NotFoundException(`Refresh order ${id} not found.`);
+      if (order.status !== 'PENDING') {
+        throw new BadRequestException('Only PENDING orders can be cancelled.');
+      }
+
+      // Reverse stock deductions
+      for (const item of order.items) {
+        await this.stockLedgerService.createEntry(
+          {
+            itemId: item.itemId,
+            warehouseId: order.bGradeWarehouseId,
+            qty: Number(item.qtySent),
+            movementType: MovementType.INBOUND,
+            referenceType: 'B_GRADE_REFRESH_CANCEL',
+            referenceId: order.id,
+            rate: Number(item.bUnitValue),
+            allowNegativeStock: true,
+          },
+          tx as any,
+          ctx,
+        );
+
+        await this.syncInventoryItem(tx, {
+          itemId: item.itemId,
+          warehouseId: order.bGradeWarehouseId,
+          qty: Number(item.qtySent),
+        });
+      }
+
+      return tx.bGradeRefreshOrder.update({
+        where: { id },
+        data: { status: 'CANCELLED' },
+      });
+    });
   }
 }
