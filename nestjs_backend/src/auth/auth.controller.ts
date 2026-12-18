@@ -127,12 +127,27 @@ export class AuthController {
     let browserId = req.cookies?.bid;
     const cookieOptions = this.getCookieOptions(req);
 
+    const platformHeader =
+      (req.headers['x-platform'] as string | undefined) ||
+      (req.headers['x-client-platform'] as string | undefined);
+    const clientTypeHeader =
+      (req.headers['x-client-type'] as string | undefined) ||
+      (req.headers['x-app-type'] as string | undefined);
+
     const result = await this.service.login(
       body.employeeId ?? body.email!,
       body.password,
       ipAddress,
       userAgent,
-      browserId
+      browserId,
+      {
+        platform: body.platform || platformHeader,
+        mobileDeviceId: body.deviceId,
+        deviceName: body.deviceName,
+        fcmToken: body.fcmToken,
+        isEmployeeIdLogin: Boolean(body.employeeId),
+        clientType: clientTypeHeader,
+      },
     );
 
     if (result.status && result.data) {

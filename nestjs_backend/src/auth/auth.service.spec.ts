@@ -1,3 +1,4 @@
+import * as bcrypt from 'bcrypt';
 import { AuthService } from './auth.service';
 
 describe('AuthService - me & updateMe employee contactNumber', () => {
@@ -139,5 +140,276 @@ describe('AuthService - me & updateMe employee contactNumber', () => {
       }),
     );
     expect(res.data.employee.contactNumber).toBe('03001234567');
+  });
+});
+
+describe('AuthService - concurrent POS Only & HRMS mobile sessions', () => {
+  const makeLoginService = (roleName = 'pos-only') => {
+    const passwordHash = bcrypt.hashSync('secret123', 4);
+    const deleteMany = jest.fn().mockResolvedValue({ count: 0 });
+    const findMany = jest.fn().mockResolvedValue([]);
+    const createSession = jest.fn().mockResolvedValue({ id: 'session-new' });
+
+    const prismaMaster: any = {
+      user: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'user-pos-1',
+          email: 'cashier@example.com',
+          employeeId: 'EMP-101',
+          firstName: 'Ali',
+          lastName: 'Raza',
+          password: passwordHash,
+          status: 'active',
+          tenantId: 'tenant-1',
+          roleId: 'role-pos-only',
+          role: {
+            id: 'role-pos-only',
+            name: roleName,
+            isSystem: false,
+            permissions: [
+              { permission: { name: 'pos.sale.create', module: 'POS' } },
+              { permission: { name: 'hr.dashboard.view', module: 'HR' } },
+            ],
+          },
+        }),
+        findUnique: jest.fn().mockResolvedValue({
+          id: 'user-pos-1',
+          email: 'cashier@example.com',
+          employeeId: 'EMP-101',
+          firstName: 'Ali',
+          lastName: 'Raza',
+          password: passwordHash,
+          status: 'active',
+          tenantId: 'tenant-1',
+          roleId: 'role-pos-only',
+          roleExpiresAt: null,
+          role: {
+            id: 'role-pos-only',
+            name: roleName,
+            isSystem: false,
+            permissions: [
+              { permission: { name: 'pos.sale.create', module: 'POS' } },
+              { permission: { name: 'hr.dashboard.view', module: 'HR' } },
+            ],
+          },
+          userPermissions: [],
+        }),
+      },
+      loginHistory: {
+        create: jest.fn().mockResolvedValue({ id: 'hist-1' }),
+      },
+      userSession: {
+        findMany,
+        deleteMany,
+        create: createSession,
+      },
+      desktopDevice: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+    };
+
+    const prisma: any = {
+      employee: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'emp-uuid-1',
+          locationId: 'loc-1',
+          status: 'active',
+          employeeName: 'Ali Raza',
+        }),
+      },
+      posSession: {
+        findUnique: jest.fn(),
+        update: jest.fn(),
+      },
+    };
+
+    const service = new AuthService(
+      prismaMaster,
+      {} as any,
+      {} as any,
+      prisma,
+      {} as any,
+      {} as any,
+    );
+
+    return { service, prismaMaster, deleteMany, findMany, createSession };
+  };
+
+  it.each([
+    {
+      label: 'Flutter/Dart mobile HTTP client user-agent',
+      userAgent: 'Dart/3.5 (dart:io)',
+      meta: undefined,
+    },
+    {
+      label: 'Android OkHttp client user-agent',
+      userAgent: 'okhttp/4.12.0',
+      meta: undefined,
+    },
+    {
+      label: 'iOS CFNetwork client user-agent',
+      userAgent: 'IvarHRMS/1.0 CFNetwork/1498.700.2 Darwin/23.6.0',
+      meta: undefined,
+    },
+    {
+      label: 'explicit platform android with generic user-agent',
+      userAgent: 'Mozilla/5.0',
+      meta: { platform: 'android', fcmToken: 'fcm-123', deviceId: 'dev-1' },
+    },
+    {
+      label: 'employeeId mobile login without mobile user-agent',
+      userAgent: undefined,
+      meta: { isEmployeeIdLogin: true },
+    },
+  ])(
+    'assigns MOBILE_APP session for HRMS mobile login ($label) without deleting DESKTOP/POS sessions',
+    async ({ userAgent, meta }) => {
+      const { service, deleteMany, createSession } = makeLoginService('pos-only');
+
+      const res = await service.login(
+        'EMP-101',
+        'secret123',
+        '127.0.0.1',
+        userAgent,
+        undefined,
+        meta,
+      );
+
+      expect(res.status).toBe(true);
+      expect(deleteMany).toHaveBeenCalledTimes(1);
+      expect(deleteMany).toHaveBeenCalledWith({
+        where: {
+          userId: 'user-pos-1',
+          deviceType: 'MOBILE_APP',
+        },
+      });
+      expect(createSession).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          userId: 'user-pos-1',
+          deviceType: 'MOBILE_APP',
+        }),
+      });
+    },
+  );
+
+  it('keeps DESKTOP session type for desktop browser logins and does not delete MOBILE_APP sessions', async () => {
+    const { service, deleteMany, createSession } = makeLoginService('pos-only');
+
+    const res = await service.login(
+      'cashier@example.com',
+      'secret123',
+      '127.0.0.1',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      'browser-1',
+    );
+
+    expect(res.status).toBe(true);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-pos-1',
+        deviceType: 'DESKTOP',
+      },
+    });
+    expect(createSession).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'user-pos-1',
+        deviceType: 'DESKTOP',
+      }),
+    });
+  });
+
+  it('assigns MOBILE session type for mobile browser logins without deleting DESKTOP or MOBILE_APP sessions', async () => {
+    const { service, deleteMany, createSession } = makeLoginService('pos-only');
+
+    const res = await service.login(
+      'cashier@example.com',
+      'secret123',
+      '127.0.0.1',
+      'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36',
+    );
+
+    expect(res.status).toBe(true);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-pos-1',
+        deviceType: 'MOBILE',
+      },
+    });
+    expect(createSession).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'user-pos-1',
+        deviceType: 'MOBILE',
+      }),
+    });
+  });
+
+  it('assigns POS session type in posUserLoginStandard so mobile app logins never revoke POS terminal sessions', async () => {
+    const { service, deleteMany, createSession } = makeLoginService('pos-only');
+
+    const res = await service.posUserLoginStandard(
+      'cashier@example.com',
+      'secret123',
+      {
+        terminalId: 'term-1',
+        posId: 'pos-1',
+        locationId: 'loc-1',
+        tenantId: 'tenant-1',
+      },
+      {
+        ip: '127.0.0.1',
+        userAgent:
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36',
+      },
+    );
+
+    expect(res.status).toBe(true);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-pos-1',
+        deviceType: 'POS',
+      },
+    });
+    expect(createSession).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'user-pos-1',
+        deviceType: 'POS',
+      }),
+    });
+  });
+
+  it('honors ELECTRON deviceType in validateDesktopSession', async () => {
+    const { service, prismaMaster, deleteMany, createSession } =
+      makeLoginService('pos-only');
+
+    prismaMaster.desktopDevice.findUnique.mockResolvedValue({
+      id: 'desktop-dev-1',
+      userId: 'user-pos-1',
+      machineId: 'machine-1',
+      deviceToken: 'tok-1',
+      hostname: 'POS-PC-01',
+      status: 'active',
+      appVersion: '1.0.0',
+      user: await prismaMaster.user.findFirst(),
+    });
+    prismaMaster.desktopDevice.update.mockResolvedValue({});
+
+    const res = await service.validateDesktopSession('tok-1', 'machine-1', {
+      ipAddress: '127.0.0.1',
+    });
+
+    expect(res.status).toBe(true);
+    expect(deleteMany).toHaveBeenCalledWith({
+      where: {
+        userId: 'user-pos-1',
+        deviceType: 'ELECTRON',
+      },
+    });
+    expect(createSession).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        userId: 'user-pos-1',
+        deviceType: 'ELECTRON',
+      }),
+    });
   });
 });

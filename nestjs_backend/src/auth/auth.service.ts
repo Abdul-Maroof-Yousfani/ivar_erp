@@ -60,6 +60,14 @@ export class AuthService {
     ipAddress?: string,
     userAgent?: string,
     browserId?: string,
+    deviceMeta?: {
+      platform?: string;
+      mobileDeviceId?: string;
+      deviceName?: string;
+      fcmToken?: string;
+      isEmployeeIdLogin?: boolean;
+      clientType?: string;
+    },
   ) {
     const startTime = Date.now();
     this.logger.log(
@@ -140,6 +148,15 @@ export class AuthService {
           ip: ipAddress,
           userAgent,
           browserId,
+          deviceInfo:
+            deviceMeta?.deviceName ||
+            (deviceMeta?.platform ? `Mobile:${deviceMeta.platform}` : undefined),
+          platform: deviceMeta?.platform,
+          mobileDeviceId: deviceMeta?.mobileDeviceId,
+          deviceName: deviceMeta?.deviceName,
+          fcmToken: deviceMeta?.fcmToken,
+          isEmployeeIdLogin: deviceMeta?.isEmployeeIdLogin,
+          clientType: deviceMeta?.clientType,
         },
       );
       this.logger.debug(`[LOGIN] Step 5 OK: sessionId=${sessionId}`);
@@ -1991,12 +2008,44 @@ export class AuthService {
     };
   }
 
-  // Helper to detect device type from user agent
-  private getDeviceType(userAgent?: string): string {
-    if (!userAgent) return 'DESKTOP';
-    const ua = userAgent.toLowerCase();
-    const isMobile = /mobile|android|iphone|ipad|phone/i.test(ua);
-    return isMobile ? 'MOBILE' : 'DESKTOP';
+  // Helper to detect device type from user agent and explicit client metadata
+  private getDeviceType(
+    userAgent?: string,
+    deviceInfo?: {
+      deviceType?: string;
+      platform?: string;
+      mobileDeviceId?: string;
+      deviceName?: string;
+      fcmToken?: string;
+      isEmployeeIdLogin?: boolean;
+      clientType?: string;
+    },
+  ): string {
+    if (deviceInfo?.deviceType) {
+      return deviceInfo.deviceType.toUpperCase();
+    }
+
+    const ua = (userAgent || '').toLowerCase();
+    const platform = (deviceInfo?.platform || '').toLowerCase().trim();
+    const clientType = (deviceInfo?.clientType || '').toLowerCase().trim();
+
+    // Native mobile apps (Flutter/Dart, Android OkHttp, iOS CFNetwork, React Native, or mobile DTO fields)
+    // must get their own session bucket so logging into HRMS mobile never revokes desktop/POS sessions.
+    const isMobileApp =
+      /\b(android|ios|mobile|flutter)\b|react[-_ ]?native/.test(platform) ||
+      /\b(mobile|app)\b|hrms/.test(clientType) ||
+      Boolean(deviceInfo?.fcmToken) ||
+      Boolean(deviceInfo?.mobileDeviceId) ||
+      Boolean(deviceInfo?.deviceName) ||
+      Boolean(deviceInfo?.isEmployeeIdLogin) ||
+      /dart\/|dart:io|flutter|okhttp|cfnetwork|alamofire|dalvik|react[-_ ]?native|expo|capacitor|cordova|; wv\)/i.test(
+        ua,
+      );
+
+    if (isMobileApp) return 'MOBILE_APP';
+
+    const isMobileBrowser = /mobile|android|iphone|ipad|ipod|phone/i.test(ua);
+    return isMobileBrowser ? 'MOBILE' : 'DESKTOP';
   }
 
   // Helper to manage concurrent sessions
@@ -2009,12 +2058,21 @@ export class AuthService {
       userAgent?: string;
       deviceInfo?: string;
       browserId?: string;
+      deviceType?: string;
+      platform?: string;
+      mobileDeviceId?: string;
+      deviceName?: string;
+      fcmToken?: string;
+      isEmployeeIdLogin?: boolean;
+      clientType?: string;
     },
   ): Promise<string> {
     // Normalize role name check
     const rName = roleName?.toLowerCase().trim() || '';
-    const isAdmin = ['super_admin', 'super admin', 'admin'].includes(rName);
-    const deviceType = this.getDeviceType(deviceInfo?.userAgent);
+    const isAdmin = ['super_admin', 'super admin', 'super-admin', 'admin'].includes(
+      rName,
+    );
+    const deviceType = this.getDeviceType(deviceInfo?.userAgent, deviceInfo);
 
     if (isAdmin) {
       // Admins get 5 sessions total across any device
@@ -2034,8 +2092,8 @@ export class AuthService {
         });
       }
     } else {
-      // Regular users get 1 Desktop and 1 Mobile session
-      // We remove any existing session for THIS device type
+      // Regular users get 1 active session per device type (DESKTOP, MOBILE, MOBILE_APP, POS, ELECTRON)
+      // We remove any existing session for THIS device type only
       await this.prismaMaster.userSession.deleteMany({
         where: {
           userId,
@@ -2264,7 +2322,7 @@ export class AuthService {
       user.id,
       user.role?.name || 'User',
       sessionToken,
-      deviceInfo,
+      { ...deviceInfo, deviceType: 'POS' },
     );
 
     const accessOpts: jwt.SignOptions = {
@@ -2454,7 +2512,7 @@ export class AuthService {
         user.id,
         user.role?.name || 'User',
         sessionToken,
-        deviceInfo,
+        { ...deviceInfo, deviceType: 'POS' },
       );
 
       // Create Combined Token
