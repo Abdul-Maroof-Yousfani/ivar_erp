@@ -353,7 +353,7 @@ export default function PurchaseInvoiceDetailPage() {
                   Edit
                 </Button>
               </PermissionGuard>
-              {invoice.status === "DRAFT" && (
+              {(invoice.status === "DRAFT" || invoice.status === "SUBMITTED") && (
                 <>
                   <PermissionGuard
                     permissions="erp.procurement.pi.update"
