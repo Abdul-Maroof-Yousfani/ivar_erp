@@ -1680,6 +1680,38 @@ export class PosSalesService implements OnModuleInit {
     );
     const db = tx || this.prisma;
     try {
+      const isOriginalOrderFiscalized =
+        Boolean(order?.fbrInvoiceNumber) || order?.fbrStatus === 'SYNCED';
+      if (!isOriginalOrderFiscalized) {
+        let isOmsOrder = Boolean(order?.notes?.includes('Source: Courierify'));
+        if (!isOmsOrder && order?.locationId) {
+          const orderLocation = await db.location.findUnique({
+            where: { id: order.locationId },
+            select: { code: true, shortCode: true, name: true },
+          });
+          const codeLower = (orderLocation?.code || '').toLowerCase();
+          const shortLower = (orderLocation?.shortCode || '').toLowerCase();
+          const nameLower = (orderLocation?.name || '').toLowerCase();
+          isOmsOrder =
+            codeLower.includes('oms-iv') ||
+            shortLower.includes('oms-iv') ||
+            nameLower.includes('oms-iv') ||
+            codeLower.includes('oms') ||
+            nameLower.includes('order management');
+        }
+
+        if (isOmsOrder) {
+          this.logger.log(
+            `[FBR Return Sync] Unfiscalized OMS-IV order #${order?.orderNumber} (fbrStatus=${order?.fbrStatus || 'NONE'}) — skipping FBR Credit Note`,
+          );
+          return {
+            success: false,
+            fbrStatus: 'SKIPPED',
+            error: 'Original OMS-IV order not fiscalized with FBR',
+          };
+        }
+      }
+
       const locId = effectiveLocationId || order.locationId;
       if (!locId) {
         return { success: false, fbrStatus: 'SKIPPED', error: 'No location ID' };
@@ -2755,7 +2787,6 @@ export class PosSalesService implements OnModuleInit {
 
     if (filters?.endDate) {
       end = new Date(filters.endDate);
-      end.setHours(23, 59, 59, 999);
     } else if (!filters?.search) {
       end = new Date();
       end.setHours(23, 59, 59, 999);
@@ -3195,6 +3226,7 @@ export class PosSalesService implements OnModuleInit {
         id: `${order.id}-sale`,
         type: 'sale',
         number: order.orderNumber,
+        shopifyOrderNumber: order.referenceNumber || undefined,
         date: order.createdAt,
         amount: Number(order.grandTotal),
         orderId: order.id,
@@ -3272,6 +3304,7 @@ export class PosSalesService implements OnModuleInit {
           id: `${order.id}-return`,
           type: 'return',
           number: order.returnNumber || primaryExchange?.code || 'Return',
+          shopifyOrderNumber: order.referenceNumber || undefined,
           date: returnDate,
           amount:
             totalExchangeAmount > 0
@@ -3343,6 +3376,7 @@ export class PosSalesService implements OnModuleInit {
           id: `${order.id}-refund`,
           type: 'refund',
           number: order.refundNumber || primaryRefund?.code || 'Refund',
+          shopifyOrderNumber: order.referenceNumber || undefined,
           date: refundDate,
           amount:
             totalRefundAmount > 0
@@ -3373,6 +3407,7 @@ export class PosSalesService implements OnModuleInit {
           id: claim.id,
           type: 'claim',
           number: claim.claimNumber,
+          shopifyOrderNumber: order.referenceNumber || undefined,
           date: claim.submittedAt,
           status: claim.status,
           amount: Number(claim.claimedAmount),

@@ -1,5 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ParsedRecord } from './csv-parser.service';
+import {
+    getAppTimezone,
+    getAttendanceField,
+    normalizeAttendanceCell,
+    parseAttendanceDate,
+    parseAttendanceTimeOrDateTime,
+} from '../utils/attendance-upload.util';
 
 export interface ValidationError {
     row: number;
@@ -8,12 +15,15 @@ export interface ValidationError {
     reason: string;
     employeeId?: string;
     employeeName?: string;
+    date?: string;
 }
 
 export interface ValidationResult {
     isValid: boolean;
     errors: ValidationError[];
 }
+
+const REFERENCE_DATE = new Date(Date.UTC(2026, 0, 1));
 
 @Injectable()
 export class AttendanceValidatorService {
@@ -26,31 +36,90 @@ export class AttendanceValidatorService {
         const errors: ValidationError[] = [];
         const { row, data } = record;
 
-        const employeeId = data.employeeId || data.employeeID || data['Employee ID'] || data['EmployeeID'];
-        const employeeName = data.employeeName || data['Employee Name'] || data.name;
+        const rawEmployeeId = getAttendanceField(data, [
+            'employeeId',
+            'employeeID',
+            'Employee ID',
+            'EmployeeID',
+            'employee_id',
+            'ID',
+            'id',
+        ]);
+        const employeeId = normalizeAttendanceCell(rawEmployeeId) ?? undefined;
+        const employeeName =
+            normalizeAttendanceCell(
+                getAttendanceField(data, ['employeeName', 'Employee Name', 'name']),
+            ) ?? undefined;
 
-        const err = (field: string, value: any, reason: string): ValidationError =>
-            ({ row, field, value, reason, employeeId, employeeName });
+        const rawDate = getAttendanceField(data, ['date', 'Date', 'DATE']);
+        const parsedDate = parseAttendanceDate(rawDate);
+        const formattedDate = parsedDate
+            ? parsedDate.toISOString().split('T')[0]
+            : normalizeAttendanceCell(rawDate) ?? undefined;
 
-        if (!employeeId || String(employeeId).trim() === '') {
-            errors.push(err('EmployeeID', employeeId, 'Employee ID is required.'));
+        const err = (field: string, value: any, reason: string): ValidationError => ({
+            row,
+            field,
+            value,
+            reason,
+            employeeId,
+            employeeName,
+            date: formattedDate,
+        });
+
+        if (!employeeId) {
+            errors.push(err('EmployeeID', rawEmployeeId, 'Employee ID is required.'));
         }
 
-        const date = data.date || data.Date;
-        if (!date || String(date).trim() === '') {
-            errors.push(err('Date', date, 'Attendance Date is required.'));
-        } else if (!this.isValidDate(date)) {
-            errors.push(err('Date', date, 'Invalid Date format. Use YYYY-MM-DD or DD-MM-YYYY.'));
+        if (rawDate === undefined || rawDate === null || (typeof rawDate === 'string' && !normalizeAttendanceCell(rawDate))) {
+            errors.push(err('Date', rawDate, 'Attendance Date is required.'));
+        } else if (!parsedDate) {
+            errors.push(err('Date', rawDate, 'Invalid Date format. Use YYYY-MM-DD or DD-MM-YYYY.'));
         }
 
-        const checkIn = data.checkIn || data['Check In'];
-        if (checkIn && !this.isValidTimeOrDateTime(checkIn)) {
-            errors.push(err('CheckIn', checkIn, 'Invalid Check In format. Use HH:MM or YYYY-MM-DD HH:MM:SS.'));
+        const refDate = parsedDate ?? REFERENCE_DATE;
+        const tz = getAppTimezone();
+
+        const checkIn = getAttendanceField(data, [
+            'checkIn',
+            'Check In',
+            'CheckIn',
+            'CLOCK_IN',
+            'Clock In',
+            'clock_in',
+        ]);
+        if (checkIn !== undefined && checkIn !== null) {
+            const parsedCheckIn = parseAttendanceTimeOrDateTime(checkIn, refDate, tz);
+            if (!parsedCheckIn) {
+                errors.push(
+                    err(
+                        'CheckIn',
+                        checkIn,
+                        'Invalid Check In format. Use HH:MM, HH:MM AM/PM, or YYYY-MM-DD HH:MM:SS.',
+                    ),
+                );
+            }
         }
 
-        const checkOut = data.checkOut || data['Check Out'];
-        if (checkOut && !this.isValidTimeOrDateTime(checkOut)) {
-            errors.push(err('CheckOut', checkOut, 'Invalid Check Out format. Use HH:MM or YYYY-MM-DD HH:MM:SS.'));
+        const checkOut = getAttendanceField(data, [
+            'checkOut',
+            'Check Out',
+            'CheckOut',
+            'CLOCK_OUT',
+            'Clock Out',
+            'clock_out',
+        ]);
+        if (checkOut !== undefined && checkOut !== null) {
+            const parsedCheckOut = parseAttendanceTimeOrDateTime(checkOut, refDate, tz);
+            if (!parsedCheckOut) {
+                errors.push(
+                    err(
+                        'CheckOut',
+                        checkOut,
+                        'Invalid Check Out format. Use HH:MM, HH:MM AM/PM, or YYYY-MM-DD HH:MM:SS.',
+                    ),
+                );
+            }
         }
 
         return {
@@ -70,62 +139,46 @@ export class AttendanceValidatorService {
         return errors;
     }
 
-    private isValidDate(dateStr: any): boolean {
-        if (!dateStr) return false;
-        // Check excel serial dates
-        if (!isNaN(Number(dateStr))) return true;
-
-        const d = new Date(dateStr);
-        if (!isNaN(d.getTime())) return true;
-        if (/^\d{1,2}-\d{1,2}-\d{4}$/.test(dateStr)) return true;
-        if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(dateStr)) return true;
-        return false;
-    }
-
-    private isValidTimeOrDateTime(val: any): boolean {
-        if (!val) return true; // optional
-        // Excel serial time/date
-        if (!isNaN(Number(val))) return true;
-
-        // HH:MM or HH:MM:SS
-        if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(val)) return true;
-        
-        // Date time parsing
-        const d = new Date(val);
-        if (!isNaN(d.getTime())) return true;
-
-        return false;
-    }
-
-    checkInternalDuplicates(records: ParsedRecord[]): ValidationError[] {
+    checkInternalDuplicates(
+        records: ParsedRecord[],
+        seenKeys?: Map<string, number>,
+    ): ValidationError[] {
         const errors: ValidationError[] = [];
-        const map = new Map<string, number[]>();
+        const fileSeen = seenKeys ?? new Map<string, number>();
 
-        records.forEach((record) => {
+        for (const record of records) {
             const data = record.data;
-            const empId = data.employeeId || data.employeeID || data['Employee ID'] || data['EmployeeID'];
-            const date = data.date || data.Date;
+            const rawEmpId = getAttendanceField(data, [
+                'employeeId',
+                'employeeID',
+                'Employee ID',
+                'EmployeeID',
+                'employee_id',
+                'ID',
+                'id',
+            ]);
+            const empId = normalizeAttendanceCell(rawEmpId);
+            const rawDate = getAttendanceField(data, ['date', 'Date', 'DATE']);
+            const parsedDate = parseAttendanceDate(rawDate);
 
-            if (empId && date) {
-                // simple normalization for dupe checking
-                const dateNorm = new Date(date).toDateString();
-                const key = `${String(empId).trim().toLowerCase()}_${dateNorm}`;
-                map.set(key, [...(map.get(key) || []), record.row]);
-            }
-        });
-
-        map.forEach((rows, key) => {
-            if (rows.length > 1) {
-                rows.forEach(row => {
+            if (empId && parsedDate) {
+                const dateStr = parsedDate.toISOString().split('T')[0];
+                const key = `${empId.toLowerCase()}_${dateStr}`;
+                const firstRow = fileSeen.get(key);
+                if (firstRow !== undefined) {
                     errors.push({
-                        row,
+                        row: record.row,
                         field: 'EmployeeID+Date',
                         value: key,
-                        reason: `Duplicate Attendance record for same Employee and Date found in file (rows: ${rows.join(', ')})`
+                        employeeId: empId,
+                        date: dateStr,
+                        reason: `Duplicate Attendance record for same Employee and Date found in file (first seen at row ${firstRow})`,
                     });
-                });
+                } else {
+                    fileSeen.set(key, record.row);
+                }
             }
-        });
+        }
 
         return errors;
     }

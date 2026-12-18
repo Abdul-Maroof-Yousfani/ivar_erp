@@ -1,13 +1,50 @@
-import { IsEmail, IsNotEmpty, IsString, IsOptional } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsString,
+  IsOptional,
+  Validate,
+  ValidationArguments,
+  ValidatorConstraint,
+  ValidatorConstraintInterface,
+} from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
+@ValidatorConstraint({ name: 'exactlyOneLoginIdentifier', async: false })
+export class ExactlyOneLoginIdentifierConstraint
+  implements ValidatorConstraintInterface
+{
+  validate(_: unknown, args: ValidationArguments): boolean {
+    const login = args.object as LoginDto;
+    return Boolean(login.email) !== Boolean(login.employeeId);
+  }
+
+  defaultMessage(): string {
+    return 'Exactly one of email or employeeId must be provided';
+  }
+}
+
 export class LoginDto {
-  @ApiProperty({ example: 'admin@speedlimit.com or EMP-001' })
-  @IsNotEmpty()
+  @ApiPropertyOptional({
+    example: 'admin@speedlimit.com or EMP-001',
+    description:
+      'Email address or employee ID. Existing web clients may continue using this field for either value.',
+  })
+  @IsOptional()
   @IsString()
-  email: string;
+  @IsNotEmpty()
+  email?: string;
+
+  @ApiPropertyOptional({
+    example: 'EMP-001',
+    description: 'Employee ID for mobile login. Send either employeeId or email, not both.',
+  })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  employeeId?: string;
 
   @ApiProperty({ example: 'admin123' })
+  @Validate(ExactlyOneLoginIdentifierConstraint)
   @IsNotEmpty()
   @IsString()
   password: string;
@@ -56,10 +93,10 @@ export class ChangePasswordDto {
 }
 
 export class UpdateUserProfileDto {
-  @ApiProperty({ example: '550e8400-e29b-41d4-a716-446655440000' })
-  @IsNotEmpty()
+  @ApiPropertyOptional({ example: '550e8400-e29b-41d4-a716-446655440000' })
+  @IsOptional()
   @IsString()
-  id: string;
+  id?: string;
 
   @ApiPropertyOptional({ example: 'John' })
   @IsOptional()
@@ -80,6 +117,11 @@ export class UpdateUserProfileDto {
   @IsOptional()
   @IsString()
   avatar?: string;
+
+  @ApiPropertyOptional({ example: 'https://example.com/avatar.jpg' })
+  @IsOptional()
+  @IsString()
+  avatarUrl?: string;
 
   @ApiPropertyOptional({ example: 'active' })
   @IsOptional()

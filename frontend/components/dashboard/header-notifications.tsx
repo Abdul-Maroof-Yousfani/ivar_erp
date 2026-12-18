@@ -162,6 +162,7 @@ export function HeaderNotifications() {
 
   const getActionRoute = useCallback((n: NotificationItem) => {
     if (!n.actionType) return null;
+    if (n.actionType.startsWith("attendance-request-query.")) return "/hr/attendance/request-list";
     if (n.actionType.startsWith("leave-application.")) return "/hr/leaves/requests";
     if (n.actionType.startsWith("overtime-request.")) return "/hr/payroll-setup/overtime";
     if (n.actionType.startsWith("advance-salary.")) return "/hr/payroll-setup/advance-salary";

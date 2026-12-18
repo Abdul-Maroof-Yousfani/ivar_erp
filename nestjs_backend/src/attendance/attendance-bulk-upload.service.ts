@@ -44,11 +44,14 @@ export class AttendanceBulkUploadService {
         const filePath = path.join(uploadDir, `upload-${upload.id}.${ext}`);
         fs.writeFileSync(filePath, fileBuffer);
 
+        const companyId = PrismaService.asyncLocalStorage.getStore()?.companyId || '';
+
         await this.uploadQueue.add({
             uploadId: upload.id,
             filename,
             userId,
             tenantId: this.prisma.getTenantId() || '',
+            companyId,
             tenantDbUrl: this.prisma.getTenantDbUrl() || '',
             mode: 'validate',
         } as any, {
@@ -97,11 +100,14 @@ export class AttendanceBulkUploadService {
         const { v4: uuidv4 } = await import('uuid');
         const importJobId = `import-${uuidv4()}`;
 
+        const companyId = PrismaService.asyncLocalStorage.getStore()?.companyId || '';
+
         await this.uploadQueue.add({
             uploadId: upload.id,
             filename: upload.filename,
             userId,
             tenantId: this.prisma.getTenantId() || '',
+            companyId,
             tenantDbUrl: this.prisma.getTenantDbUrl() || '',
             mode: 'import',
         } as any, {
@@ -228,7 +234,7 @@ export class AttendanceBulkUploadService {
             [],
             ['Instructions:'],
             ['- Date format: YYYY-MM-DD (e.g. 2026-04-22)'],
-            ['- Check In / Check Out format: HH:MM or HH:MM:SS (24-hour)'],
+            ['- Check In / Check Out format: HH:MM, HH:MM:SS (24-hour) or HH:MM AM/PM'],
             ['- Only Employee ID and Date are strictly required'],
         ]);
 

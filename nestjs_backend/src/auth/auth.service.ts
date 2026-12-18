@@ -20,6 +20,7 @@ import {
   ALLOWED_LOCATIONS_PREF_KEY,
   parseAllowedLocationIds,
 } from '../common/utils/location-scope.util';
+import { formatUploadUrl } from '../common/utils/upload-url.util';
 import { PrismaClient } from '@prisma/client';
 import { Pool } from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
@@ -249,6 +250,7 @@ export class AuthService {
         employeeName: true,
         officialEmail: true,
         personalEmail: true,
+        contactNumber: true,
         designationId: true,
         departmentId: true,
         status: true,
@@ -301,6 +303,7 @@ export class AuthService {
             email,
             firstName,
             lastName,
+            phone: employeeDetails.contactNumber || null,
             employeeId,
             status: 'active',
             isDashboardEnabled: true,
@@ -1223,43 +1226,55 @@ export class AuthService {
       ? []
       : parseAllowedLocationIds(allowedLocPref?.value);
 
-    // Resolve employee details if prisma is available
-    if (this.prisma) {
-      try {
-        const employee = await this.prisma.employee.findUnique({
-          where: { userId },
-          select: {
-            id: true,
-            employeeId: true,
-            departmentId: true,
-            designationId: true,
-            employeeName: true,
-          },
-        });
-
-        if (employee) {
-          // Fetch Master data for department and designation
-          const [dept, desg] = await Promise.all([
-            this.prisma.department.findUnique({
-              where: { id: employee.departmentId || '' },
-            }),
-            this.prisma.designation.findUnique({
-              where: { id: employee.designationId || '' },
-            }),
-          ]);
-
-          user.employee = {
-            ...employee,
-            department: dept,
-            designation: desg,
-          };
-        }
-      } catch (err) {
-        // Silently fail if tenant context not available or connection fails
-      }
+    if (user.avatar) {
+      user.avatar = formatUploadUrl(user.avatar);
     }
 
+    // Resolve employee details if prisma is available
+    await this.enrichUserWithEmployee(user, userId);
+
     return { status: true, data: user };
+  }
+
+  /**
+   * Attaches tenant employee profile (including contactNumber) to the user payload.
+   */
+  private async enrichUserWithEmployee(user: any, userId: string) {
+    if (!this.prisma || !user) return;
+
+    try {
+      const employee = await this.prisma.employee.findUnique({
+        where: { userId },
+        select: {
+          id: true,
+          employeeId: true,
+          departmentId: true,
+          designationId: true,
+          employeeName: true,
+          contactNumber: true,
+        },
+      });
+
+      if (employee) {
+        const [dept, desg] = await Promise.all([
+          this.prisma.department.findUnique({
+            where: { id: employee.departmentId || '' },
+          }),
+          this.prisma.designation.findUnique({
+            where: { id: employee.designationId || '' },
+          }),
+        ]);
+
+        user.employee = {
+          ...employee,
+          avatarUrl: formatUploadUrl(user.avatar) || null,
+          department: dept,
+          designation: desg,
+        };
+      }
+    } catch {
+      // Silently fail if tenant context not available or connection fails
+    }
   }
 
   async verifyPosSession(userId: string) {
@@ -1393,6 +1408,9 @@ export class AuthService {
         updateData[key] = data[key];
       }
     }
+    if (updateData.avatar === undefined && data.avatarUrl !== undefined) {
+      updateData.avatar = data.avatarUrl;
+    }
 
     if (Object.keys(updateData).length === 0) {
       return { status: false, message: 'No valid fields to update' };
@@ -1406,40 +1424,12 @@ export class AuthService {
       },
     })) as any;
 
-    // Resolve employee details if prisma is available
-    if (this.prisma) {
-      try {
-        const employee = await this.prisma.employee.findUnique({
-          where: { userId },
-          select: {
-            id: true,
-            employeeId: true,
-            departmentId: true,
-            designationId: true,
-            employeeName: true,
-          },
-        });
-
-        if (employee) {
-          const [dept, desg] = await Promise.all([
-            this.prisma.department.findUnique({
-              where: { id: employee.departmentId || '' },
-            }),
-            this.prisma.designation.findUnique({
-              where: { id: employee.designationId || '' },
-            }),
-          ]);
-
-          user.employee = {
-            ...employee,
-            department: dept,
-            designation: desg,
-          };
-        }
-      } catch (err) {
-        // Silently fail
-      }
+    if (user.avatar) {
+      user.avatar = formatUploadUrl(user.avatar);
     }
+
+    // Resolve employee details if prisma is available
+    await this.enrichUserWithEmployee(user, userId);
 
     return { status: true, data: user, message: 'Profile updated' };
   }

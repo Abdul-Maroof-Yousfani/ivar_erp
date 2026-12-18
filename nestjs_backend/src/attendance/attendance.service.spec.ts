@@ -725,7 +725,7 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
     });
   });
 
-  it('keeps existing 3-late notice on 3rd late without duplicating 2-late warning', async () => {
+  it('does not send duplicate warning or 3-late notice on 3rd late', async () => {
     prisma.employee.findUnique
       .mockResolvedValueOnce({ workingHoursPolicyId: 'pol-1' })
       .mockResolvedValueOnce({
@@ -751,13 +751,8 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
     );
 
     expect(prisma.attendanceWarning.create).not.toHaveBeenCalled();
-    expect(notifications.create).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId,
-        title: 'Late Arrival Notice (3 Late Arrivals)',
-        entityType: 'AttendanceLateNotice',
-      }),
-    );
+    expect(notifications.create).not.toHaveBeenCalled();
+    expect(notifications.sendPushToUser).not.toHaveBeenCalled();
   });
 
   it('returns employee warnings and unread summary via getMyWarnings', async () => {

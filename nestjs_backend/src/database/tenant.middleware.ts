@@ -5,6 +5,7 @@ import { FastifyRequest } from 'fastify';
 import { ServerResponse } from 'http';
 import type { Company, Tenant } from '@prisma/management-client';
 import { EncryptionService } from '../common/utils/encryption.service';
+import { resolveCompanyDbUrl } from './tenant-db-url.util';
 
 interface TenantCacheEntry {
   tenantId: string;
@@ -98,9 +99,7 @@ export class TenantMiddleware implements NestMiddleware {
       }
 
       // Use stored dbUrl and decrypt password dynamically
-      let dbUrl = company.dbUrl;
-
-      if (!dbUrl) {
+      if (!company.dbUrl) {
         this.logger.error(
           `Company ${company.id} has no database URL configured`,
         );
@@ -110,32 +109,15 @@ export class TenantMiddleware implements NestMiddleware {
         return;
       }
 
-      // If company has dbPassword (encrypted), we decrypt it and rebuild the URL
-      // This prevents the plain password from being stored in the database
-      if (company.dbPassword) {
-        try {
-          const plainPassword = this.encryptionService.decrypt(company.dbPassword);
-          const encodedPassword = encodeURIComponent(String(plainPassword));
-
-          if (company.dbUser && company.dbHost && company.dbName) {
-            const port = company.dbPort || 5432;
-            const encodedUser = encodeURIComponent(company.dbUser);
-            const encodedHost = company.dbHost; // Host usually doesn't need encoding unless it's a domain with special chars
-            const encodedDbName = encodeURIComponent(company.dbName);
-
-            // Add connection pool restrictions directly to the dynamically generated URL
-            dbUrl = `postgresql://${encodedUser}:${encodedPassword}@${encodedHost}:${port}/${encodedDbName}?schema=public&connection_limit=3&pool_timeout=15`;
-            // Mask password in debug log
-            const maskedUrl = `postgresql://${encodedUser}:****@${encodedHost}:${port}/${encodedDbName}`;
-            this.logger.debug(`Constructed DB URL for company ${company.id}: ${maskedUrl}`);
-          }
-        } catch (err: any) {
-          this.logger.error(`Failed to decrypt database password for company ${company.id}: ${err.message}`);
-          res.statusCode = 500;
-          res.setHeader('Content-Type', 'application/json');
-          res.end(JSON.stringify({ message: 'Database configuration error' }));
-          return;
-        }
+      let dbUrl: string;
+      try {
+        dbUrl = resolveCompanyDbUrl(company, this.encryptionService) as string;
+      } catch (err: any) {
+        this.logger.error(`Failed to decrypt database password for company ${company.id}: ${err.message}`);
+        res.statusCode = 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ message: 'Database configuration error' }));
+        return;
       }
 
       // Cache the tenant context
@@ -256,25 +238,29 @@ export class TenantMiddleware implements NestMiddleware {
       return headerTenantId;
     }
 
-    // 2. Check subdomain
+    // 2. Check subdomain (ignore ports, bare hostnames like localhost, and IPv4 addresses)
     const host = req.headers.host as string | undefined;
     if (host) {
-      const subdomain = host.split('.')[0];
-      if (
-        subdomain &&
-        ![
-          'www',
-          'api',
-          'admin',
-          'localhost',
-          'hr',
-          'erp',
-          'pos',
-          'master',
-          'auth',
-        ].includes(subdomain)
-      ) {
-        return subdomain;
+      const hostname = host.split(':')[0].toLowerCase();
+      const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(hostname);
+      if (!isIp && hostname.includes('.')) {
+        const subdomain = hostname.split('.')[0];
+        if (
+          subdomain &&
+          ![
+            'www',
+            'api',
+            'admin',
+            'localhost',
+            'hr',
+            'erp',
+            'pos',
+            'master',
+            'auth',
+          ].includes(subdomain)
+        ) {
+          return subdomain;
+        }
       }
     }
 

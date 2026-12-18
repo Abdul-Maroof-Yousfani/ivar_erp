@@ -128,7 +128,7 @@ export class AuthController {
     const cookieOptions = this.getCookieOptions(req);
 
     const result = await this.service.login(
-      body.email,
+      body.employeeId ?? body.email!,
       body.password,
       ipAddress,
       userAgent,
