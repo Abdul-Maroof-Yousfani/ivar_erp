@@ -1,4 +1,4 @@
-"use client";
+ "use client";
 
 import { useState, useEffect } from "react";
 import { Button } from "@/components/ui/button";
@@ -136,6 +136,7 @@ interface InvoiceItem {
   item?: {
     itemId: string;
     description: string;
+    uom?: string | null;
   };
 }
 
@@ -503,6 +504,7 @@ export default function PurchaseInvoiceDetailPage() {
                       <thead>
                         <tr className="border-b">
                           <th className="text-left p-3">Item</th>
+                          <th className="text-center p-3 w-[100px]">UOM</th>
                           <th className="text-center p-3 w-[120px]">Roll Size</th>
                           <th className="text-right p-3">Quantity</th>
                           <th className="text-right p-3">Price</th>
@@ -519,6 +521,15 @@ export default function PurchaseInvoiceDetailPage() {
                               <div className="text-sm text-gray-500">
                                 {item.item?.itemId || item.itemId}
                               </div>
+                            </td>
+                            <td className="p-3 text-center">
+                              {item.item?.uom ? (
+                                <Badge variant="outline" className="font-normal text-xs">
+                                  {item.item.uom}
+                                </Badge>
+                              ) : (
+                                <span className="text-muted-foreground/45 text-xs">-</span>
+                              )}
                             </td>
                             <td className="p-3 text-center">
                               {item.rollSize ? (
@@ -745,6 +756,7 @@ export default function PurchaseInvoiceDetailPage() {
                       </td>
                       <td className="py-2 pr-2 text-right tabular-nums">
                         {item.quantity}
+                        {item.item?.uom ? ` ${item.item.uom}` : ""}
                       </td>
                       <td className="py-2 pr-2 text-right tabular-nums">
                         {fmt(Number(item.unitPrice))}
