@@ -50,10 +50,32 @@ const SIGNED_URL_EXPIRES = parseInt(process.env.AWS_S3_SIGNED_URL_EXPIRES || '60
 // Set to 'true' if your bucket/objects are publicly accessible (no signed URLs needed)
 const S3_PUBLIC = process.env.AWS_S3_PUBLIC === 'true';
 
+export interface ImageOptimizeOptions {
+  maxWidth?: number;
+  quality?: number;
+  preset?: string;
+}
+
+const IMAGE_EXT_REGEX = /\.(jpe?g|png|webp|avif|gif|heic|heif|bmp|tiff?)$/i;
+const DEFAULT_IMAGE_MAX_DIM = 1200;
+const AVATAR_IMAGE_MAX_DIM = 400;
+const DEFAULT_IMAGE_QUALITY = 75;
+const AUTO_COMPRESS_MIN_BYTES = 200 * 1024; // 200 KB
+const TENANT_CACHE_TTL_MS = 5 * 60 * 1000;
+const OPTIMIZED_CACHE_MAX_ENTRIES = 100;
+
 @Injectable()
 export class UploadService {
   private readonly logger = new Logger(UploadService.name);
   private readonly uploadRoot = path.join(process.cwd(), 'public', 'uploads');
+  private readonly uploadTenantCache = new Map<
+    string,
+    { tenantId: string; companyId: string; dbUrl: string; expiresAt: number }
+  >();
+  private readonly optimizedImageCache = new Map<
+    string,
+    { item: any; buffer: Buffer; mimetype: string }
+  >();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -75,36 +97,84 @@ export class UploadService {
   // ---------------------------------------------------------------------------
   // Upload
   // ---------------------------------------------------------------------------
+  private isOptimizableImage(mimetype?: string, filename?: string): boolean {
+    if (mimetype === 'image/svg+xml') return false;
+    if (mimetype?.startsWith('image/')) return true;
+    return Boolean(filename && IMAGE_EXT_REGEX.test(filename));
+  }
+
+  private resolveImageDimensions(options?: ImageOptimizeOptions): {
+    maxDim: number;
+    quality: number;
+  } {
+    const parsedMax = Number(options?.maxWidth);
+    const maxDim =
+      Number.isFinite(parsedMax) && parsedMax > 0
+        ? Math.min(Math.round(parsedMax), 4000)
+        : options?.preset === 'avatar'
+          ? AVATAR_IMAGE_MAX_DIM
+          : DEFAULT_IMAGE_MAX_DIM;
+
+    const parsedQuality = Number(options?.quality);
+    const quality =
+      Number.isFinite(parsedQuality) && parsedQuality >= 10 && parsedQuality <= 95
+        ? Math.round(parsedQuality)
+        : DEFAULT_IMAGE_QUALITY;
+
+    return { maxDim, quality };
+  }
+
+  private async compressImageBuffer(
+    buffer: Buffer,
+    options?: ImageOptimizeOptions,
+  ): Promise<Buffer> {
+    const { maxDim, quality } = this.resolveImageDimensions(options);
+    return sharp(buffer)
+      .rotate()
+      .resize({
+        width: maxDim,
+        height: maxDim,
+        fit: 'inside',
+        withoutEnlargement: true,
+      })
+      .jpeg({
+        quality,
+        mozjpeg: true,
+        progressive: true,
+      })
+      .toBuffer();
+  }
+
   async uploadFile(
     file: MultipartFile,
     createdById: string | null = null,
     ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+    options?: ImageOptimizeOptions,
   ) {
     const ts = Date.now();
     const safeFilename = file.filename.replace(/[^a-zA-Z0-9_.-]/g, '_');
-    const filename = `${ts}_${safeFilename}`;
 
     // Read buffer once
     const buffer = await file.toBuffer();
     let finalBuffer = buffer;
     let finalMimetype = file.mimetype;
-    let finalFilename = file.filename;
+    let finalFilename = safeFilename;
 
-    // Optimise images with sharp
-    if (file.mimetype.startsWith('image/')) {
+    // Resize and compress raster images with sharp to keep uploads lightweight
+    if (this.isOptimizableImage(file.mimetype, file.filename)) {
       try {
-        finalBuffer = await sharp(buffer)
-          .rotate()
-          .jpeg({ quality: 85 })
-          .toBuffer();
+        finalBuffer = await this.compressImageBuffer(buffer, options);
         finalMimetype = 'image/jpeg';
-        // Ensure the stored filename reflects the converted format
-        finalFilename = safeFilename.replace(/\.[^.]+$/, '.jpg');
+        finalFilename = IMAGE_EXT_REGEX.test(safeFilename)
+          ? safeFilename.replace(IMAGE_EXT_REGEX, '.jpg')
+          : `${safeFilename}.jpg`;
       } catch (e) {
         this.logger.warn('Image post-process failed, using original:', e);
         finalBuffer = buffer;
       }
     }
+
+    const filename = `${ts}_${finalFilename}`;
 
     let storedPath: string;
     let publicUrl: string | null = null;
@@ -194,9 +264,10 @@ export class UploadService {
   async uploadMultiple(
     files: MultipartFile[],
     createdById: string | null = null,
+    options?: ImageOptimizeOptions,
   ) {
     const results = await Promise.all(
-      files.map((file) => this.uploadFile(file, createdById)),
+      files.map((file) => this.uploadFile(file, createdById, undefined, options)),
     );
     return results;
   }
@@ -228,12 +299,110 @@ export class UploadService {
   // ---------------------------------------------------------------------------
   // Stream / download
   // ---------------------------------------------------------------------------
+  private async streamToBuffer(stream: Readable): Promise<Buffer> {
+    const chunks: Buffer[] = [];
+    for await (const chunk of stream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  }
+
+  private setOptimizedCache(
+    cacheKey: string,
+    entry: { item: any; buffer: Buffer; mimetype: string },
+  ) {
+    if (this.optimizedImageCache.size >= OPTIMIZED_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.optimizedImageCache.keys().next().value;
+      if (oldestKey) this.optimizedImageCache.delete(oldestKey);
+    }
+    this.optimizedImageCache.set(cacheKey, entry);
+  }
+
   async resolveAndDownloadUpload(
+    id: string,
+    options?: ImageOptimizeOptions & { skipOptimize?: boolean },
+  ): Promise<{ item: any; stream: Readable; url?: string }> {
+    const { maxDim, quality } = this.resolveImageDimensions(options);
+    const cacheKey = `${id}:${maxDim}:${quality}`;
+
+    if (!options?.skipOptimize) {
+      const cached = this.optimizedImageCache.get(cacheKey);
+      if (cached) {
+        return {
+          item: cached.item,
+          stream: Readable.from(cached.buffer),
+        };
+      }
+    }
+
+    const result = await this.fetchUploadAcrossTenants(id);
+    const { item } = result;
+
+    if (options?.skipOptimize) {
+      return result;
+    }
+
+    const hasExplicitTransform = Boolean(
+      options?.maxWidth || options?.quality || options?.preset,
+    );
+    const shouldAutoCompress =
+      !result.url &&
+      this.isOptimizableImage(item.mimetype, item.filename) &&
+      (hasExplicitTransform || (item.size ?? 0) > AUTO_COMPRESS_MIN_BYTES);
+
+    if (!shouldAutoCompress) {
+      return result;
+    }
+
+    try {
+      const rawBuffer = await this.streamToBuffer(result.stream);
+      const compressed = await this.compressImageBuffer(rawBuffer, {
+        maxWidth: maxDim,
+        quality,
+      });
+      const optimizedItem = {
+        ...item,
+        mimetype: 'image/jpeg',
+        size: compressed.length,
+      };
+      this.setOptimizedCache(cacheKey, {
+        item: optimizedItem,
+        buffer: compressed,
+        mimetype: 'image/jpeg',
+      });
+      return {
+        item: optimizedItem,
+        stream: Readable.from(compressed),
+      };
+    } catch (e) {
+      this.logger.warn(`Failed to optimize image ${id} on read:`, e);
+      // Re-open raw stream on optimization failure
+      return this.fetchUploadAcrossTenants(id);
+    }
+  }
+
+  private async fetchUploadAcrossTenants(
     id: string,
   ): Promise<{ item: any; stream: Readable; url?: string }> {
     const existingStore = PrismaService.asyncLocalStorage.getStore();
     if (existingStore) {
       return this.downloadUpload(id);
+    }
+
+    const cachedTenant = this.uploadTenantCache.get(id);
+    if (cachedTenant && cachedTenant.expiresAt > Date.now()) {
+      try {
+        return await PrismaService.asyncLocalStorage.run(
+          {
+            tenantId: cachedTenant.tenantId,
+            companyId: cachedTenant.companyId,
+            dbUrl: cachedTenant.dbUrl,
+          },
+          () => this.downloadUpload(id),
+        );
+      } catch {
+        this.uploadTenantCache.delete(id);
+      }
     }
 
     // Public image/download requests from mobile apps or <img> tags may omit tenant headers/cookies
@@ -266,7 +435,15 @@ export class UploadService {
           },
         );
 
-        if (found) return found;
+        if (found) {
+          this.uploadTenantCache.set(id, {
+            tenantId: company.tenant.id,
+            companyId: company.id,
+            dbUrl,
+            expiresAt: Date.now() + TENANT_CACHE_TTL_MS,
+          });
+          return found;
+        }
       }
     }
 
@@ -345,6 +522,12 @@ export class UploadService {
     }
 
     await this.prisma.fileUpload.delete({ where: { id } });
+    this.uploadTenantCache.delete(id);
+    for (const key of this.optimizedImageCache.keys()) {
+      if (key.startsWith(`${id}:`)) {
+        this.optimizedImageCache.delete(key);
+      }
+    }
 
     runInBackground(
       'Delete Upload',

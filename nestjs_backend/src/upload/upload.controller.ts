@@ -4,6 +4,7 @@ import {
   Req,
   Get,
   Param,
+  Query,
   Res,
   Delete,
   UseGuards,
@@ -42,13 +43,22 @@ export class UploadController {
       },
     },
   })
-  async uploadSingleFile(@Req() request: FastifyRequest) {
+  async uploadSingleFile(
+    @Req() request: FastifyRequest,
+    @Query('maxWidth') maxWidth?: string,
+    @Query('quality') quality?: string,
+    @Query('preset') preset?: string,
+  ) {
     const data = await request.file();
     if (!data) {
       return { status: false, message: 'No file provided' };
     }
     const createdById = request.user?.userId || null;
-    return this.uploadService.uploadFile(data, createdById);
+    return this.uploadService.uploadFile(data, createdById, undefined, {
+      maxWidth: maxWidth ? Number(maxWidth) : undefined,
+      quality: quality ? Number(quality) : undefined,
+      preset,
+    });
   }
 
   @Post('uploads/multiple')
@@ -94,9 +104,19 @@ export class UploadController {
   @Get('uploads/:id')
   @ApiOperation({ summary: 'View upload (image)' })
   // Public endpoint for viewing images (no auth required)
-  async getUpload(@Param('id') id: string, @Res() reply: FastifyReply) {
+  async getUpload(
+    @Param('id') id: string,
+    @Res() reply: FastifyReply,
+    @Query('w') w?: string,
+    @Query('q') q?: string,
+    @Query('preset') preset?: string,
+  ) {
     try {
-      const result = await this.uploadService.resolveAndDownloadUpload(id);
+      const result = await this.uploadService.resolveAndDownloadUpload(id, {
+        maxWidth: w ? Number(w) : undefined,
+        quality: q ? Number(q) : undefined,
+        preset,
+      });
       const { item } = result;
       if (!item || !item.path) {
         return reply
@@ -114,6 +134,9 @@ export class UploadController {
       }
 
       reply.header('Content-Type', item.mimetype);
+      if (item.size) {
+        reply.header('Content-Length', String(item.size));
+      }
       reply.header('Content-Disposition', `inline; filename="${item.filename}"`);
       reply.header('Cache-Control', 'public, max-age=31536000, immutable');
       return reply.send(result.stream);
@@ -129,7 +152,9 @@ export class UploadController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Download upload file' })
   async downloadUpload(@Param('id') id: string, @Res() reply: FastifyReply) {
-    const result = await this.uploadService.resolveAndDownloadUpload(id);
+    const result = await this.uploadService.resolveAndDownloadUpload(id, {
+      skipOptimize: true,
+    });
     const { item } = result;
 
     // S3: redirect to signed URL for direct download
