@@ -91,3 +91,9 @@ export function formatDate(date: string | Date): string {
 }
 
 export const COMPANY_NAME = "IVAR";
+
+/** Resolve item UOM label with a sensible fallback when UOM is unset. */
+export function formatUom(uom?: string | null, fallback = "m"): string {
+  const trimmed = uom?.trim();
+  return trimmed ? trimmed : fallback;
+}

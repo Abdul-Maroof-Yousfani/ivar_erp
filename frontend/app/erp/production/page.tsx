@@ -36,6 +36,7 @@ import {
   Eye,
 } from 'lucide-react';
 import Link from 'next/link';
+import { formatUom } from '@/lib/utils';
 
 export default function ProductionPage() {
   const [batches, setBatches] = useState<ProductionBatch[]>([]);
@@ -321,6 +322,7 @@ export default function ProductionPage() {
                       const initialNet = Number(batch.initialNetCost);
                       const aCost = Number(batch.aFinalUnitCost);
                       const hasMultiItems = batch.batchItems && batch.batchItems.length > 1;
+                      const fabricUom = formatUom(batch.fabricItem?.uom);
 
                       return (
                         <TableRow key={batch.id} className="hover:bg-muted/30 transition-colors">
@@ -375,13 +377,13 @@ export default function ProductionPage() {
                           </TableCell>
 
                           <TableCell className="text-right tabular-nums">
-                            <span className="font-semibold text-foreground">{fUsed.toLocaleString()} m</span>
-                            <div className="text-[11px] text-muted-foreground">@ Rs {fRate.toFixed(2)}/m</div>
+                            <span className="font-semibold text-foreground">{fUsed.toLocaleString()} {fabricUom}</span>
+                            <div className="text-[11px] text-muted-foreground">@ Rs {fRate.toFixed(2)}/{fabricUom}</div>
                           </TableCell>
 
                           <TableCell className="text-center tabular-nums text-xs">
                             <Badge variant="outline" className="font-normal tabular-nums bg-indigo-500/10 text-indigo-700 dark:text-indigo-400 border-indigo-500/20">
-                              {cons.toFixed(2)} m/pc
+                              {cons.toFixed(2)} {fabricUom}/pc
                             </Badge>
                           </TableCell>
 
@@ -468,7 +470,7 @@ export default function ProductionPage() {
                   Fabric Issues & Vendor Consignment Tracker
                 </CardTitle>
                 <CardDescription className="text-xs">
-                  Track fabric rolls issued to CMT vendors, meters consumed across batches, returns, shortages, and remaining balances.
+                  Track fabric rolls issued to CMT vendors, quantities consumed across batches, returns, shortages, and remaining balances.
                 </CardDescription>
               </div>
 
@@ -546,19 +548,19 @@ export default function ProductionPage() {
                           </TableCell>
 
                           <TableCell className="text-right font-mono font-semibold text-indigo-700">
-                            {issued.toLocaleString()} m
+                            {issued.toLocaleString()} {formatUom(tracker.item?.uom)}
                           </TableCell>
 
                           <TableCell>
                             <div className="space-y-1 text-xs">
                               <div className="flex items-center gap-2 font-mono">
-                                <span className="text-emerald-700 font-semibold">U: {used}m</span>
-                                <span className="text-blue-600 font-semibold">R: {returned}m</span>
-                                {shortage > 0 && <span className="text-rose-600 font-semibold">S: {shortage}m</span>}
+                                <span className="text-emerald-700 font-semibold">U: {used} {formatUom(tracker.item?.uom)}</span>
+                                <span className="text-blue-600 font-semibold">R: {returned} {formatUom(tracker.item?.uom)}</span>
+                                {shortage > 0 && <span className="text-rose-600 font-semibold">S: {shortage} {formatUom(tracker.item?.uom)}</span>}
                               </div>
                               {tracker.status !== 'COMPLETED' && (
                                 <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 inline-block font-mono">
-                                  Remaining with Vendor: {remaining.toFixed(2)}m
+                                  Remaining with Vendor: {remaining.toFixed(2)} {formatUom(tracker.item?.uom)}
                                 </span>
                               )}
                             </div>
@@ -691,7 +693,7 @@ export default function ProductionPage() {
                 <DialogDescription className="text-xs text-muted-foreground mt-0.5">
                   {selectedTracker
                     ? 'Record fabric returns to warehouse, cutting shortages, or manual usage to reconcile this consignment.'
-                    : 'Issue fabric rolls or meters from warehouse to CMT vendor for garment cutting and stitching.'}
+                    : 'Issue fabric from warehouse to CMT vendor in its configured UOM for garment cutting and stitching.'}
                 </DialogDescription>
               </div>
             </div>
