@@ -28,6 +28,8 @@ export interface SalarySheetInputRow {
     leaveEncashmentAmount?: number | string;
     grossSalary?: number | string;
     netSalary?: number | string;
+    workingDays?: number;
+    totalDaysInMonth?: number;
     salaryBreakup?: BreakupAmountItem[];
     allowanceBreakup?: BreakupAmountItem[];
     deductionBreakup?: BreakupAmountItem[];
@@ -235,7 +237,9 @@ export function buildSalarySheet<T extends SalarySheetInputRow>(
 
         const bonusAmount = Number(row.bonusAmount || 0);
         const leaveEncashmentAmount = Number(row.leaveEncashmentAmount || 0);
-        const perDayAmount = daysInMonth > 0 ? baseSalary / daysInMonth : 0;
+        const rateDaysDivisor =
+            Number(row.workingDays || 0) > 0 ? Number(row.workingDays) : daysInMonth;
+        const perDayAmount = rateDaysDivisor > 0 ? baseSalary / rateDaysDivisor : 0;
 
         const numberOfLeaves =
             Number(attBreakup.absent?.count || 0) +

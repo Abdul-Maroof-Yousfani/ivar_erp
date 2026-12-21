@@ -1254,7 +1254,7 @@ export function EmployeeForm({
             : undefined;
 
           const employeeData = {
-            employeeId: data.employeeId,
+            employeeId: data.employeeId || "",
             employeeName: data.employeeName,
             fatherHusbandName: data.fatherHusbandName,
             department: data.department,
@@ -1411,7 +1411,7 @@ export function EmployeeForm({
             : undefined;
 
           const employeeData = {
-            employeeId: data.employeeId,
+            employeeId: data.employeeId || "",
             employeeName: data.employeeName,
             fatherHusbandName: data.fatherHusbandName,
             department: data.department,
@@ -1438,7 +1438,7 @@ export function EmployeeForm({
             country: data.country,
             state: data.state,
             city: data.city,
-            employeeSalary: parseFloat(data.employeeSalary) || 0,
+            employeeSalary: parseFloat(data.employeeSalary || "0") || 0,
             eobi: data.eobi,
             eobiId: data.eobiId || undefined,
             eobiCode: data.eobiCode || undefined,

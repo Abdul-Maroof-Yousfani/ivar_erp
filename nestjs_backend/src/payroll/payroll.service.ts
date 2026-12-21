@@ -1531,6 +1531,12 @@ export class PayrollService {
       ),
     ];
 
+    const empIds = [
+      ...new Set(
+        payrollDetails.map((d: any) => d.employeeId).filter(Boolean),
+      ),
+    ];
+
     const [
       departments,
       subDepartments,
@@ -1539,6 +1545,9 @@ export class PayrollService {
       states,
       countries,
       locations,
+      allPolicies,
+      allHolidays,
+      policyAssignmentsRaw,
     ] = await Promise.all([
       this.prisma.department.findMany({
         where: { id: { in: deptIds as string[] } },
@@ -1561,6 +1570,17 @@ export class PayrollService {
       this.prisma.location.findMany({
         where: { id: { in: locIds as string[] } },
       }),
+      this.prisma.workingHoursPolicy.findMany({
+        where: { isDeleted: false },
+      }),
+      this.prisma.holiday.findMany({
+        where: { isDeleted: false, status: 'active' },
+      }),
+      empIds.length > 0
+        ? this.prisma.workingHoursPolicyAssignment.findMany({
+            where: { employeeId: { in: empIds as string[] } },
+          })
+        : Promise.resolve([]),
     ]);
 
     const deptMap = new Map(departments.map((d) => [d.id, d]));
@@ -1570,30 +1590,120 @@ export class PayrollService {
     const stateMap = new Map(states.map((s) => [s.id, s]));
     const countryMap = new Map(countries.map((c) => [c.id, c]));
     const locMap = new Map(locations.map((l) => [l.id, l]));
+    const policyMap = new Map<string, any>(allPolicies.map((p: any) => [p.id, p]));
+    const assignmentsByEmp = new Map<string, any[]>();
+    for (const pa of policyAssignmentsRaw as any[]) {
+      const list = assignmentsByEmp.get(pa.employeeId) || [];
+      list.push({
+        ...pa,
+        workingHoursPolicy: policyMap.get(pa.workingHoursPolicyId) || null,
+      });
+      assignmentsByEmp.set(pa.employeeId, list);
+    }
 
-    return payrollDetails.map((detail: any) => ({
-      ...detail,
-      employee: {
-        ...detail.employee,
-        department: deptMap.get(detail.employee.departmentId),
-        subDepartment: detail.employee.subDepartmentId
-          ? subDeptMap.get(detail.employee.subDepartmentId)
-          : null,
-        designation: desMap.get(detail.employee.designationId),
-        city: detail.employee.cityId
-          ? cityMap.get(detail.employee.cityId)
-          : null,
-        state: detail.employee.stateId
-          ? stateMap.get(detail.employee.stateId)
-          : null,
-        country: detail.employee.countryId
-          ? countryMap.get(detail.employee.countryId)
-          : null,
-        location: detail.employee.locationId
-          ? locMap.get(detail.employee.locationId)
-          : null,
-      },
-    }));
+    return payrollDetails.map((detail: any) => {
+      const defaultPolicy = detail.employee?.workingHoursPolicyId
+        ? policyMap.get(detail.employee.workingHoursPolicyId) || null
+        : null;
+      const empAssignments = assignmentsByEmp.get(detail.employeeId) || [];
+      const monthNum = Number(detail.payroll?.month || 0);
+      const yearNum = Number(detail.payroll?.year || 0);
+      const { totalDaysInMonth, workingDays } = this.computeMonthlyCalendarStats({
+        yearNum,
+        monthNum,
+        defaultPolicy,
+        policyAssignments: empAssignments,
+        allHolidays,
+      });
+
+      return {
+        ...detail,
+        totalDaysInMonth,
+        workingDays,
+        employee: {
+          ...detail.employee,
+          department: deptMap.get(detail.employee.departmentId),
+          subDepartment: detail.employee.subDepartmentId
+            ? subDeptMap.get(detail.employee.subDepartmentId)
+            : null,
+          designation: desMap.get(detail.employee.designationId),
+          city: detail.employee.cityId
+            ? cityMap.get(detail.employee.cityId)
+            : null,
+          state: detail.employee.stateId
+            ? stateMap.get(detail.employee.stateId)
+            : null,
+          country: detail.employee.countryId
+            ? countryMap.get(detail.employee.countryId)
+            : null,
+          location: detail.employee.locationId
+            ? locMap.get(detail.employee.locationId)
+            : null,
+        },
+      };
+    });
+  }
+
+  private computeMonthlyCalendarStats(params: {
+    yearNum: number;
+    monthNum: number;
+    defaultPolicy: any;
+    policyAssignments: any[];
+    allHolidays: any[];
+    attendanceMap?: Map<string, any>;
+  }) {
+    const {
+      yearNum,
+      monthNum,
+      defaultPolicy,
+      policyAssignments,
+      allHolidays,
+      attendanceMap,
+    } = params;
+    const totalDaysInMonth =
+      yearNum > 0 && monthNum > 0 ? new Date(yearNum, monthNum, 0).getDate() : 30;
+    const dayNames = [
+      'sunday',
+      'monday',
+      'tuesday',
+      'wednesday',
+      'thursday',
+      'friday',
+      'saturday',
+    ];
+
+    let offDaysHolidays = 0;
+    let presentWorkingDays = 0;
+    if (yearNum > 0 && monthNum > 0) {
+      for (let day = 1; day <= totalDaysInMonth; day++) {
+        const checkDate = new Date(yearNum, monthNum - 1, day);
+        const checkDateUtc = new Date(Date.UTC(yearNum, monthNum - 1, day));
+        const policy = this.resolvePolicyForDate(
+          checkDate,
+          defaultPolicy,
+          policyAssignments,
+        );
+        const dayName = dayNames[checkDateUtc.getUTCDay()];
+        const isOff = this.isPolicyDayOff(policy, dayName);
+        const isHol = this.isHolidayDateMatch(allHolidays, checkDateUtc);
+
+        if (isOff || isHol) {
+          offDaysHolidays++;
+          continue;
+        }
+
+        if (attendanceMap) {
+          const dateKey = `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+          const att = attendanceMap.get(dateKey);
+          if (att && att.status !== 'absent') {
+            presentWorkingDays++;
+          }
+        }
+      }
+    }
+
+    const workingDays = Math.max(0, totalDaysInMonth - offDaysHolidays);
+    return { totalDaysInMonth, offDaysHolidays, workingDays, presentWorkingDays };
   }
 
   async getBankReport(filters: {
@@ -1743,34 +1853,154 @@ export class PayrollService {
       throw new BadRequestException('Payslip not found');
     }
 
-    // Fetch Master data for the employee
-    const [dept, subDept, des, grade] = await Promise.all([
+    const effectiveBankName = detail.bankName || detail.employee.bankName;
+    const monthNum = Number(detail.payroll.month);
+    const yearNum = Number(detail.payroll.year);
+    const yearMonthStr = `${yearNum}-${String(monthNum).padStart(2, '0')}`;
+    const attStartDate = new Date(
+      Date.UTC(yearNum, monthNum - 1, 1) - 12 * 60 * 60 * 1000,
+    );
+    const attEndDate = new Date(
+      Date.UTC(yearNum, monthNum, 0, 23, 59, 59, 999),
+    );
+
+    // Fetch Master data & attendance summary inputs for the employee
+    const [
+      dept,
+      subDept,
+      des,
+      grade,
+      location,
+      employmentStatus,
+      workingHoursPolicy,
+      bankRecord,
+      monthAttendances,
+      allHolidays,
+      policyAssignmentsRaw,
+      allPolicies,
+      warningLettersCount,
+    ] = await Promise.all([
       detail.employee.departmentId
         ? this.prisma.department.findUnique({
-          where: { id: detail.employee.departmentId },
-        })
+            where: { id: detail.employee.departmentId },
+          })
         : null,
       detail.employee.subDepartmentId
         ? this.prisma.subDepartment.findUnique({
-          where: { id: detail.employee.subDepartmentId },
-        })
+            where: { id: detail.employee.subDepartmentId },
+          })
         : null,
       detail.employee.designationId
         ? this.prisma.designation.findUnique({
-          where: { id: detail.employee.designationId },
-        })
+            where: { id: detail.employee.designationId },
+          })
         : null,
       detail.employee.employeeGradeId
         ? this.prisma.employeeGrade.findUnique({
-          where: { id: detail.employee.employeeGradeId },
-        })
+            where: { id: detail.employee.employeeGradeId },
+          })
         : null,
+      detail.employee.locationId
+        ? this.prisma.location.findUnique({
+            where: { id: detail.employee.locationId },
+          })
+        : null,
+      detail.employee.employmentStatusId
+        ? this.prisma.employeeStatus.findUnique({
+            where: { id: detail.employee.employmentStatusId },
+          })
+        : null,
+      detail.employee.workingHoursPolicyId
+        ? this.prisma.workingHoursPolicy.findUnique({
+            where: { id: detail.employee.workingHoursPolicyId },
+          })
+        : null,
+      effectiveBankName
+        ? this.prisma.bank.findFirst({
+            where: {
+              name: { equals: effectiveBankName, mode: 'insensitive' },
+              isDeleted: false,
+            },
+          })
+        : null,
+      this.prisma.attendance.findMany({
+        where: {
+          employeeId: detail.employeeId,
+          date: { gte: attStartDate, lte: attEndDate },
+        },
+      }),
+      this.prisma.holiday.findMany({
+        where: { isDeleted: false, status: 'active' },
+      }),
+      this.prisma.workingHoursPolicyAssignment.findMany({
+        where: {
+          employeeId: detail.employeeId,
+          startDate: { lte: attEndDate },
+          endDate: { gte: attStartDate },
+        },
+      }),
+      this.prisma.workingHoursPolicy.findMany({
+        where: { isDeleted: false },
+      }),
+      this.prisma.attendanceWarning.count({
+        where: {
+          employeeId: detail.employeeId,
+          yearMonth: yearMonthStr,
+        },
+      }),
     ]);
 
     detail.employee.department = dept;
     detail.employee.subDepartment = subDept;
     detail.employee.designation = des;
     detail.employee.employeeGrade = grade;
+    detail.employee.location = location;
+    detail.employee.employmentStatus = employmentStatus;
+    detail.employee.workingHoursPolicy = workingHoursPolicy;
+
+    const policyMap = new Map<string, any>(
+      allPolicies.map((p: any) => [p.id, p]),
+    );
+    const policyAssignments = policyAssignmentsRaw.map((pa: any) => ({
+      ...pa,
+      workingHoursPolicy: policyMap.get(pa.workingHoursPolicyId) || null,
+    }));
+
+    const attendanceMap = new Map<string, any>(
+      monthAttendances.map((att: any) => [this.toUtcDateKey(att.date), att]),
+    );
+    const {
+      totalDaysInMonth,
+      offDaysHolidays,
+      workingDays,
+      presentWorkingDays,
+    } = this.computeMonthlyCalendarStats({
+      yearNum,
+      monthNum,
+      defaultPolicy: workingHoursPolicy,
+      policyAssignments,
+      allHolidays,
+      attendanceMap,
+    });
+    const attBreakup = (detail.attendanceBreakup as any) || {};
+    const paidLeaves = Number(attBreakup?.leave?.count || 0);
+    const absentDays =
+      Number(attBreakup?.absent?.count || 0) +
+      Number(attBreakup?.sandwichAbsent?.count || 0);
+    const lateArrivals = Number(attBreakup?.late?.count || 0);
+    const dutyHoursPerDay = this.getStandardShiftHours(workingHoursPolicy);
+    const absentShortHours = Number(attBreakup?.shortHours?.shortHours || 0);
+    const overtimeHours = Array.isArray(detail.overtimeBreakup)
+      ? detail.overtimeBreakup.reduce(
+          (sum: number, ot: any) =>
+            sum + Number(ot?.weekdayHours || 0) + Number(ot?.holidayHours || 0),
+          0,
+        )
+      : 0;
+    const overtimeRateMultiplier =
+      workingHoursPolicy?.overtimeRate && Number(workingHoursPolicy.overtimeRate) > 0
+        ? Number(workingHoursPolicy.overtimeRate)
+        : 1;
 
     // 1. Calculate PF Balances
     const allPreviousDetails = await this.prisma.payrollDetail.findMany({
@@ -1832,6 +2062,21 @@ export class PayrollService {
 
     return {
       ...detail,
+      bankCode: bankRecord?.code || null,
+      overtimeRateMultiplier,
+      attendanceSummary: {
+        totalDaysInMonth,
+        offDaysHolidays,
+        workingDays,
+        daysPresent: presentWorkingDays,
+        absentDays,
+        paidLeaves,
+        lateArrivals,
+        dutyHoursPerDay,
+        absentShortHours,
+        overtimeHours,
+        warningLettersCount,
+      },
       pfBalances: {
         opening: pfOpeningBalance.toNumber(),
         added: pfAddedDuringMonth.toNumber(),
@@ -2552,6 +2797,7 @@ export class PayrollService {
 
     let leaveDaysCount = 0;
     let sandwichAbsentCount = 0;
+    let workingDaysInWindow = 0;
 
     const dayNames = [
       'sunday',
@@ -2589,6 +2835,10 @@ export class PayrollService {
       const dayName = dayNames[checkDateUtc.getUTCDay()];
       const isDayOff = this.isPolicyDayOff(policy, dayName);
       const isHoliday = this.isHolidayDateMatch(allHolidays, checkDateUtc);
+
+      if (!isHoliday && !isDayOff) {
+        workingDaysInWindow++;
+      }
 
       if (hasLeave) {
         leaveDaysCount++;
@@ -2662,6 +2912,7 @@ export class PayrollService {
 
     return {
       totalDaysInMonth,
+      workingDaysInWindow,
       policyBuckets,
       leaveDaysCount,
       sandwichAbsentCount,
@@ -2745,6 +2996,7 @@ export class PayrollService {
 
     const {
       totalDaysInMonth,
+      workingDaysInWindow,
       policyBuckets,
       leaveDaysCount,
       sandwichAbsentCount,
@@ -2762,10 +3014,14 @@ export class PayrollService {
 
     let totalDeduction = new Decimal(0);
 
-    // Calculate per day salary based on worked days if mid-month joining/exit
-    const perDaySalary = totalSalary.div(
-      workedDays > 0 ? workedDays : totalDaysInMonth,
-    );
+    // Calculate per day salary based on working days (excluding off days & holidays)
+    const rateDaysDivisor =
+      workingDaysInWindow > 0
+        ? workingDaysInWindow
+        : workedDays > 0
+          ? workedDays
+          : totalDaysInMonth;
+    const perDaySalary = totalSalary.div(rateDaysDivisor);
 
     // 3. Calculate Deductions per Bucket
     let totalAbsentCount = 0;
@@ -2998,9 +3254,45 @@ export class PayrollService {
     }
 
     const totalDaysInMonth = monthEndDate.getDate();
+    const resolvedEffectiveStart =
+      effectiveStart || new Date(Number(year), Number(month) - 1, 1, 0, 0, 0, 0);
+    const resolvedEffectiveEnd =
+      effectiveEnd || new Date(Number(year), Number(month), 0, 23, 59, 59, 999);
+    const resolvedWorkedDays = workedDays && workedDays > 0 ? workedDays : totalDaysInMonth;
+
+    const workingDaysInMonthWindow = (() => {
+      let count = 0;
+      const dayNamesList = [
+        'sunday',
+        'monday',
+        'tuesday',
+        'wednesday',
+        'thursday',
+        'friday',
+        'saturday',
+      ];
+      for (let day = 1; day <= totalDaysInMonth; day++) {
+        const checkDate = new Date(Number(year), Number(month) - 1, day);
+        if (checkDate < resolvedEffectiveStart || checkDate > resolvedEffectiveEnd) {
+          continue;
+        }
+        const checkDateUtc = new Date(Date.UTC(Number(year), Number(month) - 1, day));
+        const policy = this.resolvePolicyForDate(
+          checkDate,
+          defaultPolicy,
+          policyAssignments,
+        );
+        const dayName = dayNamesList[checkDateUtc.getUTCDay()];
+        if (!this.isPolicyDayOff(policy, dayName) && !this.isHolidayDateMatch(allHolidays, checkDateUtc)) {
+          count++;
+        }
+      }
+      return count > 0 ? count : totalDaysInMonth;
+    })();
+
     const getHourlyRateForPolicy = (policy: any) => {
       const shiftHours = this.getStandardShiftHours(policy);
-      return basicSalary.div(totalDaysInMonth).div(shiftHours);
+      return basicSalary.div(workingDaysInMonthWindow).div(shiftHours);
     };
 
     // Process overtime requests
@@ -3169,12 +3461,6 @@ export class PayrollService {
     }
 
     // Monthly-hours policies (e.g. Shop shifts): net total worked hours vs required hours at month end
-    const resolvedEffectiveStart =
-      effectiveStart || new Date(Number(year), Number(month) - 1, 1, 0, 0, 0, 0);
-    const resolvedEffectiveEnd =
-      effectiveEnd || new Date(Number(year), Number(month), 0, 23, 59, 59, 999);
-    const resolvedWorkedDays = workedDays && workedDays > 0 ? workedDays : totalDaysInMonth;
-
     const { policyBuckets } = this.buildMonthlyPolicyBuckets({
       employee,
       month,
@@ -3209,7 +3495,7 @@ export class PayrollService {
 
       if (surplusHours > 0 && avgDailyHours > 0) {
         const bucketHourlyRate = basicSalary
-          .div(totalDaysInMonth)
+          .div(workingDaysInMonthWindow)
           .div(avgDailyHours);
         const surplusAmt = bucketHourlyRate
           .mul(rateMultiplier)

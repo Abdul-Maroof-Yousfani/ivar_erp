@@ -236,7 +236,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         '2026',
         policy,
         [],
-        new Decimal(30000), // perDay = 1000
+        new Decimal(30000), // Nov 2026 has 25 working days (5 Sundays off) -> perDay = 1200
         [],
         effectiveStart,
         effectiveEnd,
@@ -245,10 +245,10 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
 
       expect(res.attendanceBreakup.late.count).toBe(4);
       expect(res.attendanceBreakup.late.chargeableCount).toBe(3);
-      expect(res.attendanceBreakup.late.amount).toBe(1000);
+      expect(res.attendanceBreakup.late.amount).toBe(1200);
       expect(res.attendanceBreakup.halfDay.count).toBe(1);
-      expect(res.attendanceBreakup.halfDay.amount).toBe(500);
-      expect(res.attendanceDeduction.toNumber()).toBe(1500);
+      expect(res.attendanceBreakup.halfDay.amount).toBe(600);
+      expect(res.attendanceDeduction.toNumber()).toBe(1800);
     });
 
     it('calculates monthly-hours shortfall and respects year-2000 recurring holidays', async () => {
@@ -325,7 +325,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         '2026',
         shopPolicy,
         [],
-        new Decimal(27000), // perDay = 900 -> hourly = 100
+        new Decimal(27000), // Nov 2026 has 24 working days (5 Sun + Nov 9 holiday) -> perDay = 1125 -> hourly = 125
         holidays,
         effectiveStart,
         effectiveEnd,
@@ -335,7 +335,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
       expect(ded.attendanceBreakup.shortHours.expectedHours).toBe(18);
       expect(ded.attendanceBreakup.shortHours.workedHours).toBe(17);
       expect(ded.attendanceBreakup.shortHours.shortHours).toBe(1);
-      expect(ded.attendanceBreakup.shortHours.amount).toBe(100);
+      expect(ded.attendanceBreakup.shortHours.amount).toBe(125);
 
       const ot = await service.calculateOvertime(
         { id: 'emp-1', overtimeApplicable: true },
@@ -343,14 +343,14 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         '2026',
         shopPolicy,
         [],
-        new Decimal(27000), // 9h shift -> hourlyRate = 27000 / 30 / 9 = 100
+        new Decimal(27000), // 24 working days, 9h shift -> hourlyRate = 27000 / 24 / 9 = 125
         new Date(2026, 10, 1),
         new Date(2026, 10, 30),
         holidays,
       );
 
-      // Nov 9 (5h * 100 * 2x = 1000)
-      expect(ot.overtimeAmount.toNumber()).toBe(1000);
+      // Nov 9 (5h * 125 * 2x = 1250)
+      expect(ot.overtimeAmount.toNumber()).toBe(1250);
       expect(ot.overtimeBreakup).toHaveLength(1);
       expect(ot.overtimeBreakup[0].type).toBe('holiday');
     });
@@ -428,7 +428,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         '2026',
         shopPolicy6h,
         [],
-        new Decimal(18000), // 6h shift -> hourlyRate = 18000 / 30 / 6 = 100
+        new Decimal(18000), // 25 working days, 6h shift -> hourlyRate = 18000 / 25 / 6 = 120
         new Date(2026, 10, 1),
         new Date(2026, 10, 30),
         [],
@@ -437,8 +437,8 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         30,
       );
 
-      // 3h surplus * 100 * 1.5x = 450
-      expect(ot.overtimeAmount.toNumber()).toBe(450);
+      // 3h surplus * 120 * 1.5x = 540
+      expect(ot.overtimeAmount.toNumber()).toBe(540);
       expect(ot.overtimeBreakup).toHaveLength(1);
       expect(ot.overtimeBreakup[0].type).toBe('monthly_surplus');
       expect(ot.overtimeBreakup[0].weekdayHours).toBe(3);
@@ -485,7 +485,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
       const effectiveStart = new Date(2026, 10, 1, 0, 0, 0, 0);
       const effectiveEnd = new Date(2026, 10, 30, 23, 59, 59, 999);
 
-      // Required = 15h, Worked = 19h -> surplus = 4h, 9h shift rate = 27000/30/9 = 100 -> OT = 4 * 100 * 2 = 800
+      // Required = 15h, Worked = 19h -> surplus = 4h, 25 working days & 9h shift rate = 27000/25/9 = 120 -> OT = 4 * 120 * 2 = 960
       const ot = await service.calculateOvertime(
         { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
         '11',
@@ -501,7 +501,7 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
         30,
       );
 
-      expect(ot.overtimeAmount.toNumber()).toBe(800);
+      expect(ot.overtimeAmount.toNumber()).toBe(960);
       expect(ot.overtimeBreakup[0].weekdayHours).toBe(4);
     });
   });

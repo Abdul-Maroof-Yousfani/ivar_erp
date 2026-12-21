@@ -316,7 +316,9 @@ export class PayrollReportExportService {
 
       const bonusAmount = Number(row.bonusAmount || 0);
       const leaveEncashmentAmount = Number(row.leaveEncashmentAmount || 0);
-      const perDayAmount = daysInMonth > 0 ? baseSalary / daysInMonth : 0;
+      const rateDaysDivisor =
+        Number(row.workingDays || 0) > 0 ? Number(row.workingDays) : daysInMonth;
+      const perDayAmount = rateDaysDivisor > 0 ? baseSalary / rateDaysDivisor : 0;
 
       const numberOfLeaves =
         Number(attBreakup.absent?.count || 0) +
