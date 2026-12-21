@@ -19,6 +19,7 @@ import {
 import { toast } from 'sonner';
 import { AlertCircle, CheckCircle, CheckCircle2, Scale, Package, Clock, History } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
+import { formatUom } from '@/lib/utils';
 
 interface FabricVendorFormProps {
   initialData?: FabricVendorTracker | null;
@@ -52,6 +53,13 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  const selectedItemUom = useMemo(() => {
+    const rawUom = isEditMode
+      ? initialData?.item?.uom
+      : items.find((i) => i.id === itemId)?.uom;
+    return formatUom(rawUom);
+  }, [isEditMode, initialData?.item?.uom, items, itemId]);
 
   const supplierOptions = useMemo<AutocompleteOption[]>(
     () =>
@@ -282,7 +290,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
               </div>
               <div>
                 <span className="text-muted-foreground block text-[11px]">Total Issued</span>
-                <span className="font-bold font-mono text-indigo-600 dark:text-indigo-400 block">{qtyIssuedTotal.toLocaleString()} m</span>
+                <span className="font-bold font-mono text-indigo-600 dark:text-indigo-400 block">{qtyIssuedTotal.toLocaleString()} {selectedItemUom}</span>
               </div>
             </div>
           </div>
@@ -291,15 +299,15 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
           <div className="grid grid-cols-3 gap-3">
             <div className="p-3 bg-muted/40 dark:bg-muted/20 border border-border rounded-xl">
               <span className="text-[11px] font-medium text-muted-foreground block">Previously Used</span>
-              <span className="text-base font-bold font-mono text-foreground mt-0.5 block">{prevUsed.toLocaleString()} m</span>
+              <span className="text-base font-bold font-mono text-foreground mt-0.5 block">{prevUsed.toLocaleString()} {selectedItemUom}</span>
             </div>
             <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-xl">
               <span className="text-[11px] font-medium text-blue-700 dark:text-blue-300 block">Previously Returned</span>
-              <span className="text-base font-bold font-mono text-blue-700 dark:text-blue-300 mt-0.5 block">{prevReturned.toLocaleString()} m</span>
+              <span className="text-base font-bold font-mono text-blue-700 dark:text-blue-300 mt-0.5 block">{prevReturned.toLocaleString()} {selectedItemUom}</span>
             </div>
             <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl">
               <span className="text-[11px] font-medium text-amber-800 dark:text-amber-300 block">Balance Remaining</span>
-              <span className="text-base font-bold font-mono text-amber-800 dark:text-amber-300 mt-0.5 block">{remainingBalance.toLocaleString()} m</span>
+              <span className="text-base font-bold font-mono text-amber-800 dark:text-amber-300 mt-0.5 block">{remainingBalance.toLocaleString()} {selectedItemUom}</span>
             </div>
           </div>
 
@@ -319,9 +327,9 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                       {log.notes && <p className="text-muted-foreground italic text-[11px] mt-0.5">{log.notes}</p>}
                     </div>
                     <div className="flex gap-1.5 font-mono text-[11px]">
-                      {Number(log.qtyUsed) > 0 && <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">Used: {log.qtyUsed}m</Badge>}
-                      {Number(log.qtyReturned) > 0 && <Badge variant="outline" className="bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30">Returned: {log.qtyReturned}m</Badge>}
-                      {Number(log.qtyShortage) > 0 && <Badge variant="outline" className="bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30">Shortage: {log.qtyShortage}m</Badge>}
+                      {Number(log.qtyUsed) > 0 && <Badge variant="outline" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-500/30">Used: {log.qtyUsed} {selectedItemUom}</Badge>}
+                      {Number(log.qtyReturned) > 0 && <Badge variant="outline" className="bg-blue-500/10 text-blue-700 dark:text-blue-400 border-blue-500/30">Returned: {log.qtyReturned} {selectedItemUom}</Badge>}
+                      {Number(log.qtyShortage) > 0 && <Badge variant="outline" className="bg-red-500/10 text-red-700 dark:text-red-400 border-red-500/30">Shortage: {log.qtyShortage} {selectedItemUom}</Badge>}
                     </div>
                   </div>
                 ))}
@@ -337,7 +345,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                 This Settlement Entry
               </h4>
               <span className="text-[11px] text-muted-foreground">
-                Max available: <strong className="font-mono text-foreground">{remainingBalance} m</strong>
+                Max available: <strong className="font-mono text-foreground">{remainingBalance} {selectedItemUom}</strong>
               </span>
             </div>
 
@@ -345,7 +353,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
               <div className="space-y-1.5">
                 <Label htmlFor="qtyUsed" className="text-xs font-semibold text-foreground flex items-center justify-between">
                   <span>Qty Used</span>
-                  <span className="text-[10px] text-muted-foreground font-normal">Meters</span>
+                  <span className="text-[10px] text-muted-foreground font-normal">{selectedItemUom}</span>
                 </Label>
                 <Input
                   id="qtyUsed"
@@ -406,11 +414,11 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                 <span className="text-muted-foreground font-medium flex items-center gap-1.5">
                   Accounted After Entry:
                   <strong className="font-mono text-sm text-foreground">{projectedTotalAccounted.toFixed(2)}</strong>
-                  <span className="text-muted-foreground font-normal">/ {qtyIssuedTotal} m</span>
+                  <span className="text-muted-foreground font-normal">/ {qtyIssuedTotal} {selectedItemUom}</span>
                 </span>
                 {thisEntryTotal > remainingBalance + 0.0001 ? (
                   <Badge variant="outline" className="bg-red-500/10 text-red-600 dark:text-red-400 border-red-500/30 text-[11px] font-semibold">
-                    <AlertCircle className="h-3 w-3 mr-1" /> Exceeds Remaining ({remainingBalance}m)
+                    <AlertCircle className="h-3 w-3 mr-1" /> Exceeds Remaining ({remainingBalance} {selectedItemUom})
                   </Badge>
                 ) : isCompleting ? (
                   <Badge variant="outline" className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-[11px] font-semibold">
@@ -418,7 +426,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                   </Badge>
                 ) : (
                   <Badge variant="outline" className="bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/30 text-[11px] font-semibold">
-                    <Clock className="h-3 w-3 mr-1" /> Status: PARTIAL ({projectedRemaining.toFixed(2)}m left)
+                    <Clock className="h-3 w-3 mr-1" /> Status: PARTIAL ({projectedRemaining.toFixed(2)} {selectedItemUom} left)
                   </Badge>
                 )}
               </div>
@@ -428,14 +436,14 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                 <div
                   className={`h-full transition-all duration-300 ${isCompleting ? 'bg-emerald-500' : 'bg-indigo-600'}`}
                   style={{ width: `${Math.min(100, (projectedTotalAccounted / qtyIssuedTotal) * 100)}%` }}
-                  title={`Accounted: ${projectedTotalAccounted}m`}
+                  title={`Accounted: ${projectedTotalAccounted} ${selectedItemUom}`}
                 />
               </div>
 
               <div className="grid grid-cols-3 text-[11px] text-muted-foreground pt-1 border-t border-border/50 text-center font-mono">
-                <div>Prev: <strong className="text-foreground">{prevTotalAccounted}m</strong></div>
-                <div>This Entry: <strong className="text-indigo-600 dark:text-indigo-400">{thisEntryTotal}m</strong></div>
-                <div>Remaining: <strong className="text-amber-700 dark:text-amber-400">{projectedRemaining > 0 ? projectedRemaining.toFixed(2) : 0}m</strong></div>
+                <div>Prev: <strong className="text-foreground">{prevTotalAccounted} {selectedItemUom}</strong></div>
+                <div>This Entry: <strong className="text-indigo-600 dark:text-indigo-400">{thisEntryTotal} {selectedItemUom}</strong></div>
+                <div>Remaining: <strong className="text-amber-700 dark:text-amber-400">{projectedRemaining > 0 ? projectedRemaining.toFixed(2) : 0} {selectedItemUom}</strong></div>
               </div>
             </div>
 
@@ -459,7 +467,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                   type="text"
                   value={logNotes}
                   onChange={(e) => setLogNotes(e.target.value)}
-                  placeholder="e.g. 20m fabric returned to store"
+                  placeholder={`e.g. 20 ${selectedItemUom} fabric returned to store`}
                   className="h-9 text-xs bg-background"
                 />
               </div>
@@ -514,7 +522,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                         : 'border-red-200 bg-red-50 text-red-700'
                         }`}
                     >
-                      Available: {availableStock.toLocaleString()} meters
+                      Available: {availableStock.toLocaleString()} {selectedItemUom}
                     </Badge>
                   ) : null}
                 </div>
@@ -540,7 +548,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
             </div>
 
             <div className="space-y-2">
-              <label className="text-sm font-semibold">Qty Issued (Meters)</label>
+              <label className="text-sm font-semibold">Qty Issued ({selectedItemUom})</label>
               <Input
                 type="number"
                 min="0.0001"

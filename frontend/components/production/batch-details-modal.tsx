@@ -9,6 +9,7 @@ import {
 } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { formatUom } from '@/lib/utils';
 import { Card, CardContent } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ProductionBatch } from '@/lib/api';
@@ -54,6 +55,7 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
 
   const fUsed = Number(batch.qtyFabricUsed || 0);
   const fRate = Number(batch.fabricRate || 0);
+  const fabricUom = formatUom(batch.fabricItem?.uom);
   const totalFabricCost = fUsed * fRate;
   const totalRecv = Number(batch.qtyTotalReceived || 0);
   const aPieces = Number(batch.qtyAGrade || 0);
@@ -138,10 +140,10 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
                   <Scissors className="h-3.5 w-3.5 text-primary" /> Fabric Consumed
                 </span>
                 <div className="text-xl font-bold tracking-tight text-foreground tabular-nums">
-                  {fUsed.toLocaleString()} m
+                  {fUsed.toLocaleString()} {fabricUom}
                 </div>
                 <div className="text-xs text-muted-foreground">
-                  @ Rs {fRate.toFixed(2)}/m (Rs {totalFabricCost.toLocaleString()})
+                  @ Rs {fRate.toFixed(2)}/{fabricUom} (Rs {totalFabricCost.toLocaleString()})
                 </div>
               </CardContent>
             </Card>
@@ -152,7 +154,7 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
                   <Calculator className="h-3.5 w-3.5 text-primary" /> Consumption (CONS)
                 </span>
                 <div className="text-xl font-bold tracking-tight text-foreground tabular-nums">
-                  {cons.toFixed(4)} m/pc
+                  {cons.toFixed(4)} {fabricUom}/pc
                 </div>
                 <div className="text-xs text-muted-foreground">
                   {totalRecv.toLocaleString()} garments produced
@@ -208,8 +210,8 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
                 <TableHeader className="bg-muted/50 border-b border-border">
                   <TableRow className="hover:bg-transparent">
                     <TableHead className="font-bold text-foreground py-3 whitespace-nowrap">Finished Article</TableHead>
-                    <TableHead className="font-bold text-foreground text-center whitespace-nowrap">Fabric (m)</TableHead>
-                    <TableHead className="font-bold text-foreground text-center whitespace-nowrap">CONS (m/pc)</TableHead>
+                    <TableHead className="font-bold text-foreground text-center whitespace-nowrap">Fabric ({fabricUom})</TableHead>
+                    <TableHead className="font-bold text-foreground text-center whitespace-nowrap">CONS ({fabricUom}/pc)</TableHead>
                     <TableHead className="font-bold text-foreground text-center whitespace-nowrap">Total Recv</TableHead>
                     <TableHead className="font-bold text-amber-700 dark:text-amber-400 text-center whitespace-nowrap">Defect (B)</TableHead>
                     <TableHead className="font-bold text-amber-700 dark:text-amber-400 text-center whitespace-nowrap">B-Unit Value</TableHead>
@@ -265,12 +267,12 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
                           </TableCell>
 
                           <TableCell className="text-center font-medium tabular-nums text-foreground whitespace-nowrap">
-                            {itFabricUsed.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })} m
+                            {itFabricUsed.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })} {fabricUom}
                           </TableCell>
 
                           <TableCell className="text-center tabular-nums whitespace-nowrap">
                             <Badge variant="outline" className="text-[11px] font-semibold tabular-nums bg-primary/5 text-primary border-primary/20">
-                              {itCons.toFixed(4)} m/pc
+                              {itCons.toFixed(4)} {fabricUom}/pc
                             </Badge>
                           </TableCell>
 
@@ -316,10 +318,10 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
                         <div className="font-semibold text-foreground">{batch.articleItem?.sku}</div>
                         <div className="text-[11px] text-muted-foreground">{batch.articleItem?.description}</div>
                       </TableCell>
-                      <TableCell className="text-center font-medium tabular-nums text-foreground whitespace-nowrap">{fUsed.toLocaleString()} m</TableCell>
+                      <TableCell className="text-center font-medium tabular-nums text-foreground whitespace-nowrap">{fUsed.toLocaleString()} {fabricUom}</TableCell>
                       <TableCell className="text-center tabular-nums whitespace-nowrap">
                         <Badge variant="outline" className="text-[11px] font-semibold tabular-nums bg-primary/5 text-primary border-primary/20">
-                          {cons.toFixed(4)} m/pc
+                          {cons.toFixed(4)} {fabricUom}/pc
                         </Badge>
                       </TableCell>
                       <TableCell className="text-center font-semibold tabular-nums text-foreground whitespace-nowrap">{totalRecv.toLocaleString()} pcs</TableCell>
@@ -343,11 +345,11 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
                       Batch Totals & Averages
                     </TableCell>
                     <TableCell className="text-center font-bold tabular-nums text-foreground whitespace-nowrap">
-                      {fUsed.toLocaleString()} m
+                      {fUsed.toLocaleString()} {fabricUom}
                     </TableCell>
                     <TableCell className="text-center tabular-nums whitespace-nowrap">
                       <Badge variant="outline" className="text-[11px] font-semibold tabular-nums bg-primary/10 text-primary border-primary/30">
-                        {cons.toFixed(4)} m/pc
+                        {cons.toFixed(4)} {fabricUom}/pc
                       </Badge>
                     </TableCell>
                     <TableCell className="text-center font-bold tabular-nums text-foreground whitespace-nowrap">

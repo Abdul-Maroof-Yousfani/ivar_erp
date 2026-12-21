@@ -31,6 +31,7 @@ import {
   TableFooter,
 } from "@/components/ui/table";
 import { toast } from "sonner";
+import { formatUom } from "@/lib/utils";
 import {
   supplierApi,
   itemApi,
@@ -104,6 +105,13 @@ export function ProductionEntryForm({
     if (!trackerId) return null;
     return trackers.find((t) => t.id === trackerId) || null;
   }, [trackerId, trackers]);
+
+  const fabricUom = useMemo(() => {
+    const rawUom =
+      fabricItems.find((f) => f.id === fabricItemId)?.uom ||
+      activeTracker?.item?.uom;
+    return formatUom(rawUom);
+  }, [fabricItems, fabricItemId, activeTracker?.item?.uom]);
 
   const activeTrackerRemaining = useMemo(() => {
     if (!activeTracker) return 0;
@@ -676,7 +684,7 @@ export function ProductionEntryForm({
       return;
     }
     if (!fabricRate || Number(fabricRate) <= 0) {
-      toast.error("Please enter the fabric rate per meter.");
+      toast.error(`Please enter the fabric rate per ${fabricUom}.`);
       return;
     }
     if (!aGradeWarehouseId) {
@@ -736,7 +744,7 @@ export function ProductionEntryForm({
       );
       if (missingFabricLine) {
         toast.error(
-          `Please enter fabric consumption (m) for all garment rows, or leave them empty to distribute proportionally.`,
+          `Please enter fabric consumption (${fabricUom}) for all garment rows, or leave them empty to distribute proportionally.`,
         );
         return;
       }
@@ -747,7 +755,7 @@ export function ProductionEntryForm({
       Number(qtyFabricUsed) > activeTrackerRemaining + 0.001
     ) {
       toast.error(
-        `Entered fabric consumption (${qtyFabricUsed}m) exceeds remaining fabric with vendor (${activeTrackerRemaining.toFixed(2)}m).`,
+        `Entered fabric consumption (${qtyFabricUsed} ${fabricUom}) exceeds remaining fabric with vendor (${activeTrackerRemaining.toFixed(2)} ${fabricUom}).`,
       );
       return;
     }
@@ -1000,7 +1008,7 @@ export function ProductionEntryForm({
                           Fabric Issued
                         </span>
                         <span className="font-bold text-indigo-600 dark:text-indigo-400">
-                          {Number(activeTracker.qtyIssued).toLocaleString()} m
+                          {Number(activeTracker.qtyIssued).toLocaleString()} {fabricUom}
                         </span>
                       </div>
                       <div className="bg-background/80 dark:bg-background/50 p-2 rounded-lg border border-border/60">
@@ -1008,7 +1016,7 @@ export function ProductionEntryForm({
                           Balance Remaining
                         </span>
                         <span className="font-bold text-emerald-600 dark:text-emerald-400">
-                          {activeTrackerRemaining.toLocaleString()} m
+                          {activeTrackerRemaining.toLocaleString()} {fabricUom}
                         </span>
                       </div>
                     </div>
@@ -1142,7 +1150,7 @@ export function ProductionEntryForm({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <Label className="text-xs font-medium text-foreground">
-                        Fabric Consumed (Meters){" "}
+                        Fabric Consumed ({fabricUom}){" "}
                         <span className="text-destructive">*</span>
                       </Label>
                       {activeTracker && activeTrackerRemaining > 0 ? (
@@ -1153,7 +1161,7 @@ export function ProductionEntryForm({
                           }
                           className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-semibold font-mono"
                         >
-                          Use Remaining ({activeTrackerRemaining}m)
+                          Use Remaining ({activeTrackerRemaining} {fabricUom})
                         </button>
                       ) : availableStock !== null && availableStock > 0 ? (
                         <button
@@ -1161,7 +1169,7 @@ export function ProductionEntryForm({
                           onClick={() => setQtyFabricUsed(availableStock)}
                           className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline font-semibold font-mono"
                         >
-                          Use Max ({availableStock}m)
+                          Use Max ({availableStock} {fabricUom})
                         </button>
                       ) : null}
                     </div>
@@ -1183,14 +1191,14 @@ export function ProductionEntryForm({
                       Number(qtyFabricUsed) > activeTrackerRemaining && (
                         <p className="text-[10px] text-destructive font-semibold">
                           Warning: Exceeds remaining balance (
-                          {activeTrackerRemaining}m)
+                          {activeTrackerRemaining} {fabricUom})
                         </p>
                       )}
                   </div>
 
                   <div className="space-y-1.5">
                     <Label className="text-xs font-medium text-foreground">
-                      Fabric Rate / Meter (PKR){" "}
+                      Fabric Rate / {fabricUom} (PKR){" "}
                       <span className="text-destructive">*</span>
                     </Label>
                     <Input
@@ -1221,7 +1229,7 @@ export function ProductionEntryForm({
                     Stage 2: Finished Garment Receiving & Quality Grading Matrix
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Receive multiple articles or sizes. Per-item Fabric (m) sets
+                    Receive multiple articles or sizes. Per-item Fabric ({fabricUom}) sets
                     consumption per article (CONS = Fabric ÷ Total Pcs).
                   </CardDescription>
                 </div>
@@ -1270,15 +1278,15 @@ export function ProductionEntryForm({
                         </TableHead>
                         <TableHead
                           className="w-[100px] min-w-[100px] font-bold text-center text-primary whitespace-nowrap"
-                          title="Fabric meters consumed for this item"
+                          title={`Fabric (${fabricUom}) consumed for this item`}
                         >
-                          Fabric (m)
+                          Fabric ({fabricUom})
                         </TableHead>
                         <TableHead
                           className="w-[90px] min-w-[90px] font-bold text-center text-primary whitespace-nowrap"
                           title="Consumption = Fabric ÷ Total Pcs"
                         >
-                          CONS (m/pc)
+                          CONS ({fabricUom}/pc)
                         </TableHead>
                         <TableHead className="w-[95px] min-w-[95px] font-bold text-center whitespace-nowrap">
                           Total (A + B)
@@ -1349,7 +1357,7 @@ export function ProductionEntryForm({
                                 placeholder={
                                   lines.length === 1 && qtyFabricUsed
                                     ? String(qtyFabricUsed)
-                                    : "Meters"
+                                    : fabricUom
                                 }
                                 value={line.qtyFabricUsed ?? ""}
                                 onChange={(e) =>
@@ -1360,7 +1368,7 @@ export function ProductionEntryForm({
                                   )
                                 }
                                 className="h-8 w-full min-w-[85px] px-2 text-xs tabular-nums text-center font-bold bg-background border-primary/40 focus:border-primary shadow-2xs"
-                                title="Fabric meters consumed for this specific article"
+                                title={`Fabric (${fabricUom}) consumed for this specific article`}
                               />
                             </TableCell>
 
@@ -1565,18 +1573,18 @@ export function ProductionEntryForm({
                             Batch Totals & Averages
                           </TableCell>
 
-                          {/* Col 2: Fabric (m) */}
+                          {/* Col 2: Fabric */}
                           <TableCell className="p-2 text-center font-bold tabular-nums text-foreground whitespace-nowrap">
-                            {costing.qtyFabricUsed.toLocaleString()} m
+                            {costing.qtyFabricUsed.toLocaleString()} {fabricUom}
                           </TableCell>
 
-                          {/* Col 3: CONS (m/pc) */}
+                          {/* Col 3: CONS */}
                           <TableCell className="p-2 text-center tabular-nums whitespace-nowrap">
                             <Badge
                               variant="outline"
                               className="text-[11px] font-semibold tabular-nums bg-primary/10 text-primary border-primary/30"
                             >
-                              {costing.consumption.toFixed(4)} m/pc
+                              {costing.consumption.toFixed(4)} {fabricUom}/pc
                             </Badge>
                           </TableCell>
 
@@ -1681,7 +1689,7 @@ export function ProductionEntryForm({
                     <span>
                       Fabric:{" "}
                       <strong className="text-foreground">
-                        {Number(qtyFabricUsed || 0).toLocaleString()} m
+                        {Number(qtyFabricUsed || 0).toLocaleString()} {fabricUom}
                       </strong>
                     </span>
                     <span>•</span>
@@ -1706,7 +1714,7 @@ export function ProductionEntryForm({
                         <span>•</span>
                         <span className="text-primary font-bold">
                           Avg CONS:{" "}
-                          <strong>{costing.consumption.toFixed(4)} m/pc</strong>
+                          <strong>{costing.consumption.toFixed(4)} {fabricUom}/pc</strong>
                         </span>
                       </>
                     )}

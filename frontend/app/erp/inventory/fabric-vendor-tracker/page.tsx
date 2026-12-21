@@ -335,13 +335,13 @@ export default function FabricVendorTrackerPage() {
                         <TableCell>
                           <div className="space-y-1 text-xs">
                             <div className="flex items-center gap-2 font-mono">
-                              <span className="text-green-600 font-semibold">U: {used}m</span>
-                              <span className="text-blue-600 font-semibold">R: {returned}m</span>
-                              {shortage > 0 && <span className="text-red-500 font-semibold">S: {shortage}m</span>}
+                              <span className="text-green-600 font-semibold">U: {used} {tracker.item?.uom || "m"}</span>
+                              <span className="text-blue-600 font-semibold">R: {returned} {tracker.item?.uom || "m"}</span>
+                              {shortage > 0 && <span className="text-red-500 font-semibold">S: {shortage} {tracker.item?.uom || "m"}</span>}
                             </div>
                             {tracker.status !== "COMPLETED" && (
                               <span className="text-[11px] font-semibold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 inline-block">
-                                Remaining: {remaining.toFixed(2)}m
+                                Remaining: {remaining.toFixed(2)} {tracker.item?.uom || "m"}
                               </span>
                             )}
                           </div>
