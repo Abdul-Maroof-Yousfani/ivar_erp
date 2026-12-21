@@ -181,6 +181,8 @@ type DataTableProps<TData extends DataTableRow> = {
   rowClassName?: (row: TData) => string;
   /** Optional slot rendered inline after the search input (e.g. a filter trigger button) */
   filterSlot?: React.ReactNode;
+  /** Optional actions rendered alongside the View and Add buttons */
+  headerActions?: React.ReactNode | ((filteredRows: TData[]) => React.ReactNode);
   /** Optional initial page size (defaults to 25) */
   initialPageSize?: number;
 };
@@ -217,6 +219,7 @@ export default function DataTable<TData extends DataTableRow>({
   isLoading = false,
   rowClassName,
   filterSlot,
+  headerActions,
   initialPageSize,
 }: DataTableProps<TData>) {
   const id = useId();
@@ -604,7 +607,8 @@ export default function DataTable<TData extends DataTableRow>({
             )}
             {filterSlot}
             {/* Filter dropdowns */}
-            {filters?.map((filter) => {              const isWideFilter =
+            {filters?.map((filter) => {
+              const isWideFilter =
                 filter.key === "department" || filter.key === "employeeId";
               const widthClass = isWideFilter ? "w-[220px]" : "w-[150px]";
 
@@ -686,6 +690,12 @@ export default function DataTable<TData extends DataTableRow>({
                 )}
               </>
             )}{" "}
+            {/* Custom header actions */}
+            {typeof headerActions === "function"
+              ? headerActions(
+                  table.getFilteredRowModel().rows.map((row) => row.original),
+                )
+              : headerActions}
             {/* Toggle columns visibility */}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -738,171 +748,171 @@ export default function DataTable<TData extends DataTableRow>({
             ref={scrollContainerRef}
             className="bg-card/50 backdrop-blur-sm rounded-lg border border-border/50 shadow-sm w-full max-w-full overflow-x-auto"
           >
-          <div className="w-full min-w-max">
-            <table
-              ref={tableRef}
-              className="min-w-full caption-bottom text-sm table-auto"
-            >
-              <thead
-                ref={theadRef}
-                className={cn("bg-muted/80 backdrop-blur-sm [&_tr]:border-b")}
+            <div className="w-full min-w-max">
+              <table
+                ref={tableRef}
+                className="min-w-full caption-bottom text-sm table-auto"
               >
-                {table.getHeaderGroups().map((headerGroup) => (
-                  <TableRow
-                    key={headerGroup.id}
-                    className="hover:bg-transparent border-b border-border/50 bg-muted/30 rounded-lg"
-                  >
-                    {headerGroup.headers.map((header) => {
-                      return (
-                        <TableHead
-                          key={header.id}
-                          style={{ width: `${header.getSize()}px` }}
-                          className="h-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-                        >
-                          {header.isPlaceholder ? null : header.column.getCanSort() ? (
-                            <div
-                              className={cn(
-                                header.column.getCanSort() &&
-                                  "flex h-full cursor-pointer items-center justify-between gap-2 select-none hover:text-foreground transition-colors",
-                              )}
-                              onClick={header.column.getToggleSortingHandler()}
-                              onKeyDown={(e) => {
-                                if (
+                <thead
+                  ref={theadRef}
+                  className={cn("bg-muted/80 backdrop-blur-sm [&_tr]:border-b")}
+                >
+                  {table.getHeaderGroups().map((headerGroup) => (
+                    <TableRow
+                      key={headerGroup.id}
+                      className="hover:bg-transparent border-b border-border/50 bg-muted/30 rounded-lg"
+                    >
+                      {headerGroup.headers.map((header) => {
+                        return (
+                          <TableHead
+                            key={header.id}
+                            style={{ width: `${header.getSize()}px` }}
+                            className="h-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                          >
+                            {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                              <div
+                                className={cn(
                                   header.column.getCanSort() &&
-                                  (e.key === "Enter" || e.key === " ")
-                                ) {
-                                  e.preventDefault();
-                                  header.column.getToggleSortingHandler()?.(e);
+                                  "flex h-full cursor-pointer items-center justify-between gap-2 select-none hover:text-foreground transition-colors",
+                                )}
+                                onClick={header.column.getToggleSortingHandler()}
+                                onKeyDown={(e) => {
+                                  if (
+                                    header.column.getCanSort() &&
+                                    (e.key === "Enter" || e.key === " ")
+                                  ) {
+                                    e.preventDefault();
+                                    header.column.getToggleSortingHandler()?.(e);
+                                  }
+                                }}
+                                tabIndex={
+                                  header.column.getCanSort() ? 0 : undefined
                                 }
-                              }}
-                              tabIndex={
-                                header.column.getCanSort() ? 0 : undefined
-                              }
-                            >
-                              {flexRender(
+                              >
+                                {flexRender(
+                                  header.column.columnDef.header,
+                                  header.getContext(),
+                                )}
+                                {{
+                                  asc: (
+                                    <ChevronUpIcon
+                                      className="shrink-0 text-primary animate-in slide-in-from-bottom-1 fade-in duration-200"
+                                      size={16}
+                                      aria-hidden="true"
+                                    />
+                                  ),
+                                  desc: (
+                                    <ChevronDownIcon
+                                      className="shrink-0 text-primary animate-in slide-in-from-top-1 fade-in duration-200"
+                                      size={16}
+                                      aria-hidden="true"
+                                    />
+                                  ),
+                                }[header.column.getIsSorted() as string] ?? null}
+                              </div>
+                            ) : (
+                              flexRender(
                                 header.column.columnDef.header,
                                 header.getContext(),
-                              )}
-                              {{
-                                asc: (
-                                  <ChevronUpIcon
-                                    className="shrink-0 text-primary animate-in slide-in-from-bottom-1 fade-in duration-200"
-                                    size={16}
-                                    aria-hidden="true"
-                                  />
-                                ),
-                                desc: (
-                                  <ChevronDownIcon
-                                    className="shrink-0 text-primary animate-in slide-in-from-top-1 fade-in duration-200"
-                                    size={16}
-                                    aria-hidden="true"
-                                  />
-                                ),
-                              }[header.column.getIsSorted() as string] ?? null}
-                            </div>
-                          ) : (
-                            flexRender(
-                              header.column.columnDef.header,
-                              header.getContext(),
-                            )
-                          )}
-                        </TableHead>
-                      );
-                    })}
-                  </TableRow>
-                ))}
-              </thead>
-              <tbody className="[&_tr:last-child]:border-0">
-                {isLoading ? (
-                  Array.from({ length: 8 }).map((_, rowIndex) => (
-                    <tr key={rowIndex} className="border-b border-border/30">
-                      <td className="p-4 align-middle">
-                        <Skeleton className="h-4 w-4" />
-                      </td>
-                      {tableColumns.slice(1).map((_, colIndex) => {
-                        const widths = [80, 60, 70, 90, 65, 75, 85];
-                        const w =
-                          widths[
-                            (rowIndex * tableColumns.length + colIndex) %
-                              widths.length
-                          ];
-                        return (
-                          <td key={colIndex} className="p-4 align-middle">
-                            <div className="space-y-1.5">
-                              <Skeleton
-                                className="h-3.5"
-                                style={{ width: `${w}%` }}
-                              />
-                              {colIndex === 1 && (
-                                <>
-                                  <Skeleton
-                                    className="h-3"
-                                    style={{ width: `${w - 15}%` }}
-                                  />
-                                  <Skeleton
-                                    className="h-3"
-                                    style={{ width: `${w - 10}%` }}
-                                  />
-                                </>
-                              )}
-                            </div>
-                          </td>
+                              )
+                            )}
+                          </TableHead>
                         );
                       })}
-                    </tr>
-                  ))
-                ) : table.getRowModel().rows.length ? (
-                  table.getRowModel().rows.map((row, index) => {
-                    const isNew = row.original.id === highlightedId;
+                    </TableRow>
+                  ))}
+                </thead>
+                <tbody className="[&_tr:last-child]:border-0">
+                  {isLoading ? (
+                    Array.from({ length: 8 }).map((_, rowIndex) => (
+                      <tr key={rowIndex} className="border-b border-border/30">
+                        <td className="p-4 align-middle">
+                          <Skeleton className="h-4 w-4" />
+                        </td>
+                        {tableColumns.slice(1).map((_, colIndex) => {
+                          const widths = [80, 60, 70, 90, 65, 75, 85];
+                          const w =
+                            widths[
+                            (rowIndex * tableColumns.length + colIndex) %
+                            widths.length
+                            ];
+                          return (
+                            <td key={colIndex} className="p-4 align-middle">
+                              <div className="space-y-1.5">
+                                <Skeleton
+                                  className="h-3.5"
+                                  style={{ width: `${w}%` }}
+                                />
+                                {colIndex === 1 && (
+                                  <>
+                                    <Skeleton
+                                      className="h-3"
+                                      style={{ width: `${w - 15}%` }}
+                                    />
+                                    <Skeleton
+                                      className="h-3"
+                                      style={{ width: `${w - 10}%` }}
+                                    />
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))
+                  ) : table.getRowModel().rows.length ? (
+                    table.getRowModel().rows.map((row, index) => {
+                      const isNew = row.original.id === highlightedId;
 
-                    return (
-                      <motion.tr
-                        key={row.id}
-                        layout="position"
-                        transition={{
-                          type: "spring",
-                          stiffness: 350,
-                          damping: 30,
-                        }}
-                        data-state={row.getIsSelected() && "selected"}
-                        className={cn(
-                          "border-b border-border/30 transition-colors",
-                          index % 2 === 0 ? "bg-transparent" : "bg-muted/20",
-                          "hover:bg-accent/50",
-                          rowClassName ? rowClassName(row.original) : "",
-                          isNew &&
+                      return (
+                        <motion.tr
+                          key={row.id}
+                          layout="position"
+                          transition={{
+                            type: "spring",
+                            stiffness: 350,
+                            damping: 30,
+                          }}
+                          data-state={row.getIsSelected() && "selected"}
+                          className={cn(
+                            "border-b border-border/30 transition-colors",
+                            index % 2 === 0 ? "bg-transparent" : "bg-muted/20",
+                            "hover:bg-accent/50",
+                            rowClassName ? rowClassName(row.original) : "",
+                            isNew &&
                             "bg-primary/10 animate-pulse ring-1 ring-primary/30",
-                        )}
+                          )}
+                        >
+                          {row.getVisibleCells().map((cell) => (
+                            <TableCell key={cell.id} className="py-3">
+                              {flexRender(
+                                cell.column.columnDef.cell,
+                                cell.getContext(),
+                              )}
+                            </TableCell>
+                          ))}
+                        </motion.tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td
+                        colSpan={columns.length}
+                        className="h-32 text-center text-muted-foreground p-2 align-middle"
                       >
-                        {row.getVisibleCells().map((cell) => (
-                          <TableCell key={cell.id} className="py-3">
-                            {flexRender(
-                              cell.column.columnDef.cell,
-                              cell.getContext(),
-                            )}
-                          </TableCell>
-                        ))}
-                      </motion.tr>
-                    );
-                  })
-                ) : (
-                  <tr>
-                    <td
-                      colSpan={columns.length}
-                      className="h-32 text-center text-muted-foreground p-2 align-middle"
-                    >
-                      <div className="flex flex-col items-center gap-2">
-                        <span className="text-lg">No results found</span>
-                        <span className="text-sm">
-                          Try adjusting your search or filters
-                        </span>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
+                        <div className="flex flex-col items-center gap-2">
+                          <span className="text-lg">No results found</span>
+                          <span className="text-sm">
+                            Try adjusting your search or filters
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
 
@@ -925,64 +935,64 @@ export default function DataTable<TData extends DataTableRow>({
               }}
             >
               <div style={{ overflow: "hidden", width: stickyWidth }}>
-              <table
-                ref={stickyTableRef}
-                className="caption-bottom text-sm"
-                style={{
-                  tableLayout: "fixed",
-                  width: stickyHeaderWidths.reduce((a, b) => a + b, 0) || stickyWidth,
-                }}
-              >
-                <thead className="[&_tr]:border-b">
-                  {table.getHeaderGroups().map((headerGroup) => (
-                    <TableRow
-                      key={headerGroup.id}
-                      className="hover:bg-transparent border-b border-border/50 bg-muted/30"
-                    >
-                      {headerGroup.headers.map((header, i) => (
-                        <TableHead
-                          key={header.id}
-                          style={{
-                            width: stickyHeaderWidths[i] ?? header.getSize(),
-                          }}
-                          className="h-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
-                        >
-                          {header.isPlaceholder ? null : header.column.getCanSort() ? (
-                            <div
-                              className="flex h-full cursor-pointer items-center justify-between gap-2 select-none hover:text-foreground transition-colors"
-                              onClick={header.column.getToggleSortingHandler()}
-                            >
-                              {flexRender(
+                <table
+                  ref={stickyTableRef}
+                  className="caption-bottom text-sm"
+                  style={{
+                    tableLayout: "fixed",
+                    width: stickyHeaderWidths.reduce((a, b) => a + b, 0) || stickyWidth,
+                  }}
+                >
+                  <thead className="[&_tr]:border-b">
+                    {table.getHeaderGroups().map((headerGroup) => (
+                      <TableRow
+                        key={headerGroup.id}
+                        className="hover:bg-transparent border-b border-border/50 bg-muted/30"
+                      >
+                        {headerGroup.headers.map((header, i) => (
+                          <TableHead
+                            key={header.id}
+                            style={{
+                              width: stickyHeaderWidths[i] ?? header.getSize(),
+                            }}
+                            className="h-12 text-xs font-semibold uppercase tracking-wider text-muted-foreground"
+                          >
+                            {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                              <div
+                                className="flex h-full cursor-pointer items-center justify-between gap-2 select-none hover:text-foreground transition-colors"
+                                onClick={header.column.getToggleSortingHandler()}
+                              >
+                                {flexRender(
+                                  header.column.columnDef.header,
+                                  header.getContext(),
+                                )}
+                                {{
+                                  asc: (
+                                    <ChevronUpIcon
+                                      className="shrink-0 text-primary"
+                                      size={16}
+                                    />
+                                  ),
+                                  desc: (
+                                    <ChevronDownIcon
+                                      className="shrink-0 text-primary"
+                                      size={16}
+                                    />
+                                  ),
+                                }[header.column.getIsSorted() as string] ?? null}
+                              </div>
+                            ) : (
+                              flexRender(
                                 header.column.columnDef.header,
                                 header.getContext(),
-                              )}
-                              {{
-                                asc: (
-                                  <ChevronUpIcon
-                                    className="shrink-0 text-primary"
-                                    size={16}
-                                  />
-                                ),
-                                desc: (
-                                  <ChevronDownIcon
-                                    className="shrink-0 text-primary"
-                                    size={16}
-                                  />
-                                ),
-                              }[header.column.getIsSorted() as string] ?? null}
-                            </div>
-                          ) : (
-                            flexRender(
-                              header.column.columnDef.header,
-                              header.getContext(),
-                            )
-                          )}
-                        </TableHead>
-                      ))}
-                    </TableRow>
-                  ))}
-                </thead>
-              </table>
+                              )
+                            )}
+                          </TableHead>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </thead>
+                </table>
               </div>
             </motion.div>,
             document.body,
@@ -1052,8 +1062,8 @@ export default function DataTable<TData extends DataTableRow>({
                   -
                   {Math.min(
                     table.getState().pagination.pageIndex *
-                      table.getState().pagination.pageSize +
-                      table.getState().pagination.pageSize,
+                    table.getState().pagination.pageSize +
+                    table.getState().pagination.pageSize,
                     table.getRowCount(),
                   )}
                 </span>{" "}

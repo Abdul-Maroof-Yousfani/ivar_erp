@@ -17,10 +17,10 @@ import { Loader2 } from "lucide-react";
 import type { Employee } from "@/lib/actions/employee";
 import type { Role } from "@/lib/actions/roles";
 import type { User } from "@/lib/actions/users";
+import type { Permission } from "@/lib/actions/permissions";
 import type { Location } from "@/lib/actions/location";
 import { updateUserRole, createUser, resetUserPassword, updateUserPermissionsAndRoleExpiry } from "@/lib/actions/users";
 import { MultiSelect } from "@/components/ui/multi-select";
-import { Checkbox } from "@/components/ui/checkbox";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -29,8 +29,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import { MoreHorizontal, LayoutDashboard, KeyRound, ShieldAlert, ShieldCheck, ShieldX, Search, Calendar, Clock, FolderOpen, Shield, AlertCircle, Store } from "lucide-react";
-import Link from "next/link";
+import { MoreHorizontal, LayoutDashboard, KeyRound, ShieldAlert, ShieldCheck, ShieldX, Search, Calendar, Clock, FolderOpen, Shield, Store, Download } from "lucide-react";
 import { ManagerVerificationDialog } from "@/components/auth/manager-verification-dialog";
 import {
   Dialog,
@@ -40,11 +39,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 
 interface Row {
+  id: string;
   employeeId: string;
   employeeCode: string;
   userId: string | null;
@@ -61,7 +61,7 @@ interface Props {
   employees: Employee[];
   users: User[];
   roles: Role[];
-  allPermissions: any[];
+  allPermissions: Permission[];
   locations?: Location[];
   userPermissions: string[];
   userRole?: string | null;
@@ -109,13 +109,13 @@ export function EmployeeUserList({
     const now = new Date();
     const diffMs = target.getTime() - now.getTime();
     if (diffMs < 0) return "already expired";
-    
+
     const diffMins = Math.floor(diffMs / 60000);
     if (diffMins < 60) return `in ${diffMins} min${diffMins > 1 ? 's' : ''}`;
-    
+
     const diffHours = Math.floor(diffMins / 60);
     if (diffHours < 24) return `in ${diffHours} hr${diffHours > 1 ? 's' : ''}`;
-    
+
     const diffDays = Math.floor(diffHours / 24);
     return `in ${diffDays} day${diffDays > 1 ? 's' : ''}`;
   };
@@ -152,6 +152,7 @@ export function EmployeeUserList({
       null;
     const email = matchedUser?.email || e.officialEmail || "";
     return {
+      id: e.id,
       employeeId: e.id,           // UUID — for internal keying/filtering
       employeeCode: e.employeeId, // alphanumeric code — what User.employeeId stores
       userId: matchedUser?.id || null,
@@ -280,13 +281,13 @@ export function EmployeeUserList({
     }
 
     setPermissionsTargetRow(row);
-    
-    const roleExpiry = matchedUser.roleExpiresAt 
-      ? new Date(matchedUser.roleExpiresAt).toISOString().slice(0, 16) 
+
+    const roleExpiry = matchedUser.roleExpiresAt
+      ? new Date(matchedUser.roleExpiresAt).toISOString().slice(0, 16)
       : "";
     setTargetUserRoleExpiresAt(roleExpiry);
 
-    const initialOverrides = {};
+    const initialOverrides: Record<string, { isAllowed: boolean; expiresAt: string }> = {};
     if (matchedUser.userPermissions) {
       matchedUser.userPermissions.forEach(up => {
         initialOverrides[up.permissionId] = {
@@ -352,7 +353,7 @@ export function EmployeeUserList({
       if (!res.ok || !payload.status) {
         toast.error(
           payload.message ||
-            "Failed to open dashboard. Make sure user account & dashboard access exist.",
+          "Failed to open dashboard. Make sure user account & dashboard access exist.",
         );
         return;
       }
@@ -490,9 +491,9 @@ export function EmployeeUserList({
   ];
 
   const erpMasterModules = [
-    "master.brand", "master.division", "master.channel-class", "master.color", 
+    "master.brand", "master.division", "master.channel-class", "master.color",
     "master.gender", "master.size", "master.silhouette", "master.tax-rate",
-    "master.item-class", "master.item-subclass", "master.old-season", "master.season", 
+    "master.item-class", "master.item-subclass", "master.old-season", "master.season",
     "master.segment", "master.hs-code", "master.category", "master.sub-category", "master.uom"
   ];
 
@@ -503,16 +504,16 @@ export function EmployeeUserList({
   const getCategory = (module: string): "HR" | "Master" | "ERP" | "POS" => {
     if (module.startsWith("pos.")) return "POS";
 
-    if (erpMasterModules.includes(module) || posMasterModules.includes(module) || module.startsWith("master.") || 
-        ["country", "state", "city", "location", "bank", "equipment", 
-         "allowance-head", "deduction-head", "salary-breakup", "tax-slab", 
-         "bonus-type", "loan-type", "leave-type", "leaves-policy", "eobi", "provident-fund",
-         "approval-setting", "rebate-nature", "role"].includes(module)) {
+    if (erpMasterModules.includes(module) || posMasterModules.includes(module) || module.startsWith("master.") ||
+      ["country", "state", "city", "location", "bank", "equipment",
+        "allowance-head", "deduction-head", "salary-breakup", "tax-slab",
+        "bonus-type", "loan-type", "leave-type", "leaves-policy", "eobi", "provident-fund",
+        "approval-setting", "rebate-nature", "role"].includes(module)) {
       return "Master";
     }
-    
+
     if (module.startsWith("erp.")) return "ERP";
-    
+
     return "HR";
   };
 
@@ -545,23 +546,205 @@ export function EmployeeUserList({
         p.module.toLowerCase().includes(search)
       );
     })
-    .reduce((acc, p) => {
+    .reduce<Record<string, Permission[]>>((acc, p) => {
       if (!acc[p.module]) acc[p.module] = [];
       acc[p.module].push(p);
       return acc;
-    }, {} as Record<string, any[]>);
+    }, {});
 
-  const groupedEntries = Object.entries(groupedPermissions) as [string, any[]][];
+  const groupedEntries = Object.entries(groupedPermissions);
+
+  const handleExportCSV = (exportRows: Row[]) => {
+    if (!exportRows.length) {
+      toast.error("No user accounts to export");
+      return;
+    }
+
+    const now = new Date();
+    const userById = new Map(users.map((u) => [u.id, u]));
+    const roleById = new Map(roles.map((r) => [r.id, r]));
+    const permissionById = new Map(allPermissions.map((p) => [p.id, p]));
+    const locationById = new Map(locations.map((l) => [l.id, l]));
+
+    const escapeCsvCell = (value: string | number) =>
+      `"${String(value ?? "").replace(/"/g, '""')}"`;
+
+    const headers = [
+      "S.No",
+      "Employee ID",
+      "Employee Name",
+      "Department",
+      "Designation",
+      "Email / Username",
+      "Account Status",
+      "Dashboard Access",
+      "Assigned Role",
+      "Role Expiry",
+      "Allowed Outlets / Locations",
+      "Permissions Count",
+      "Role Permissions (Inherited)",
+      "Direct Allow Overrides",
+      "Direct Deny Overrides",
+      "Effective Permissions",
+    ];
+
+    const csvRows = exportRows.map((row, index) => {
+      const matchedUser = row.userId ? userById.get(row.userId) : undefined;
+      const roleObj = row.roleId ? roleById.get(row.roleId) : undefined;
+      const hasAccount = Boolean(matchedUser);
+      const accountStatus = matchedUser
+        ? matchedUser.status || row.status
+        : "No User Account";
+      const assignedRoleName = roleObj?.name || "No Role";
+
+      const roleExpiresAt = matchedUser?.roleExpiresAt
+        ? new Date(matchedUser.roleExpiresAt)
+        : null;
+      const isRoleExpired = Boolean(roleExpiresAt && roleExpiresAt <= now);
+      const isRoleActive = Boolean(
+        hasAccount && row.roleId && roleObj && !isRoleExpired,
+      );
+      const roleNameLower = roleObj?.name?.toLowerCase().trim() || "";
+      const isWildcardAdmin =
+        isRoleActive &&
+        (roleNameLower === "super_admin" ||
+          roleNameLower === "admin" ||
+          roleNameLower === "super admin" ||
+          roleNameLower === "super-admin");
+
+      const rolePermNames = isRoleActive
+        ? (roleObj?.permissions ?? [])
+            .map((rp) => rp.permission?.name)
+            .filter((name): name is string => Boolean(name))
+            .sort()
+        : [];
+
+      const activeAllowOverrides: string[] = [];
+      const activeDenyOverrides: string[] = [];
+
+      for (const up of matchedUser?.userPermissions ?? []) {
+        if (up.expiresAt && new Date(up.expiresAt) <= now) continue;
+        const permName =
+          up.permission?.name ||
+          permissionById.get(up.permissionId)?.name ||
+          up.permissionId;
+        if (!permName) continue;
+        if (up.isAllowed) {
+          activeAllowOverrides.push(permName);
+        } else {
+          activeDenyOverrides.push(permName);
+        }
+      }
+      activeAllowOverrides.sort();
+      activeDenyOverrides.sort();
+
+      let inheritedText = "None";
+      let effectivePermissionsText = "None";
+      let permissionsCount = "0";
+
+      if (!hasAccount) {
+        effectivePermissionsText = "None (No User Account)";
+      } else if (isWildcardAdmin) {
+        inheritedText = "All Permissions (*)";
+        effectivePermissionsText =
+          activeDenyOverrides.length > 0
+            ? `All Permissions (*) [Denied: ${activeDenyOverrides.join(", ")}]`
+            : "All Permissions (*)";
+        permissionsCount = `All (${allPermissions.length})`;
+      } else {
+        inheritedText =
+          rolePermNames.length > 0 ? rolePermNames.join(", ") : "None";
+        const effectiveSet = new Set<string>(rolePermNames);
+        for (const p of activeAllowOverrides) effectiveSet.add(p);
+        for (const p of activeDenyOverrides) effectiveSet.delete(p);
+        const effectiveList = Array.from(effectiveSet).sort();
+        effectivePermissionsText =
+          effectiveList.length > 0 ? effectiveList.join(", ") : "None";
+        permissionsCount = String(effectiveList.length);
+      }
+
+      const allowedLocationNames = !hasAccount
+        ? "N/A"
+        : matchedUser?.allowedLocationIds &&
+            matchedUser.allowedLocationIds.length > 0
+          ? matchedUser.allowedLocationIds
+              .map((locId) => {
+                const loc = locationById.get(locId);
+                return loc
+                  ? loc.shortCode
+                    ? `${loc.name} (${loc.shortCode})`
+                    : loc.name
+                  : locId;
+              })
+              .join(", ")
+          : "All Outlets & Warehouses";
+
+      const roleExpiryText =
+        !hasAccount || !row.roleId
+          ? "N/A"
+          : roleExpiresAt
+            ? `${roleExpiresAt.toLocaleString()}${isRoleExpired ? " (Expired)" : ""}`
+            : "Never";
+
+      return [
+        index + 1,
+        row.employeeCode,
+        row.employeeName,
+        row.department,
+        row.designation,
+        row.email || "N/A",
+        accountStatus,
+        hasAccount ? (row.isDashboardEnabled ? "Enabled" : "Disabled") : "N/A",
+        assignedRoleName,
+        roleExpiryText,
+        allowedLocationNames,
+        permissionsCount,
+        inheritedText,
+        activeAllowOverrides.length > 0
+          ? activeAllowOverrides.join(", ")
+          : "None",
+        activeDenyOverrides.length > 0
+          ? activeDenyOverrides.join(", ")
+          : "None",
+        effectivePermissionsText,
+      ]
+        .map(escapeCsvCell)
+        .join(",");
+    });
+
+    const csvContent =
+      "\uFEFF" + [headers.map(escapeCsvCell).join(","), ...csvRows].join("\n");
+    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `user-accounts-permissions-${new Date().toISOString().split("T")[0]}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(`Exported ${exportRows.length} user account(s) to CSV`);
+  };
 
   return (
     <div className="space-y-4">
-      <DataTable
+      <DataTable<Row>
         columns={columns}
         data={visibleRows}
         searchFields={[
           { key: "email", label: "Email" },
           { key: "employeeName", label: "Name" },
         ]}
+        headerActions={(filteredRows) => (
+          <Button
+            variant="outline"
+            onClick={() => handleExportCSV(filteredRows)}
+            disabled={filteredRows.length === 0}
+          >
+            <Download className="-ms-1 opacity-60" size={16} />
+            Export CSV
+          </Button>
+        )}
         toggleAction={
           canCreate
             ? () => router.push("/hr/employee/user-account/create")
@@ -695,16 +878,15 @@ export function EmployeeUserList({
                   Role Assignment
                 </h4>
                 {targetUserRoleExpiresAt && (
-                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full shadow-xs ${
-                    getRelativeTimeDesc(targetUserRoleExpiresAt) === 'already expired'
-                      ? 'bg-destructive/10 text-destructive border border-destructive/20'
-                      : 'bg-amber-500/10 text-amber-600 border border-amber-500/20'
-                  }`}>
+                  <span className={`text-[10px] font-bold px-2.5 py-1 rounded-full shadow-xs ${getRelativeTimeDesc(targetUserRoleExpiresAt) === 'already expired'
+                    ? 'bg-destructive/10 text-destructive border border-destructive/20'
+                    : 'bg-amber-500/10 text-amber-600 border border-amber-500/20'
+                    }`}>
                     {getRelativeTimeDesc(targetUserRoleExpiresAt) === 'already expired' ? 'Expired' : `Expires ${getRelativeTimeDesc(targetUserRoleExpiresAt)}`}
                   </span>
                 )}
               </div>
-              
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1">
                   <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground/60">Assigned Role</span>
@@ -772,11 +954,10 @@ export function EmployeeUserList({
                   <Store className="h-4 w-4 text-violet-500" />
                   Allowed Outlets / Locations
                 </h4>
-                <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
-                  allowedLocationIds.length > 0
-                    ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
-                    : "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                }`}>
+                <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${allowedLocationIds.length > 0
+                  ? "bg-amber-500/10 text-amber-600 border-amber-500/20"
+                  : "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                  }`}>
                   {allowedLocationIds.length > 0
                     ? `${allowedLocationIds.length} Outlet${allowedLocationIds.length > 1 ? "s" : ""} Selected`
                     : "All Outlets & Warehouses"}
@@ -825,7 +1006,7 @@ export function EmployeeUserList({
               <Tabs
                 value={activePermissionTab}
                 onValueChange={(val) => {
-                  setActivePermissionTab(val as any);
+                  setActivePermissionTab(val as "HR" | "Master" | "ERP" | "POS");
                   setSearchTerm("");
                 }}
                 className="w-full"
@@ -841,7 +1022,7 @@ export function EmployeeUserList({
                   <Tabs
                     value={masterFilter}
                     onValueChange={(val) => {
-                      setMasterFilter(val as any);
+                      setMasterFilter(val as "All" | "HR" | "ERP" | "POS");
                       setSearchTerm("");
                     }}
                     className="w-full mt-2.5 animate-in fade-in slide-in-from-top-1 duration-200"
@@ -924,11 +1105,10 @@ export function EmployeeUserList({
                                       delete newOverrides[perm.id];
                                       setOverrides(newOverrides);
                                     }}
-                                    className={`px-3 py-1 text-[11px] font-semibold rounded-lg transition-all duration-200 ${
-                                      val === "default"
-                                        ? "bg-background text-foreground shadow-xs scale-102 border border-border/10"
-                                        : "bg-transparent text-muted-foreground/60 hover:text-foreground"
-                                    }`}
+                                    className={`px-3 py-1 text-[11px] font-semibold rounded-lg transition-all duration-200 ${val === "default"
+                                      ? "bg-background text-foreground shadow-xs scale-102 border border-border/10"
+                                      : "bg-transparent text-muted-foreground/60 hover:text-foreground"
+                                      }`}
                                   >
                                     Default
                                   </button>
@@ -943,11 +1123,10 @@ export function EmployeeUserList({
                                         }
                                       });
                                     }}
-                                    className={`px-3 py-1 text-[11px] font-semibold rounded-lg transition-all duration-200 flex items-center gap-1 ${
-                                      val === "allow"
-                                        ? "bg-emerald-500 text-white shadow-xs font-bold scale-102"
-                                        : "bg-transparent text-muted-foreground/60 hover:text-emerald-500"
-                                    }`}
+                                    className={`px-3 py-1 text-[11px] font-semibold rounded-lg transition-all duration-200 flex items-center gap-1 ${val === "allow"
+                                      ? "bg-emerald-500 text-white shadow-xs font-bold scale-102"
+                                      : "bg-transparent text-muted-foreground/60 hover:text-emerald-500"
+                                      }`}
                                   >
                                     <ShieldCheck className="h-3 w-3" />
                                     Allow
@@ -963,11 +1142,10 @@ export function EmployeeUserList({
                                         }
                                       });
                                     }}
-                                    className={`px-3 py-1 text-[11px] font-semibold rounded-lg transition-all duration-200 flex items-center gap-1 ${
-                                      val === "deny"
-                                        ? "bg-rose-500 text-white shadow-xs font-bold scale-102"
-                                        : "bg-transparent text-muted-foreground/60 hover:text-rose-500"
-                                    }`}
+                                    className={`px-3 py-1 text-[11px] font-semibold rounded-lg transition-all duration-200 flex items-center gap-1 ${val === "deny"
+                                      ? "bg-rose-500 text-white shadow-xs font-bold scale-102"
+                                      : "bg-transparent text-muted-foreground/60 hover:text-rose-500"
+                                      }`}
                                   >
                                     <ShieldX className="h-3 w-3" />
                                     Deny
@@ -999,11 +1177,10 @@ export function EmployeeUserList({
                                       }}
                                     />
                                     {override.expiresAt && (
-                                      <span className={`text-[9px] font-bold ml-auto sm:ml-0 px-2 py-0.5 rounded-full shadow-xs ${
-                                        getRelativeTimeDesc(override.expiresAt) === 'already expired'
-                                          ? 'bg-destructive/10 text-destructive border border-destructive/20'
-                                          : 'bg-violet-500/10 text-violet-600 border border-violet-500/20'
-                                      }`}>
+                                      <span className={`text-[9px] font-bold ml-auto sm:ml-0 px-2 py-0.5 rounded-full shadow-xs ${getRelativeTimeDesc(override.expiresAt) === 'already expired'
+                                        ? 'bg-destructive/10 text-destructive border border-destructive/20'
+                                        : 'bg-violet-500/10 text-violet-600 border border-violet-500/20'
+                                        }`}>
                                         {getRelativeTimeDesc(override.expiresAt) === 'already expired' ? 'Expired' : `Expires ${getRelativeTimeDesc(override.expiresAt)}`}
                                       </span>
                                     )}
