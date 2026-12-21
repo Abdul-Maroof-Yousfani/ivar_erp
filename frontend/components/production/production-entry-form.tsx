@@ -142,10 +142,19 @@ export function ProductionEntryForm({
         ? articleItems.map((a) => {
             const sizeBadge = a.size?.name ? ` (Size: ${a.size.name})` : "";
             const desc = a.description || a.name || "";
+            const codes = [
+              a.itemId ? `Code: ${a.itemId}` : null,
+              a.barCode ? `Barcode: ${a.barCode}` : null,
+            ]
+              .filter(Boolean)
+              .join(" • ");
+            const details = [desc, codes ? `(${codes})` : null]
+              .filter(Boolean)
+              .join(" ");
             return {
               value: a.id,
               label: `${a.sku}${sizeBadge}`,
-              description: desc ? `— ${desc}` : "",
+              description: details ? `— ${details}` : "",
             };
           })
         : [],
@@ -1075,7 +1084,7 @@ export function ProductionEntryForm({
                         </span>
                       ) : availableStock !== null ? (
                         <span className="text-[10px] font-mono text-muted-foreground">
-                          WH Stock: {availableStock.toLocaleString()}m
+                          WH Stock: {availableStock.toLocaleString()} {fabricUom}
                         </span>
                       ) : null}
                     </div>
@@ -1100,6 +1109,9 @@ export function ProductionEntryForm({
                             className="text-xs"
                           >
                             {f.sku} - {f.description || f.name}
+                            {f.itemId || f.barCode
+                              ? ` (${[f.itemId, f.barCode].filter(Boolean).join(" • ")})`
+                              : ""}
                           </SelectItem>
                         ))}
                       </SelectContent>

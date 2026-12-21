@@ -73,11 +73,19 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
 
   const itemOptions = useMemo<AutocompleteOption[]>(
     () =>
-      items.map((i) => ({
-        value: i.id,
-        label: i.sku,
-        description: i.description || 'No description',
-      })),
+      items.map((i) => {
+        const metaParts = [
+          i.itemId ? `Code: ${i.itemId}` : null,
+          i.barCode ? `Barcode: ${i.barCode}` : null,
+          i.uom ? `UOM: ${i.uom}` : null,
+        ].filter(Boolean);
+        const desc = i.description || i.name || 'No description';
+        return {
+          value: i.id,
+          label: i.sku,
+          description: metaParts.length > 0 ? `${desc} (${metaParts.join(' • ')})` : desc,
+        };
+      }),
     [items]
   );
 
@@ -504,7 +512,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                   value={itemId}
                   onValueChange={setItemId}
                   placeholder="Select Fabric"
-                  searchPlaceholder="Search fabric by SKU or description..."
+                  searchPlaceholder="Search by SKU, item code, barcode, or description..."
                   className="h-10"
                 />
               )}
