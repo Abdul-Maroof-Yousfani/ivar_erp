@@ -130,7 +130,7 @@ export default async function ViewItemPage({ params }: PageProps) {
                 <InfoItem label="Channel Class" value={item.channelClass?.name} />
                 <InfoItem label="Gender" value={item.gender?.name} />
                 <InfoItem label="Season" value={item.season?.name} />
-                {/* UOM removed */}
+                <InfoItem label="UOM" value={item.uom} />
             </InfoSection>
 
             <InfoSection title="Pricing & Discounts">

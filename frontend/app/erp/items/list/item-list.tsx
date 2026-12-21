@@ -41,6 +41,7 @@ interface Item {
     sku: string;
     barCode: string | null;
     description: string | null;
+    uom?: string | null;
     unitPrice: number;
     isActive: boolean;
     brand?: { name: string } | null;
@@ -280,6 +281,18 @@ function useItemColumns(onDelete: (id: string) => void, canUpdate: boolean, canD
                     <span className="text-muted-foreground">—</span>
                 );
             },
+        },
+        {
+            accessorKey: "uom",
+            header: "UOM",
+            cell: ({ row }) =>
+                row.original.uom ? (
+                    <Badge variant="outline" className="font-normal">
+                        {row.original.uom}
+                    </Badge>
+                ) : (
+                    <span className="text-muted-foreground">—</span>
+                ),
         },
         {
             accessorKey: "unitPrice",
@@ -785,6 +798,7 @@ export function ItemList({ initialItems, initialMeta }: ItemListProps) {
                         { key: "division", label: "Division" },
                         { key: "size", label: "Size" },
                         { key: "color", label: "Color" },
+                        { key: "uom", label: "UOM" },
                     ]}
                     filterSlot={filterSlot}
                     /* ── Server-side controls ── */

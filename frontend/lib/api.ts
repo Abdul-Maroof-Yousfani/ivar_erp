@@ -311,6 +311,7 @@ export interface MasterItem {
   id: string;
   itemId: string;
   sku: string;
+  barCode?: string | null;
   name?: string;
   code?: string;
   unitPrice?: number;
