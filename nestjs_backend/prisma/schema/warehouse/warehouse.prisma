@@ -29,9 +29,11 @@ model Warehouse {
   erpSalesInvoices ERPSalesInvoice[]
   purchaseInvoices PurchaseInvoice[]
   fabricTrackers   FabricVendorTracker[]
+  trackerAccessories FabricTrackerAccessory[]
   fabricWarehouseBatches ProductionBatch[] @relation("FabricWarehouseBatches")
   aGradeWarehouseBatches ProductionBatch[] @relation("AGradeWarehouseBatches")
   bGradeWarehouseBatches ProductionBatch[] @relation("BGradeWarehouseBatches")
+  batchAccessories       ProductionBatchAccessory[]
   bGradeRefreshOrders     BGradeRefreshOrder[]    @relation("BGradeRefreshOrderWarehouse")
   bGradeRefreshReceivings BGradeRefreshReceiving[] @relation("BGradeRefreshReceivingWarehouse")
 

@@ -384,6 +384,56 @@ export function BatchDetailsModal({ batch, isOpen, onClose, onOpenRefresh }: Bat
             </div>
           </div>
 
+          {batch.accessories && batch.accessories.length > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                  <Package className="h-4 w-4 text-indigo-600" />
+                  Accessories & Packaging Consumed
+                </h3>
+                <Badge variant="outline" className="text-[11px] font-semibold tabular-nums">
+                  Total: Rs {Number(batch.totalAccessoriesCost || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (Rs {Number(batch.accessoriesCostPerPc || 0).toFixed(2)} / pc)
+                </Badge>
+              </div>
+              <div className="border border-border rounded-lg overflow-x-auto shadow-2xs bg-card">
+                <Table className="text-xs w-full">
+                  <TableHeader className="bg-muted/50 border-b border-border">
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="font-bold text-foreground">Accessory Item</TableHead>
+                      <TableHead className="font-bold text-foreground">Warehouse</TableHead>
+                      <TableHead className="font-bold text-foreground text-right">Qty Used</TableHead>
+                      <TableHead className="font-bold text-foreground text-right">Unit Rate</TableHead>
+                      <TableHead className="font-bold text-foreground text-right pr-4">Total Cost</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {batch.accessories.map((acc) => {
+                      const accUom = formatUom(acc.item?.uom, 'Pcs');
+                      return (
+                        <TableRow key={acc.id} className="hover:bg-muted/30">
+                          <TableCell>
+                            <div className="font-semibold text-foreground">{acc.item?.sku || acc.itemId}</div>
+                            <div className="text-[11px] text-muted-foreground">{acc.item?.description || ''}</div>
+                          </TableCell>
+                          <TableCell className="text-muted-foreground">{acc.warehouse?.name || '—'}</TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            {Number(acc.qtyUsed).toLocaleString()} {accUom}
+                          </TableCell>
+                          <TableCell className="text-right font-mono tabular-nums">
+                            Rs {Number(acc.unitRate).toFixed(2)}
+                          </TableCell>
+                          <TableCell className="text-right font-mono font-semibold tabular-nums pr-4">
+                            Rs {Number(acc.totalCost).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            </div>
+          )}
+
           {/* ── Logistics Warehouses & Financial Accounting Row ── */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Warehouses */}

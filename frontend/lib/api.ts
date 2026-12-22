@@ -336,9 +336,11 @@ export interface MasterItem {
 }
 
 export const itemApi = {
-  getAll: (params?: { itemType?: string }) => {
+  getAll: (params?: { itemType?: string; categoryIds?: string[]; limit?: number }) => {
     const searchParams = new URLSearchParams();
     if (params?.itemType) searchParams.append('itemType', params.itemType);
+    if (params?.categoryIds?.length) searchParams.append('categoryIds', params.categoryIds.join(','));
+    if (params?.limit) searchParams.append('limit', String(params.limit));
     const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
     return fetchApi<{ status: boolean; data: MasterItem[] }>(`/finance/items${query}`);
   },
@@ -1522,6 +1524,43 @@ export const salesInvoiceApi = {
 };
 
 // Fabric Vendor Tracker API
+export interface FabricTrackerAccessory {
+  id: string;
+  trackerId: string;
+  itemId: string;
+  warehouseId: string;
+  qtyIssued: string;
+  qtyUsed: string;
+  qtyReturned: string;
+  qtyShortage: string;
+  unitCost: string;
+  notes?: string | null;
+  item?: {
+    id: string;
+    itemId: string;
+    sku: string;
+    barCode?: string | null;
+    description?: string;
+    uom?: string;
+    unitPrice?: number;
+    unitCost?: number;
+  };
+  warehouse?: {
+    id: string;
+    code: string;
+    name: string;
+  };
+  consumptionLogs?: {
+    id: string;
+    qtyUsed: string;
+    qtyReturned: string;
+    qtyShortage: string;
+    consumptionDate: string;
+    notes?: string;
+    createdAt: string;
+  }[];
+}
+
 export interface FabricVendorTracker {
   id: string;
   trackerNumber: string;
@@ -1566,6 +1605,7 @@ export interface FabricVendorTracker {
     code: string;
     name: string;
   };
+  accessories?: FabricTrackerAccessory[];
 }
 
 export const fabricVendorTrackerApi = {
@@ -1586,16 +1626,28 @@ export const fabricVendorTrackerApi = {
     warehouseId: string;
     issueDate?: string;
     notes?: string;
+    accessories?: Array<{
+      itemId: string;
+      warehouseId?: string;
+      qtyIssued: number;
+      notes?: string;
+    }>;
   }) => fetchApi<FabricVendorTracker>('/fabric-vendor-tracker', {
     method: 'POST',
     body: JSON.stringify(data),
   }),
   updateConsumption: (id: string, data: {
-    qtyUsed: number;
-    qtyReturned: number;
-    qtyShortage: number;
+    qtyUsed?: number;
+    qtyReturned?: number;
+    qtyShortage?: number;
     consumptionDate?: string;
     notes?: string;
+    accessories?: Array<{
+      trackerAccessoryId: string;
+      qtyUsed?: number;
+      qtyReturned?: number;
+      qtyShortage?: number;
+    }>;
   }) => fetchApi<FabricVendorTracker>(`/fabric-vendor-tracker/${id}/consumption`, {
     method: 'PATCH',
     body: JSON.stringify(data),
@@ -1635,6 +1687,8 @@ export interface ProductionBatch {
   qtyRefreshed: number;
   consumption: number;
   fabricCostPerPc: number;
+  accessoriesCostPerPc?: number;
+  totalAccessoriesCost?: number;
   cmtCostPerPc: number;
   initialNetCost: number;
   totalBill: number;
@@ -1665,6 +1719,7 @@ export interface ProductionBatch {
     qtyBGrade: number;
     cmtCostPerPc: number;
     fabricCostPerPc: number;
+    accessoriesCostPerPc?: number;
     initialNetCost: number;
     bUnitValue: number;
     aFinalUnitCost: number;
@@ -1675,6 +1730,17 @@ export interface ProductionBatch {
   aGradeWarehouse?: { id: string; code: string; name: string };
   bGradeWarehouse?: { id: string; code: string; name: string };
   purchaseInvoice?: { id: string; invoiceNumber: string; totalAmount: number; status: string } | null;
+  accessories?: Array<{
+    id: string;
+    trackerAccessoryId?: string | null;
+    itemId: string;
+    warehouseId: string;
+    qtyUsed: number;
+    unitRate: number;
+    totalCost: number;
+    item?: { id: string; itemId: string; sku: string; barCode?: string | null; description?: string; uom?: string };
+    warehouse?: { id: string; code: string; name: string };
+  }>;
   refreshLogs?: Array<{
     id: string;
     qtyRefreshed: number;
@@ -1683,6 +1749,14 @@ export interface ProductionBatch {
     refreshDate: string;
     notes?: string | null;
   }>;
+}
+
+export interface ProductionBatchAccessoryInput {
+  trackerAccessoryId?: string;
+  itemId: string;
+  warehouseId?: string;
+  qtyUsed: number;
+  unitRate: number;
 }
 
 export interface ProductionBatchItemInput {
@@ -1704,6 +1778,8 @@ export interface ProductionCostingResult {
   deductBGradeCmt: boolean;
   consumption: number;
   fabricCostPerPc: number;
+  accessoriesCostPerPc?: number;
+  totalAccessoriesCost?: number;
   cmtCostPerPc: number;
   initialNetCost: number;
   totalBill: number;
@@ -1722,6 +1798,7 @@ export interface ProductionCostingResult {
     qtyBGrade: number;
     cmtRate: number;
     fabricCostPerPc: number;
+    accessoriesCostPerPc?: number;
     initialNetCost: number;
     totalBill: number;
     bUnitValue: number;
@@ -1773,6 +1850,7 @@ export const productionApi = {
     qtyBGrade?: number;
     cmtRate?: number;
     items?: ProductionBatchItemInput[];
+    accessories?: ProductionBatchAccessoryInput[];
     deductBGradeCmt?: boolean;
   }) => fetchApi<ProductionCostingResult>('/production/calculate', {
     method: 'POST',
@@ -1790,6 +1868,7 @@ export const productionApi = {
     qtyBGrade?: number;
     cmtRate?: number;
     items?: ProductionBatchItemInput[];
+    accessories?: ProductionBatchAccessoryInput[];
     deductBGradeCmt?: boolean;
     aGradeWarehouseId: string;
     bGradeWarehouseId: string;

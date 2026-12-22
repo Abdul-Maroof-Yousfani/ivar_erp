@@ -22,10 +22,11 @@ model FabricVendorTracker {
   updatedAt       DateTime     @updatedAt @map("updated_at")
 
   // Relations
-  supplier        Supplier                     @relation(fields: [supplierId], references: [id])
-  item            Item                         @relation(fields: [itemId], references: [id])
-  warehouse       Warehouse                    @relation(fields: [warehouseId], references: [id])
-  consumptionLogs FabricVendorConsumptionLog[]
+  supplier          Supplier                     @relation(fields: [supplierId], references: [id])
+  item              Item                         @relation(fields: [itemId], references: [id])
+  warehouse         Warehouse                    @relation(fields: [warehouseId], references: [id])
+  accessories       FabricTrackerAccessory[]
+  consumptionLogs   FabricVendorConsumptionLog[]
   productionBatches ProductionBatch[]
 
   @@index([supplierId])
@@ -54,5 +55,47 @@ enum FabricStatus {
   PENDING   // Fabric issued to vendor, 0% consumed
   PARTIAL   // Partially consumed, remaining fabric with vendor
   COMPLETED // Fully accounted / clear
+}
+
+model FabricTrackerAccessory {
+  id              String    @id @default(uuid())
+  trackerId       String    @map("tracker_id")
+  itemId          String    @map("item_id")
+  warehouseId     String    @map("warehouse_id")
+  qtyIssued       Decimal   @db.Decimal(15, 4) @map("qty_issued")
+  qtyUsed         Decimal   @default(0.0) @db.Decimal(15, 4) @map("qty_used")
+  qtyReturned     Decimal   @default(0.0) @db.Decimal(15, 4) @map("qty_returned")
+  qtyShortage     Decimal   @default(0.0) @db.Decimal(15, 4) @map("qty_shortage")
+  unitCost        Decimal   @default(0.0) @db.Decimal(15, 4) @map("unit_cost")
+  notes           String?
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
+
+  tracker         FabricVendorTracker            @relation(fields: [trackerId], references: [id], onDelete: Cascade)
+  item            Item                           @relation(fields: [itemId], references: [id])
+  warehouse       Warehouse                      @relation(fields: [warehouseId], references: [id])
+  consumptionLogs FabricAccessoryConsumptionLog[]
+  batchAccessories ProductionBatchAccessory[]
+
+  @@index([trackerId])
+  @@index([itemId])
+  @@index([warehouseId])
+  @@map("fabric_tracker_accessories")
+}
+
+model FabricAccessoryConsumptionLog {
+  id                 String   @id @default(uuid())
+  trackerAccessoryId String   @map("tracker_accessory_id")
+  qtyUsed            Decimal  @default(0.0) @db.Decimal(15, 4) @map("qty_used")
+  qtyReturned        Decimal  @default(0.0) @db.Decimal(15, 4) @map("qty_returned")
+  qtyShortage        Decimal  @default(0.0) @db.Decimal(15, 4) @map("qty_shortage")
+  consumptionDate    DateTime @default(now()) @map("consumption_date")
+  notes              String?
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  trackerAccessory FabricTrackerAccessory @relation(fields: [trackerAccessoryId], references: [id], onDelete: Cascade)
+
+  @@index([trackerAccessoryId])
+  @@map("fabric_accessory_consumption_logs")
 }
 

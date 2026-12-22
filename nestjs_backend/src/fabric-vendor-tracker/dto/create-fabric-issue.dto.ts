@@ -5,7 +5,29 @@ import {
   IsNumber,
   Min,
   IsDateString,
+  IsArray,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+
+export class CreateTrackerAccessoryDto {
+  @IsString()
+  @IsNotEmpty()
+  itemId: string;
+
+  @IsString()
+  @IsOptional()
+  warehouseId?: string;
+
+  @IsNumber()
+  @Min(0.0001)
+  @Type(() => Number)
+  qtyIssued: number;
+
+  @IsString()
+  @IsOptional()
+  notes?: string;
+}
 
 export class CreateFabricIssueDto {
   @IsString()
@@ -18,6 +40,7 @@ export class CreateFabricIssueDto {
 
   @IsNumber()
   @Min(0.0001)
+  @Type(() => Number)
   qtyIssued: number;
 
   @IsString()
@@ -31,4 +54,10 @@ export class CreateFabricIssueDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  @IsArray()
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => CreateTrackerAccessoryDto)
+  accessories?: CreateTrackerAccessoryDto[];
 }

@@ -563,6 +563,11 @@ export default function ProductionPage() {
                                   Remaining with Vendor: {remaining.toFixed(2)} {formatUom(tracker.item?.uom)}
                                 </span>
                               )}
+                              {tracker.accessories && tracker.accessories.length > 0 && (
+                                <div className="text-[11px] text-indigo-700 dark:text-indigo-300 font-medium">
+                                  + {tracker.accessories.length} Accessory item{tracker.accessories.length > 1 ? 's' : ''} issued
+                                </div>
+                              )}
                             </div>
                           </TableCell>
 
@@ -675,7 +680,7 @@ export default function ProductionPage() {
 
       {/* ── Issue Fabric / Consumption Settlement Modal ── */}
       <Dialog open={isIssueModalOpen} onOpenChange={setIsIssueModalOpen}>
-        <DialogContent className="sm:max-w-2xl max-h-[92vh] overflow-y-auto">
+        <DialogContent className="sm:max-w-4xl max-h-[92vh] overflow-y-auto">
           <DialogHeader className="pb-3 border-b">
             <div className="flex items-center gap-2.5">
               <div className="h-9 w-9 rounded-lg bg-indigo-500/10 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0">

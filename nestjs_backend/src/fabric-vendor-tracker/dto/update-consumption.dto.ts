@@ -4,20 +4,54 @@ import {
   Min,
   IsDateString,
   IsString,
+  IsNotEmpty,
+  IsArray,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
+
+export class UpdateAccessoryConsumptionDto {
+  @IsString()
+  @IsNotEmpty()
+  trackerAccessoryId: string;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  qtyUsed?: number;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  qtyReturned?: number;
+
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  qtyShortage?: number;
+}
 
 export class UpdateConsumptionDto {
   @IsNumber()
   @Min(0)
-  qtyUsed: number;
+  @IsOptional()
+  @Type(() => Number)
+  qtyUsed?: number;
 
   @IsNumber()
   @Min(0)
-  qtyReturned: number;
+  @IsOptional()
+  @Type(() => Number)
+  qtyReturned?: number;
 
   @IsNumber()
   @Min(0)
-  qtyShortage: number;
+  @IsOptional()
+  @Type(() => Number)
+  qtyShortage?: number;
 
   @IsDateString()
   @IsOptional()
@@ -26,4 +60,10 @@ export class UpdateConsumptionDto {
   @IsString()
   @IsOptional()
   notes?: string;
+
+  @IsArray()
+  @IsOptional()
+  @ValidateNested({ each: true })
+  @Type(() => UpdateAccessoryConsumptionDto)
+  accessories?: UpdateAccessoryConsumptionDto[];
 }

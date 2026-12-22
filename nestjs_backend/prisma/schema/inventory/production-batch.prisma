@@ -22,6 +22,8 @@ model ProductionBatch {
   // Costing Engine Values (Exactly matching COSTING FILE.xlsx)
   consumption       Decimal           @db.Decimal(15, 6) @map("consumption")         // CONS (meters/pc)
   fabricCostPerPc   Decimal           @db.Decimal(15, 4) @map("fabric_cost_per_pc")  // CONS * fabricRate
+  accessoriesCostPerPc Decimal        @default(0.0) @db.Decimal(15, 4) @map("accessories_cost_per_pc")
+  totalAccessoriesCost Decimal        @default(0.0) @db.Decimal(15, 4) @map("total_accessories_cost")
   cmtCostPerPc      Decimal           @db.Decimal(15, 4) @map("cmt_cost_per_pc")     // Vendor CMT per pc
   initialNetCost    Decimal           @db.Decimal(15, 4) @map("initial_net_cost")    // fabricCostPerPc + cmtCostPerPc
   totalBill         Decimal           @db.Decimal(15, 4) @map("total_bill")          // initialNetCost * qtyTotalReceived
@@ -52,6 +54,7 @@ model ProductionBatch {
   fabricWarehouse   Warehouse         @relation("FabricWarehouseBatches", fields: [fabricWarehouseId], references: [id])
   tracker           FabricVendorTracker? @relation(fields: [trackerId], references: [id])
   batchItems        ProductionBatchItem[]
+  accessories       ProductionBatchAccessory[]
   aGradeWarehouse   Warehouse         @relation("AGradeWarehouseBatches", fields: [aGradeWarehouseId], references: [id])
   bGradeWarehouse   Warehouse         @relation("BGradeWarehouseBatches", fields: [bGradeWarehouseId], references: [id])
   purchaseInvoice   PurchaseInvoice?  @relation("InvoiceProductionBatch", fields: [purchaseInvoiceId], references: [id])
@@ -98,6 +101,7 @@ model ProductionBatchItem {
   
   cmtCostPerPc      Decimal           @db.Decimal(15, 4) @map("cmt_cost_per_pc")
   fabricCostPerPc   Decimal           @db.Decimal(15, 4) @map("fabric_cost_per_pc")
+  accessoriesCostPerPc Decimal        @default(0.0) @db.Decimal(15, 4) @map("accessories_cost_per_pc")
   initialNetCost    Decimal           @db.Decimal(15, 4) @map("initial_net_cost")
   bUnitValue        Decimal           @db.Decimal(15, 4) @map("b_unit_value")
   aFinalUnitCost    Decimal           @db.Decimal(15, 4) @map("a_final_unit_cost")
@@ -111,6 +115,28 @@ model ProductionBatchItem {
   @@index([batchId])
   @@index([articleItemId])
   @@map("production_batch_items")
+}
+
+model ProductionBatchAccessory {
+  id                 String                  @id @default(uuid())
+  batchId            String                  @map("batch_id")
+  trackerAccessoryId String?                 @map("tracker_accessory_id")
+  itemId             String                  @map("item_id")
+  warehouseId        String                  @map("warehouse_id")
+  qtyUsed            Decimal                 @db.Decimal(15, 4) @map("qty_used")
+  unitRate           Decimal                 @default(0.0) @db.Decimal(15, 4) @map("unit_rate")
+  totalCost          Decimal                 @default(0.0) @db.Decimal(15, 4) @map("total_cost")
+  createdAt          DateTime                @default(now()) @map("created_at")
+
+  batch            ProductionBatch         @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  trackerAccessory FabricTrackerAccessory? @relation(fields: [trackerAccessoryId], references: [id])
+  item             Item                    @relation(fields: [itemId], references: [id])
+  warehouse        Warehouse               @relation(fields: [warehouseId], references: [id])
+
+  @@index([batchId])
+  @@index([trackerAccessoryId])
+  @@index([itemId])
+  @@map("production_batch_accessories")
 }
 
 model BGradeRefreshOrder {
