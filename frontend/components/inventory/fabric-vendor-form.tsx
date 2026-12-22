@@ -9,6 +9,7 @@ import {
   fabricVendorTrackerApi,
   supplierApi,
   itemApi,
+  categoryApi,
   warehouseApi,
   inventoryApi,
   FabricVendorTracker,
@@ -17,7 +18,7 @@ import {
   Warehouse,
 } from '@/lib/api';
 import { toast } from 'sonner';
-import { AlertCircle, CheckCircle, CheckCircle2, Scale, Package, Clock, History } from 'lucide-react';
+import { AlertCircle, CheckCircle, CheckCircle2, Scale, Package, Clock, History, Plus, Trash2 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { formatUom } from '@/lib/utils';
 
@@ -50,9 +51,20 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
   // Options states
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [items, setItems] = useState<MasterItem[]>([]);
+  const [accessoryItems, setAccessoryItems] = useState<MasterItem[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [loadingOptions, setLoadingOptions] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Issue Mode: optional accessories issued alongside fabric
+  const [issueAccessories, setIssueAccessories] = useState<
+    Array<{ rowId: string; itemId: string; warehouseId: string; qtyIssued: number }>
+  >([]);
+
+  // Settlement Mode: per-accessory settlement inputs
+  const [accSettlements, setAccSettlements] = useState<
+    Record<string, { qtyUsed: number; qtyReturned: number; qtyShortage: number }>
+  >({});
 
   const selectedItemUom = useMemo(() => {
     const rawUom = isEditMode
@@ -71,22 +83,28 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
     [suppliers]
   );
 
+  const toItemOption = (i: MasterItem): AutocompleteOption => {
+    const metaParts = [
+      i.itemId ? `Code: ${i.itemId}` : null,
+      i.barCode ? `Barcode: ${i.barCode}` : null,
+      i.uom ? `UOM: ${i.uom}` : null,
+    ].filter(Boolean);
+    const desc = i.description || i.name || 'No description';
+    return {
+      value: i.id,
+      label: i.sku,
+      description: metaParts.length > 0 ? `${desc} (${metaParts.join(' • ')})` : desc,
+    };
+  };
+
   const itemOptions = useMemo<AutocompleteOption[]>(
-    () =>
-      items.map((i) => {
-        const metaParts = [
-          i.itemId ? `Code: ${i.itemId}` : null,
-          i.barCode ? `Barcode: ${i.barCode}` : null,
-          i.uom ? `UOM: ${i.uom}` : null,
-        ].filter(Boolean);
-        const desc = i.description || i.name || 'No description';
-        return {
-          value: i.id,
-          label: i.sku,
-          description: metaParts.length > 0 ? `${desc} (${metaParts.join(' • ')})` : desc,
-        };
-      }),
+    () => items.map(toItemOption),
     [items]
+  );
+
+  const accessoryOptions = useMemo<AutocompleteOption[]>(
+    () => accessoryItems.map(toItemOption),
+    [accessoryItems]
   );
 
   const warehouseOptions = useMemo<AutocompleteOption[]>(
@@ -102,6 +120,43 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
   // Available stock state
   const [availableStock, setAvailableStock] = useState<number | null>(null);
   const [loadingStock, setLoadingStock] = useState(false);
+  const [accessoryStockMap, setAccessoryStockMap] = useState<Record<string, number | null>>({});
+
+  // Fetch available stock for selected accessory + warehouse pairs
+  useEffect(() => {
+    if (isEditMode) return;
+    const pairs = issueAccessories
+      .map((r) => ({ itemId: r.itemId, whId: r.warehouseId || warehouseId }))
+      .filter((p) => p.itemId && p.whId);
+
+    const uniqueKeys = Array.from(new Set(pairs.map((p) => `${p.itemId}::${p.whId}`)));
+    const missing = uniqueKeys.filter((k) => !(k in accessoryStockMap));
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    Promise.all(
+      missing.map(async (key) => {
+        const [aId, wId] = key.split('::');
+        try {
+          const res = await inventoryApi.getStockLevel(aId, wId);
+          return [key, Number(res.totalQuantity) || 0] as const;
+        } catch {
+          return [key, null] as const;
+        }
+      })
+    ).then((entries) => {
+      if (cancelled) return;
+      setAccessoryStockMap((prev) => {
+        const next = { ...prev };
+        for (const [k, v] of entries) next[k] = v;
+        return next;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [issueAccessories, warehouseId, isEditMode, accessoryStockMap]);
 
   // Fetch options for new issues
   useEffect(() => {
@@ -110,15 +165,32 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
 
     const loadOptions = async () => {
       try {
-        const [suppliersRes, itemsRes, warehousesRes] = await Promise.all([
+        const [suppliersRes, itemsRes, warehousesRes, categoriesRes] = await Promise.all([
           supplierApi.getAll(),
-          itemApi.getAll({ itemType: 'RAW_FABRIC' }),
+          itemApi.getAll({ itemType: 'RAW_FABRIC', limit: 500 }),
           warehouseApi.getAll(),
+          categoryApi.getAll().catch(() => ({ data: [] as Array<{ id: string; name: string }> })),
         ]);
+
+        const catList = Array.isArray(categoriesRes?.data)
+          ? categoriesRes.data
+          : Array.isArray(categoriesRes)
+            ? categoriesRes
+            : [];
+        const accCategoryIds = catList
+          .filter((c: { name?: string }) =>
+            ['accessories', 'accessory'].includes((c.name || '').trim().toLowerCase()),
+          )
+          .map((c: { id: string }) => c.id);
+
+        const accRes = accCategoryIds.length
+          ? await itemApi.getAll({ categoryIds: accCategoryIds, limit: 500 })
+          : await itemApi.getAll({ itemType: 'ACCESSORY', limit: 500 });
 
         if (!ignore) {
           setSuppliers(suppliersRes.data || []);
           setItems(itemsRes.data || []);
+          setAccessoryItems(accRes.data || []);
           setWarehouses(warehousesRes || []);
         }
       } catch (error) {
@@ -191,9 +263,51 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
   const projectedTotalAccounted = prevTotalAccounted + thisEntryTotal;
   const projectedRemaining = qtyIssuedTotal - projectedTotalAccounted;
 
+  const accessorySettlementEntries = Object.entries(accSettlements)
+    .map(([trackerAccessoryId, vals]) => ({
+      trackerAccessoryId,
+      qtyUsed: Number(vals.qtyUsed || 0),
+      qtyReturned: Number(vals.qtyReturned || 0),
+      qtyShortage: Number(vals.qtyShortage || 0),
+    }))
+    .filter((a) => a.qtyUsed + a.qtyReturned + a.qtyShortage > 0);
+
+  const accessoriesValid = accessorySettlementEntries.every((entry) => {
+    const acc = initialData?.accessories?.find((a) => a.id === entry.trackerAccessoryId);
+    if (!acc) return false;
+    const rem =
+      Number(acc.qtyIssued) -
+      Number(acc.qtyUsed || 0) -
+      Number(acc.qtyReturned || 0) -
+      Number(acc.qtyShortage || 0);
+    return entry.qtyUsed + entry.qtyReturned + entry.qtyShortage <= rem + 0.0001;
+  });
+
   const isValidConsumption =
-    !isEditMode || (thisEntryTotal > 0 && thisEntryTotal <= remainingBalance + 0.0001);
-  const isCompleting = isEditMode && (Math.abs(projectedRemaining) < 0.0001 || projectedRemaining <= 0);
+    !isEditMode ||
+    ((thisEntryTotal > 0 || accessorySettlementEntries.length > 0) &&
+      thisEntryTotal <= remainingBalance + 0.0001 &&
+      accessoriesValid);
+
+  const allAccessoriesCompleting =
+    !initialData?.accessories?.length ||
+    initialData.accessories.every((acc) => {
+      const entry = accSettlements[acc.id];
+      const added = entry
+        ? Number(entry.qtyUsed || 0) + Number(entry.qtyReturned || 0) + Number(entry.qtyShortage || 0)
+        : 0;
+      const totalAcc =
+        Number(acc.qtyUsed || 0) +
+        Number(acc.qtyReturned || 0) +
+        Number(acc.qtyShortage || 0) +
+        added;
+      return totalAcc >= Number(acc.qtyIssued) - 0.0001;
+    });
+
+  const isCompleting =
+    isEditMode &&
+    (Math.abs(projectedRemaining) < 0.0001 || projectedRemaining <= 0) &&
+    allAccessoriesCompleting;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,16 +315,22 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
 
     try {
       if (isEditMode && initialData) {
-        if (thisEntryTotal <= 0) {
-          toast.error('Please enter quantity for used, returned, or shortage for this batch');
+        if (thisEntryTotal <= 0 && accessorySettlementEntries.length === 0) {
+          toast.error('Please enter quantity for used, returned, or shortage');
           setSubmitting(false);
           return;
         }
 
         if (thisEntryTotal > remainingBalance + 0.0001) {
           toast.error(
-            `Entered quantity (${thisEntryTotal}m) exceeds remaining unaccounted fabric (${remainingBalance.toFixed(2)}m)`
+            `Entered quantity (${thisEntryTotal} ${selectedItemUom}) exceeds remaining unaccounted fabric (${remainingBalance.toFixed(2)} ${selectedItemUom})`
           );
+          setSubmitting(false);
+          return;
+        }
+
+        if (!accessoriesValid) {
+          toast.error('Accessory settlement quantity exceeds remaining issued quantity');
           setSubmitting(false);
           return;
         }
@@ -221,13 +341,14 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
           qtyShortage: newQtyShortage,
           consumptionDate,
           notes: logNotes,
+          accessories: accessorySettlementEntries.length > 0 ? accessorySettlementEntries : undefined,
         });
 
         if (isCompleting) {
-          toast.success('Fabric issue fully accounted & completed!');
+          toast.success('Consignment fully accounted & completed!');
         } else {
           toast.success(
-            `Partial consumption logged! (${projectedRemaining.toFixed(2)}m remaining with vendor)`
+            `Settlement logged! (${projectedRemaining.toFixed(2)} ${selectedItemUom} fabric remaining with vendor)`
           );
         }
       } else {
@@ -237,6 +358,14 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
           return;
         }
 
+        const validAccessories = issueAccessories
+          .filter((a) => a.itemId && Number(a.qtyIssued) > 0)
+          .map((a) => ({
+            itemId: a.itemId,
+            warehouseId: a.warehouseId || warehouseId,
+            qtyIssued: Number(a.qtyIssued),
+          }));
+
         await fabricVendorTrackerApi.create({
           supplierId,
           itemId,
@@ -244,9 +373,14 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
           qtyIssued,
           issueDate,
           notes,
+          accessories: validAccessories.length > 0 ? validAccessories : undefined,
         });
 
-        toast.success('Fabric issued to vendor successfully!');
+        toast.success(
+          validAccessories.length > 0
+            ? `Fabric & ${validAccessories.length} accessory item(s) issued to vendor!`
+            : 'Fabric issued to vendor successfully!'
+        );
       }
 
       onSuccess();
@@ -481,6 +615,106 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
               </div>
             </div>
           </div>
+
+          {/* Issued Accessories Settlement */}
+          {initialData.accessories && initialData.accessories.length > 0 && (
+            <div className="border-t border-border pt-3.5 space-y-2.5">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                <Package className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                Issued Accessories Settlement
+              </h4>
+              <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                {initialData.accessories.map((acc) => {
+                  const accUom = formatUom(acc.item?.uom, 'Pcs');
+                  const accIssued = Number(acc.qtyIssued || 0);
+                  const accUsed = Number(acc.qtyUsed || 0);
+                  const accRet = Number(acc.qtyReturned || 0);
+                  const accShort = Number(acc.qtyShortage || 0);
+                  const accRem = Math.max(0, accIssued - accUsed - accRet - accShort);
+                  const vals = accSettlements[acc.id] || { qtyUsed: 0, qtyReturned: 0, qtyShortage: 0 };
+
+                  return (
+                    <div key={acc.id} className="p-2.5 rounded-lg border border-border bg-muted/20 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div>
+                          <span className="font-semibold text-foreground">{acc.item?.sku}</span>
+                          {acc.item?.description && (
+                            <span className="text-muted-foreground ml-1.5">— {acc.item.description}</span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 font-mono text-[11px]">
+                          <span>Issued: <strong>{accIssued} {accUom}</strong></span>
+                          <span>Used: <strong>{accUsed}</strong></span>
+                          <span>Ret: <strong>{accRet}</strong></span>
+                          <Badge variant="outline" className="text-[10px] bg-amber-500/10 text-amber-700 border-amber-500/30">
+                            Rem: {accRem.toFixed(2)} {accUom}
+                          </Badge>
+                        </div>
+                      </div>
+                      {accRem > 0.0001 && (
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <Label className="text-[10px] text-muted-foreground">Used ({accUom})</Label>
+                            <Input
+                              type="number"
+                              min="0"
+                              max={accRem}
+                              step="0.01"
+                              value={vals.qtyUsed || ''}
+                              onChange={(e) =>
+                                setAccSettlements((prev) => ({
+                                  ...prev,
+                                  [acc.id]: { ...vals, qtyUsed: e.target.value === '' ? 0 : Number(e.target.value) },
+                                }))
+                              }
+                              placeholder="0"
+                              className="h-8 text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <Label className="text-[10px] text-blue-600">Returned ({accUom})</Label>
+                            <Input
+                              type="number"
+                              min="0"
+                              max={accRem}
+                              step="0.01"
+                              value={vals.qtyReturned || ''}
+                              onChange={(e) =>
+                                setAccSettlements((prev) => ({
+                                  ...prev,
+                                  [acc.id]: { ...vals, qtyReturned: e.target.value === '' ? 0 : Number(e.target.value) },
+                                }))
+                              }
+                              placeholder="0"
+                              className="h-8 text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <Label className="text-[10px] text-red-600">Shortage ({accUom})</Label>
+                            <Input
+                              type="number"
+                              min="0"
+                              max={accRem}
+                              step="0.01"
+                              value={vals.qtyShortage || ''}
+                              onChange={(e) =>
+                                setAccSettlements((prev) => ({
+                                  ...prev,
+                                  [acc.id]: { ...vals, qtyShortage: e.target.value === '' ? 0 : Number(e.target.value) },
+                                }))
+                              }
+                              placeholder="0"
+                              className="h-8 text-xs font-mono"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         // Issue Mode (Step A)
@@ -560,7 +794,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
               <Input
                 type="number"
                 min="0.0001"
-                step="0.0001"
+                step="any"
                 required
                 value={qtyIssued || ''}
                 onChange={(e) => setQtyIssued(Number(e.target.value))}
@@ -592,6 +826,142 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
                 className="h-10"
               />
             </div>
+          </div>
+
+          {/* Optional Packaging / Accessories */}
+          <div className="border-t border-border pt-3.5 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+                  <Package className="h-4 w-4 text-indigo-600" />
+                  Accessories / Packaging (Optional)
+                </h4>
+                <p className="text-[11px] text-muted-foreground">
+                  Issue boxes, stickers, care cards, or tags alongside this fabric.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() =>
+                  setIssueAccessories((prev) => [
+                    ...prev,
+                    {
+                      rowId: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      itemId: '',
+                      warehouseId: warehouseId || '',
+                      qtyIssued: 0,
+                    },
+                  ])
+                }
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" />
+                Add Accessory
+              </Button>
+            </div>
+
+            {issueAccessories.length > 0 && (
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {issueAccessories.map((row) => {
+                  const accMeta = accessoryItems.find((a) => a.id === row.itemId);
+                  const accUom = formatUom(accMeta?.uom, 'Pcs');
+                  const effWhId = row.warehouseId || warehouseId;
+                  const stockKey = row.itemId && effWhId ? `${row.itemId}::${effWhId}` : '';
+                  const accStock = stockKey && stockKey in accessoryStockMap ? accessoryStockMap[stockKey] : undefined;
+                  return (
+                    <div
+                      key={row.rowId}
+                      className="p-2.5 rounded-lg border border-border bg-muted/20 space-y-1.5"
+                    >
+                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                        <div className="md:col-span-6 space-y-1">
+                          <label className="text-[11px] font-medium text-muted-foreground">Accessory Item</label>
+                          <Autocomplete
+                            options={accessoryOptions}
+                            value={row.itemId}
+                            onValueChange={(val) =>
+                              setIssueAccessories((prev) =>
+                                prev.map((r) => (r.rowId === row.rowId ? { ...r, itemId: val } : r))
+                              )
+                            }
+                            placeholder="Select accessory..."
+                            searchPlaceholder="Search by SKU, code, barcode..."
+                            className="h-9 text-xs"
+                          />
+                        </div>
+                        <div className="md:col-span-3 space-y-1">
+                          <label className="text-[11px] font-medium text-muted-foreground">Warehouse</label>
+                          <Autocomplete
+                            options={warehouseOptions}
+                            value={row.warehouseId || warehouseId}
+                            onValueChange={(val) =>
+                              setIssueAccessories((prev) =>
+                                prev.map((r) => (r.rowId === row.rowId ? { ...r, warehouseId: val } : r))
+                              )
+                            }
+                            placeholder="Same store"
+                            searchPlaceholder="Search warehouse..."
+                            className="h-9 text-xs"
+                          />
+                        </div>
+                        <div className="md:col-span-2 space-y-1">
+                          <label className="text-[11px] font-medium text-muted-foreground">Qty ({accUom})</label>
+                          <Input
+                            type="number"
+                            min="0.0001"
+                            step="any"
+                            value={row.qtyIssued || ''}
+                            onChange={(e) =>
+                              setIssueAccessories((prev) =>
+                                prev.map((r) =>
+                                  r.rowId === row.rowId ? { ...r, qtyIssued: Number(e.target.value) } : r
+                                )
+                              )
+                            }
+                            placeholder="0"
+                            className="h-9 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="md:col-span-1 flex justify-end">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-9 w-9 text-destructive hover:bg-destructive/10"
+                            onClick={() =>
+                              setIssueAccessories((prev) => prev.filter((r) => r.rowId !== row.rowId))
+                            }
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </div>
+                      {row.itemId && effWhId && (
+                        <div className="flex items-center gap-1.5">
+                          <Package className="h-3.5 w-3.5 text-muted-foreground" />
+                          {accStock === undefined ? (
+                            <span className="text-xs text-muted-foreground animate-pulse">Checking stock...</span>
+                          ) : accStock !== null ? (
+                            <Badge
+                              variant="outline"
+                              className={`text-xs font-semibold ${
+                                accStock > 0
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                  : 'border-red-200 bg-red-50 text-red-700'
+                              }`}
+                            >
+                              Available: {accStock.toLocaleString()} {accUom}
+                            </Badge>
+                          ) : null}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

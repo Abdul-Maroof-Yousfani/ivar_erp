@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -35,6 +35,7 @@ import { formatUom } from "@/lib/utils";
 import {
   supplierApi,
   itemApi,
+  categoryApi,
   warehouseApi,
   productionApi,
   inventoryApi,
@@ -59,6 +60,7 @@ import {
   RotateCcw,
   Lock,
   Unlock,
+  Package,
 } from "lucide-react";
 
 export interface ReceivingLine {
@@ -85,6 +87,9 @@ export function ProductionEntryForm({
   // Dropdown options
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [fabricItems, setFabricItems] = useState<MasterItem[]>([]);
+  const fabricItemsRef = useRef<MasterItem[]>([]);
+  const lastAutoAppliedTrackerRef = useRef<string | null>(null);
+  const [accessoryItems, setAccessoryItems] = useState<MasterItem[]>([]);
   const [articleItems, setArticleItems] = useState<MasterItem[]>([]);
   const [warehouses, setWarehouses] = useState<Warehouse[]>([]);
   const [trackers, setTrackers] = useState<FabricVendorTracker[]>([]);
@@ -161,6 +166,40 @@ export function ProductionEntryForm({
     [articleItems],
   );
 
+  const accessoryOptions = useMemo<AutocompleteOption[]>(
+    () =>
+      Array.isArray(accessoryItems)
+        ? accessoryItems.map((a) => {
+            const desc = a.description || a.name || "";
+            const meta = [
+              a.itemId ? `Code: ${a.itemId}` : null,
+              a.barCode ? `Barcode: ${a.barCode}` : null,
+              a.uom ? `UOM: ${a.uom}` : null,
+            ]
+              .filter(Boolean)
+              .join(" • ");
+            return {
+              value: a.id,
+              label: a.sku,
+              description: [desc, meta ? `(${meta})` : null].filter(Boolean).join(" "),
+            };
+          })
+        : [],
+    [accessoryItems],
+  );
+
+  const [accessoryLines, setAccessoryLines] = useState<
+    Array<{
+      rowId: string;
+      trackerAccessoryId?: string;
+      itemId: string;
+      warehouseId: string;
+      maxRemaining?: number;
+      qtyUsed: number | "";
+      unitRate: number | "";
+    }>
+  >([]);
+
   // Stage 2: Dynamic Multi-Article / Size Receiving Matrix (Step 2 - No hardcoded sizes)
   const [lines, setLines] = useState<ReceivingLine[]>([
     {
@@ -209,13 +248,51 @@ export function ProductionEntryForm({
       if (itemRate > 0) {
         setFabricRate(itemRate);
       } else {
-        const fl = fabricsList || fabricItems;
+        const fl = fabricsList || fabricItemsRef.current;
         const match = fl.find((f) => f.id === tracker.itemId);
         const matchRate = Number(match?.unitCost || match?.unitPrice || 0);
         if (matchRate > 0) setFabricRate(matchRate);
       }
+
+      if (tracker.accessories && tracker.accessories.length > 0) {
+        const prefilled = tracker.accessories
+          .map((acc) => {
+            const rem = Math.max(
+              0,
+              Number(acc.qtyIssued || 0) -
+                Number(acc.qtyUsed || 0) -
+                Number(acc.qtyReturned || 0) -
+                Number(acc.qtyShortage || 0),
+            );
+            if (rem <= 0) return null;
+            const rate = Number(
+              acc.unitCost || acc.item?.unitCost || acc.item?.unitPrice || 0,
+            );
+            return {
+              rowId: `tacc-${acc.id}`,
+              trackerAccessoryId: acc.id,
+              itemId: acc.itemId,
+              warehouseId: acc.warehouseId || tracker.warehouseId,
+              maxRemaining: rem,
+              qtyUsed: rem,
+              unitRate: rate,
+            };
+          })
+          .filter(Boolean) as Array<{
+          rowId: string;
+          trackerAccessoryId?: string;
+          itemId: string;
+          warehouseId: string;
+          maxRemaining?: number;
+          qtyUsed: number | "";
+          unitRate: number | "";
+        }>;
+        setAccessoryLines(prefilled);
+      } else {
+        setAccessoryLines([]);
+      }
     },
-    [fabricItems],
+    [],
   );
 
   // Handle tracker selection change
@@ -223,6 +300,7 @@ export function ProductionEntryForm({
     if (!selectedId || selectedId === "direct") {
       setTrackerId("");
       setIsFieldsLocked(false);
+      setAccessoryLines([]);
       return;
     }
     const found = trackers.find((t) => t.id === selectedId);
@@ -246,23 +324,43 @@ export function ProductionEntryForm({
           allItemsRes,
           warehousesRes,
           trackersRes,
+          categoriesRes,
         ] = await Promise.all([
           supplierApi.getAll(),
-          itemApi.getAll({ itemType: "RAW_FABRIC" }),
-          itemApi.getAll(),
+          itemApi.getAll({ itemType: "RAW_FABRIC", limit: 500 }),
+          itemApi.getAll({ limit: 500 }),
           warehouseApi.getAll(),
           fabricVendorTrackerApi.getAll().catch(() => []),
+          categoryApi.getAll().catch(() => ({ data: [] as Array<{ id: string; name: string }> })),
         ]);
+
+        const catList = Array.isArray(categoriesRes?.data)
+          ? categoriesRes.data
+          : Array.isArray(categoriesRes)
+            ? categoriesRes
+            : [];
+        const accCategoryIds = catList
+          .filter((c: { name?: string }) =>
+            ["accessories", "accessory"].includes((c.name || "").trim().toLowerCase()),
+          )
+          .map((c: { id: string }) => c.id);
+
+        const accRes = accCategoryIds.length
+          ? await itemApi.getAll({ categoryIds: accCategoryIds, limit: 500 })
+          : await itemApi.getAll({ itemType: "ACCESSORY", limit: 500 });
 
         if (ignore) return;
         const supps = suppliersRes.data || [];
         const fabrics = fabricsRes.data || [];
         const allItems = allItemsRes.data || [];
+        const accs = accRes.data || [];
         const whs = warehousesRes || [];
         const trks = Array.isArray(trackersRes) ? trackersRes : [];
 
         setSuppliers(supps);
+        fabricItemsRef.current = fabrics;
         setFabricItems(fabrics);
+        setAccessoryItems(accs);
         const garments = allItems.filter((i) => i.itemType !== "RAW_FABRIC");
         setArticleItems(garments.length > 0 ? garments : allItems);
         setWarehouses(whs);
@@ -282,15 +380,6 @@ export function ProductionEntryForm({
           (w) => w.type !== "B_GRADE" && w.code !== "WH-B-GRADE",
         );
         if (primaryAWh) setAGradeWarehouseId((prev) => prev || primaryAWh.id);
-
-        // If initialTrackerId was provided, auto-apply it
-        if (initialTrackerId) {
-          const found = trks.find((t) => t.id === initialTrackerId);
-          if (found) {
-            applyTrackerData(found, fabrics);
-            setIsFieldsLocked(true);
-          }
-        }
       } catch (error) {
         if (!ignore) {
           console.error("Failed to load options:", error);
@@ -307,13 +396,18 @@ export function ProductionEntryForm({
     return () => {
       ignore = true;
     };
-  }, [initialTrackerId, applyTrackerData]);
+  }, []);
 
-  // React to initialTrackerId changes
+  // React to initialTrackerId changes (only once per trackerId)
   useEffect(() => {
-    if (initialTrackerId && trackers.length > 0) {
+    if (
+      initialTrackerId &&
+      trackers.length > 0 &&
+      lastAutoAppliedTrackerRef.current !== initialTrackerId
+    ) {
       const found = trackers.find((t) => t.id === initialTrackerId);
       if (found) {
+        lastAutoAppliedTrackerRef.current = initialTrackerId;
         queueMicrotask(() => {
           applyTrackerData(found);
           setIsFieldsLocked(true);
@@ -587,6 +681,13 @@ export function ProductionEntryForm({
 
     if (totalRecv <= 0 || fUsed <= 0) return null;
 
+    const totalAccessoriesCost = accessoryLines.reduce(
+      (acc, a) => acc + Number(a.qtyUsed || 0) * Number(a.unitRate || 0),
+      0,
+    );
+    const accessoriesCostPerPc =
+      totalRecv > 0 ? totalAccessoriesCost / totalRecv : 0;
+
     let batchTotalBill = 0;
     let batchBTotalValue = 0;
     let batchATotalValue = 0;
@@ -607,7 +708,7 @@ export function ProductionEntryForm({
       const lineCons = qTot > 0 ? lineFabric / qTot : 0;
       const lineFabCostPerPc = lineCons * fRate;
 
-      const initNet = lineFabCostPerPc + cmt;
+      const initNet = lineFabCostPerPc + accessoriesCostPerPc + cmt;
       const lineBill = initNet * qTot;
       const bVal = initNet * 0.5;
       const bTot = qB * bVal;
@@ -658,6 +759,8 @@ export function ProductionEntryForm({
       deductBGradeCmt,
       consumption: Number(overallCons.toFixed(6)),
       fabricCostPerPc: Number((overallCons * fRate).toFixed(2)),
+      accessoriesCostPerPc: Number(accessoriesCostPerPc.toFixed(2)),
+      totalAccessoriesCost: Number(totalAccessoriesCost.toFixed(2)),
       cmtCostPerPc: Number(avgCmt.toFixed(2)),
       initialNetCost: Number(avgInitialNet.toFixed(2)),
       totalBill: Number(batchTotalBill.toFixed(2)),
@@ -668,7 +771,7 @@ export function ProductionEntryForm({
       vendorCmtBillAmount: Number(batchVendorCmtBill.toFixed(2)),
       items: calculatedItems,
     };
-  }, [qtyFabricUsed, fabricRate, lines, batchTotals, deductBGradeCmt]);
+  }, [qtyFabricUsed, fabricRate, lines, accessoryLines, batchTotals, deductBGradeCmt]);
 
   // Form Submission
   const handleSubmit = async (e: React.FormEvent) => {
@@ -769,6 +872,26 @@ export function ProductionEntryForm({
       return;
     }
 
+    for (const acc of accessoryLines) {
+      if (acc.maxRemaining !== undefined && Number(acc.qtyUsed || 0) > acc.maxRemaining + 0.001) {
+        const meta = accessoryItems.find((a) => a.id === acc.itemId);
+        toast.error(
+          `Accessory consumption for ${meta?.sku || 'item'} exceeds remaining issued qty (${acc.maxRemaining.toFixed(2)}).`,
+        );
+        return;
+      }
+    }
+
+    const validAccessories = accessoryLines
+      .filter((a) => a.itemId && Number(a.qtyUsed || 0) > 0)
+      .map((a) => ({
+        trackerAccessoryId: a.trackerAccessoryId,
+        itemId: a.itemId,
+        warehouseId: a.warehouseId || fabricWarehouseId,
+        qtyUsed: Number(a.qtyUsed),
+        unitRate: Number(a.unitRate || 0),
+      }));
+
     setSubmitting(true);
     try {
       const payload = {
@@ -789,6 +912,7 @@ export function ProductionEntryForm({
               ? Number(l.qtyFabricUsed)
               : undefined,
         })),
+        accessories: validAccessories.length > 0 ? validAccessories : undefined,
         deductBGradeCmt,
         aGradeWarehouseId,
         bGradeWarehouseId,
@@ -1230,6 +1354,153 @@ export function ProductionEntryForm({
                   </div>
                 </div>
               </CardContent>
+            </Card>
+
+            {/* ── Stage 1b: Packaging & Accessories Consumed (Optional) ── */}
+            <Card className="border border-border/80 shadow-2xs">
+              <CardHeader className="py-3 px-4 border-b bg-muted/15 flex flex-row items-center justify-between gap-2">
+                <div>
+                  <CardTitle className="text-sm font-bold flex items-center gap-2 text-foreground">
+                    <Package className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    Packaging & Accessories Consumed (Optional)
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    Stickers, boxes, tags, or care labels consumed in this batch. Added to finished product unit cost (not billed to CMT vendor).
+                  </CardDescription>
+                </div>
+                <div className="flex items-center gap-2">
+                  {costing && (costing.totalAccessoriesCost || 0) > 0 && (
+                    <Badge variant="outline" className="text-[11px] font-mono bg-indigo-500/10 text-indigo-700 border-indigo-500/30">
+                      + Rs {Number(costing.accessoriesCostPerPc || 0).toFixed(2)} / pc
+                    </Badge>
+                  )}
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() =>
+                      setAccessoryLines((prev) => [
+                        ...prev,
+                        {
+                          rowId: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                          itemId: "",
+                          warehouseId: fabricWarehouseId || "",
+                          qtyUsed: "",
+                          unitRate: "",
+                        },
+                      ])
+                    }
+                  >
+                    <Plus className="h-3.5 w-3.5 mr-1" />
+                    Add Accessory
+                  </Button>
+                </div>
+              </CardHeader>
+              {accessoryLines.length > 0 && (
+                <CardContent className="p-3.5 space-y-2">
+                  {accessoryLines.map((acc) => {
+                    const meta = accessoryItems.find((a) => a.id === acc.itemId);
+                    const accUom = formatUom(meta?.uom, "Pcs");
+                    const rowCost = Number(acc.qtyUsed || 0) * Number(acc.unitRate || 0);
+                    return (
+                      <div
+                        key={acc.rowId}
+                        className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end p-2.5 rounded-lg border border-border bg-muted/15"
+                      >
+                        <div className="md:col-span-5 space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">Accessory Item</Label>
+                          <Autocomplete
+                            options={accessoryOptions}
+                            value={acc.itemId}
+                            onValueChange={(val) => {
+                              const selected = accessoryItems.find((a) => a.id === val);
+                              const defaultRate = Number(selected?.unitCost || selected?.unitPrice || 0);
+                              setAccessoryLines((prev) =>
+                                prev.map((r) =>
+                                  r.rowId === acc.rowId
+                                    ? { ...r, itemId: val, unitRate: defaultRate }
+                                    : r,
+                                ),
+                              );
+                            }}
+                            placeholder="Select accessory..."
+                            searchPlaceholder="Search by SKU, code, barcode..."
+                            className="h-8 text-xs"
+                            disabled={Boolean(acc.trackerAccessoryId)}
+                          />
+                        </div>
+                        <div className="md:col-span-2 space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">
+                            Qty ({accUom})
+                            {acc.maxRemaining !== undefined && (
+                              <span className="ml-1 text-[10px] text-amber-600">
+                                / {acc.maxRemaining}
+                              </span>
+                            )}
+                          </Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={acc.qtyUsed}
+                            onChange={(e) =>
+                              setAccessoryLines((prev) =>
+                                prev.map((r) =>
+                                  r.rowId === acc.rowId
+                                    ? { ...r, qtyUsed: e.target.value === "" ? "" : Number(e.target.value) }
+                                    : r,
+                                ),
+                              )
+                            }
+                            placeholder="0"
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="md:col-span-2 space-y-1">
+                          <Label className="text-[11px] text-muted-foreground">Rate / {accUom}</Label>
+                          <Input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={acc.unitRate}
+                            onChange={(e) =>
+                              setAccessoryLines((prev) =>
+                                prev.map((r) =>
+                                  r.rowId === acc.rowId
+                                    ? { ...r, unitRate: e.target.value === "" ? "" : Number(e.target.value) }
+                                    : r,
+                                ),
+                              )
+                            }
+                            placeholder="0"
+                            className="h-8 text-xs font-mono"
+                          />
+                        </div>
+                        <div className="md:col-span-2 space-y-1 text-right">
+                          <Label className="text-[11px] text-muted-foreground block">Cost</Label>
+                          <div className="h-8 flex items-center justify-end text-xs font-mono font-semibold">
+                            Rs {rowCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </div>
+                        </div>
+                        <div className="md:col-span-1 flex justify-end">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-destructive hover:bg-destructive/10"
+                            onClick={() =>
+                              setAccessoryLines((prev) => prev.filter((r) => r.rowId !== acc.rowId))
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </CardContent>
+              )}
             </Card>
 
             {/* ── Stage 2: Dynamic Multi-Article / Size Receiving Matrix (Step 2 requirement) ── */}

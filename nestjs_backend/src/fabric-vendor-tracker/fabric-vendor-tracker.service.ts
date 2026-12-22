@@ -69,15 +69,55 @@ export class FabricVendorTrackerService {
         ctx,
       );
 
+      // 5. Issue optional packaging / accessories alongside fabric
+      if (dto.accessories && dto.accessories.length > 0) {
+        for (const acc of dto.accessories) {
+          const accItem = await tx.item.findUnique({
+            where: { id: acc.itemId },
+          });
+          if (!accItem) {
+            throw new NotFoundException(`Accessory item with ID ${acc.itemId} not found`);
+          }
+          const accWarehouseId = acc.warehouseId || dto.warehouseId;
+          const accUnitCost = Number(accItem.unitCost || accItem.unitPrice || 0);
+
+          await tx.fabricTrackerAccessory.create({
+            data: {
+              trackerId: tracker.id,
+              itemId: acc.itemId,
+              warehouseId: accWarehouseId,
+              qtyIssued: acc.qtyIssued,
+              unitCost: accUnitCost,
+              notes: acc.notes,
+            },
+          });
+
+          await this.stockLedgerService.createEntry(
+            {
+              itemId: acc.itemId,
+              warehouseId: accWarehouseId,
+              qty: -acc.qtyIssued,
+              movementType: MovementType.OUTBOUND,
+              referenceType: 'ACCESSORY_ISSUE',
+              referenceId: tracker.id,
+              rate: accUnitCost,
+            },
+            tx,
+            ctx,
+          );
+        }
+      }
+
       return tracker;
     });
   }
 
   async updateConsumption(id: string, dto: UpdateConsumptionDto, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
     return this.prisma.$transaction(async (tx) => {
-      // 1. Find tracker record
+      // 1. Find tracker record with accessories
       const tracker = await tx.fabricVendorTracker.findUnique({
         where: { id },
+        include: { accessories: true },
       });
       if (!tracker) {
         throw new NotFoundException(`Fabric Tracker record with ID ${id} not found`);
@@ -95,36 +135,152 @@ export class FabricVendorTrackerService {
       const previousAccounted = currentUsed + currentReturned + currentShortage;
       const remainingUnaccounted = qtyIssued - previousAccounted;
 
-      const newEntrySum = Number(dto.qtyUsed || 0) + Number(dto.qtyReturned || 0) + Number(dto.qtyShortage || 0);
+      const fabricUsedDelta = Number(dto.qtyUsed || 0);
+      const fabricReturnedDelta = Number(dto.qtyReturned || 0);
+      const fabricShortageDelta = Number(dto.qtyShortage || 0);
+      const newEntrySum = fabricUsedDelta + fabricReturnedDelta + fabricShortageDelta;
 
-      if (newEntrySum <= 0) {
+      const accessoryEntries = (dto.accessories || []).filter(
+        (a) => Number(a.qtyUsed || 0) + Number(a.qtyReturned || 0) + Number(a.qtyShortage || 0) > 0,
+      );
+
+      if (newEntrySum <= 0 && accessoryEntries.length === 0) {
         throw new BadRequestException('Please enter a quantity for used, returned, or shortage.');
       }
 
       if (newEntrySum > remainingUnaccounted + 0.0001) {
         throw new BadRequestException(
-          `Cannot log ${newEntrySum} meters. Remaining unaccounted fabric is only ${remainingUnaccounted.toFixed(2)} meters.`,
+          `Cannot log ${newEntrySum}. Remaining unaccounted fabric is only ${remainingUnaccounted.toFixed(2)}.`,
         );
       }
 
-      const updatedQtyUsed = currentUsed + Number(dto.qtyUsed || 0);
-      const updatedQtyReturned = currentReturned + Number(dto.qtyReturned || 0);
-      const updatedQtyShortage = currentShortage + Number(dto.qtyShortage || 0);
+      const updatedQtyUsed = currentUsed + fabricUsedDelta;
+      const updatedQtyReturned = currentReturned + fabricReturnedDelta;
+      const updatedQtyShortage = currentShortage + fabricShortageDelta;
       const updatedTotalAccounted = updatedQtyUsed + updatedQtyReturned + updatedQtyShortage;
 
-      const newStatus =
-        Math.abs(updatedTotalAccounted - qtyIssued) < 0.0001 || updatedTotalAccounted >= qtyIssued
-          ? FabricStatus.COMPLETED
-          : FabricStatus.PARTIAL;
+      const settlementDate = dto.consumptionDate ? new Date(dto.consumptionDate) : new Date();
 
-      // 3. Update the tracker record
-      const updatedTracker = await tx.fabricVendorTracker.update({
+      if (newEntrySum > 0) {
+        await tx.fabricVendorConsumptionLog.create({
+          data: {
+            trackerId: id,
+            qtyUsed: fabricUsedDelta,
+            qtyReturned: fabricReturnedDelta,
+            qtyShortage: fabricShortageDelta,
+            consumptionDate: settlementDate,
+            notes: dto.notes,
+          },
+        });
+
+        if (fabricReturnedDelta > 0) {
+          const item = await tx.item.findUnique({ where: { id: tracker.itemId } });
+          const rate = item?.unitPrice || 0;
+
+          await this.stockLedgerService.createEntry(
+            {
+              itemId: tracker.itemId,
+              warehouseId: tracker.warehouseId,
+              qty: fabricReturnedDelta,
+              movementType: MovementType.INBOUND,
+              referenceType: 'FABRIC_RETURN',
+              referenceId: tracker.id,
+              rate,
+            },
+            tx,
+            ctx,
+          );
+        }
+      }
+
+      // Process accessory settlements
+      const accessoryBalanceById = new Map<string, { issued: number; accounted: number }>();
+      for (const acc of tracker.accessories) {
+        accessoryBalanceById.set(acc.id, {
+          issued: Number(acc.qtyIssued),
+          accounted: Number(acc.qtyUsed) + Number(acc.qtyReturned) + Number(acc.qtyShortage),
+        });
+      }
+
+      for (const accEntry of accessoryEntries) {
+        const existingAcc = tracker.accessories.find((a) => a.id === accEntry.trackerAccessoryId);
+        if (!existingAcc) {
+          throw new NotFoundException(`Issued accessory record ${accEntry.trackerAccessoryId} not found on this tracker.`);
+        }
+        const usedD = Number(accEntry.qtyUsed || 0);
+        const retD = Number(accEntry.qtyReturned || 0);
+        const shrtD = Number(accEntry.qtyShortage || 0);
+        const entrySum = usedD + retD + shrtD;
+
+        const accState = accessoryBalanceById.get(existingAcc.id)!;
+        const accRem = accState.issued - accState.accounted;
+        if (entrySum > accRem + 0.0001) {
+          throw new BadRequestException(
+            `Cannot log ${entrySum} for accessory. Remaining unaccounted quantity is only ${accRem.toFixed(2)}.`,
+          );
+        }
+        accState.accounted += entrySum;
+
+        await tx.fabricTrackerAccessory.update({
+          where: { id: existingAcc.id },
+          data: {
+            qtyUsed: Number(existingAcc.qtyUsed) + usedD,
+            qtyReturned: Number(existingAcc.qtyReturned) + retD,
+            qtyShortage: Number(existingAcc.qtyShortage) + shrtD,
+          },
+        });
+
+        await tx.fabricAccessoryConsumptionLog.create({
+          data: {
+            trackerAccessoryId: existingAcc.id,
+            qtyUsed: usedD,
+            qtyReturned: retD,
+            qtyShortage: shrtD,
+            consumptionDate: settlementDate,
+            notes: dto.notes,
+          },
+        });
+
+        if (retD > 0) {
+          await this.stockLedgerService.createEntry(
+            {
+              itemId: existingAcc.itemId,
+              warehouseId: existingAcc.warehouseId,
+              qty: retD,
+              movementType: MovementType.INBOUND,
+              referenceType: 'ACCESSORY_RETURN',
+              referenceId: tracker.id,
+              rate: Number(existingAcc.unitCost || 0),
+            },
+            tx,
+            ctx,
+          );
+        }
+      }
+
+      const fabricCompleted =
+        Math.abs(updatedTotalAccounted - qtyIssued) < 0.0001 || updatedTotalAccounted >= qtyIssued;
+      const allAccessoriesCompleted = Array.from(accessoryBalanceById.values()).every(
+        (a) => Math.abs(a.accounted - a.issued) < 0.0001 || a.accounted >= a.issued,
+      );
+      const anyAccounted =
+        updatedTotalAccounted > 0 ||
+        Array.from(accessoryBalanceById.values()).some((a) => a.accounted > 0);
+
+      const newStatus =
+        fabricCompleted && allAccessoriesCompleted
+          ? FabricStatus.COMPLETED
+          : anyAccounted
+          ? FabricStatus.PARTIAL
+          : FabricStatus.PENDING;
+
+      return tx.fabricVendorTracker.update({
         where: { id },
         data: {
           qtyUsed: updatedQtyUsed,
           qtyReturned: updatedQtyReturned,
           qtyShortage: updatedQtyShortage,
-          consumptionDate: dto.consumptionDate ? new Date(dto.consumptionDate) : new Date(),
+          consumptionDate: settlementDate,
           status: newStatus,
           notes: dto.notes
             ? tracker.notes
@@ -132,43 +288,17 @@ export class FabricVendorTrackerService {
               : dto.notes
             : tracker.notes,
         },
-      });
-
-      // 4. Create consumption log history
-      await tx.fabricVendorConsumptionLog.create({
-        data: {
-          trackerId: id,
-          qtyUsed: Number(dto.qtyUsed || 0),
-          qtyReturned: Number(dto.qtyReturned || 0),
-          qtyShortage: Number(dto.qtyShortage || 0),
-          consumptionDate: dto.consumptionDate ? new Date(dto.consumptionDate) : new Date(),
-          notes: dto.notes,
+        include: {
+          accessories: {
+            include: {
+              item: {
+                select: { id: true, itemId: true, sku: true, barCode: true, description: true, uom: true, unitPrice: true, unitCost: true },
+              },
+              warehouse: { select: { id: true, code: true, name: true } },
+            },
+          },
         },
       });
-
-      // 5. If qtyReturned > 0 for this entry, return the returned fabric back to Main Store/Warehouse
-      if (Number(dto.qtyReturned || 0) > 0) {
-        const item = await tx.item.findUnique({
-          where: { id: tracker.itemId },
-        });
-        const rate = item?.unitPrice || 0;
-
-        await this.stockLedgerService.createEntry(
-          {
-            itemId: tracker.itemId,
-            warehouseId: tracker.warehouseId,
-            qty: Number(dto.qtyReturned),
-            movementType: MovementType.INBOUND,
-            referenceType: 'FABRIC_RETURN',
-            referenceId: tracker.id,
-            rate,
-          },
-          tx,
-          ctx,
-        );
-      }
-
-      return updatedTracker;
     });
   }
 
@@ -208,6 +338,20 @@ export class FabricVendorTrackerService {
         warehouse: {
           select: { id: true, code: true, name: true },
         },
+        accessories: {
+          include: {
+            item: {
+              select: { id: true, itemId: true, sku: true, barCode: true, description: true, uom: true, unitPrice: true, unitCost: true },
+            },
+            warehouse: {
+              select: { id: true, code: true, name: true },
+            },
+            consumptionLogs: {
+              orderBy: { createdAt: 'desc' },
+            },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
         consumptionLogs: {
           orderBy: { createdAt: 'desc' },
         },
@@ -229,6 +373,20 @@ export class FabricVendorTrackerService {
         warehouse: {
           select: { id: true, code: true, name: true },
         },
+        accessories: {
+          include: {
+            item: {
+              select: { id: true, itemId: true, sku: true, barCode: true, description: true, uom: true, unitPrice: true, unitCost: true },
+            },
+            warehouse: {
+              select: { id: true, code: true, name: true },
+            },
+            consumptionLogs: {
+              orderBy: { createdAt: 'desc' },
+            },
+          },
+          orderBy: { createdAt: 'asc' },
+        },
         consumptionLogs: {
           orderBy: { createdAt: 'desc' },
         },
@@ -246,6 +404,7 @@ export class FabricVendorTrackerService {
     return this.prisma.$transaction(async (tx) => {
       const tracker = await tx.fabricVendorTracker.findUnique({
         where: { id },
+        include: { accessories: true },
       });
       if (!tracker) {
         throw new NotFoundException(`Fabric tracker with ID ${id} not found`);
@@ -270,9 +429,8 @@ export class FabricVendorTrackerService {
         ctx,
       );
 
-      // 2. Revert Return: If tracker was COMPLETED and had returns, we added qtyReturned back to store.
-      // Now we must deduct it.
-      if (tracker.status === FabricStatus.COMPLETED && Number(tracker.qtyReturned) > 0) {
+      // 2. Revert Return: If tracker had returns, deduct them back.
+      if (Number(tracker.qtyReturned) > 0) {
         await this.stockLedgerService.createEntry(
           {
             itemId: tracker.itemId,
@@ -286,6 +444,39 @@ export class FabricVendorTrackerService {
           tx,
           ctx,
         );
+      }
+
+      // 3. Revert issued/returned accessories
+      for (const acc of tracker.accessories) {
+        const accRate = Number(acc.unitCost || 0);
+        await this.stockLedgerService.createEntry(
+          {
+            itemId: acc.itemId,
+            warehouseId: acc.warehouseId,
+            qty: Number(acc.qtyIssued),
+            movementType: MovementType.INBOUND,
+            referenceType: 'ACCESSORY_ISSUE_REVERSION',
+            referenceId: tracker.id,
+            rate: accRate,
+          },
+          tx,
+          ctx,
+        );
+        if (Number(acc.qtyReturned) > 0) {
+          await this.stockLedgerService.createEntry(
+            {
+              itemId: acc.itemId,
+              warehouseId: acc.warehouseId,
+              qty: -Number(acc.qtyReturned),
+              movementType: MovementType.OUTBOUND,
+              referenceType: 'ACCESSORY_RETURN_REVERSION',
+              referenceId: tracker.id,
+              rate: accRate,
+            },
+            tx,
+            ctx,
+          );
+        }
       }
 
       // 3. Delete the tracker

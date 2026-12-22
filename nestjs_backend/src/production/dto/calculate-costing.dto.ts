@@ -1,6 +1,32 @@
 import { IsNotEmpty, IsNumber, IsPositive, Min, IsOptional, IsBoolean, ValidateNested, IsArray, IsString } from 'class-validator';
 import { Type } from 'class-transformer';
 
+export class ProductionBatchAccessoryInputDto {
+  @IsOptional()
+  @IsString()
+  trackerAccessoryId?: string;
+
+  @IsNotEmpty()
+  @IsString()
+  itemId: string;
+
+  @IsOptional()
+  @IsString()
+  warehouseId?: string;
+
+  @IsNotEmpty()
+  @IsNumber()
+  @Min(0)
+  @Type(() => Number)
+  qtyUsed: number;
+
+  @IsNotEmpty()
+  @IsNumber()
+  @Min(0)
+  @Type(() => Number)
+  unitRate: number;
+}
+
 export class ProductionBatchItemInputDto {
   @IsNotEmpty()
   @IsString()
@@ -72,6 +98,12 @@ export class CalculateCostingDto {
   @ValidateNested({ each: true })
   @Type(() => ProductionBatchItemInputDto)
   items?: ProductionBatchItemInputDto[];
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => ProductionBatchAccessoryInputDto)
+  accessories?: ProductionBatchAccessoryInputDto[];
 
   @IsOptional()
   @IsBoolean()

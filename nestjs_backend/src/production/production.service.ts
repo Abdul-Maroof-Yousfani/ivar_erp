@@ -93,6 +93,19 @@ export class ProductionService {
     );
     const dtoFabricUsed = Number(dto.qtyFabricUsed) || 0;
 
+    // Accessories total cost & per-piece allocation across all received pieces
+    const rawAccessories = (dto.accessories || []).filter(
+      (a) => Number(a.qtyUsed || 0) > 0,
+    );
+    const totalAccessoriesCost = rawAccessories.reduce(
+      (acc, a) => acc + Number(a.qtyUsed || 0) * Number(a.unitRate || 0),
+      0,
+    );
+    const accessoriesCostPerPc =
+      batchQtyTotalReceived > 0
+        ? totalAccessoriesCost / batchQtyTotalReceived
+        : 0;
+
     let batchFabricUsed = 0;
     let batchQtyAGrade = 0;
     let batchQtyBGrade = 0;
@@ -124,11 +137,12 @@ export class ProductionService {
       const itemConsumption =
         it.qtyTotalReceived > 0 ? itemFabricUsed / it.qtyTotalReceived : 0;
 
-      // 2. Fabric Cost per piece: CONS * Fabric Rate per meter
+      // 2. Fabric Cost per piece: CONS * Fabric Rate per UOM
       const itemFabricCostPerPc = itemConsumption * defaultFabricRate;
 
-      // 3. Initial Net Cost: Fabric Cost per piece + CMT Rate
-      const initialNetCost = itemFabricCostPerPc + it.cmtRate;
+      // 3. Initial Net Cost: Fabric Cost/pc + Accessories Cost/pc + CMT Rate
+      const initialNetCost =
+        itemFabricCostPerPc + accessoriesCostPerPc + it.cmtRate;
       const lineTotalBill = initialNetCost * it.qtyTotalReceived;
 
       // 4. Grading: B-Grade absorbs 50% discount
@@ -161,6 +175,7 @@ export class ProductionService {
         cmtRate: it.cmtRate,
         cmtQty,
         fabricCostPerPc: Number(itemFabricCostPerPc.toFixed(2)),
+        accessoriesCostPerPc: Number(accessoriesCostPerPc.toFixed(2)),
         cmtCostPerPc: it.cmtRate,
         initialNetCost: Number(initialNetCost.toFixed(2)),
         totalBill: Number(lineTotalBill.toFixed(2)),
@@ -173,6 +188,7 @@ export class ProductionService {
           qtyFabricUsed: itemFabricUsed,
           consumption: itemConsumption,
           fabricCostPerPc: itemFabricCostPerPc,
+          accessoriesCostPerPc,
           initialNetCost,
           totalBill: lineTotalBill,
           bUnitValue,
@@ -220,6 +236,8 @@ export class ProductionService {
       deductBGradeCmt,
       consumption: Number(batchAvgConsumption.toFixed(6)),
       fabricCostPerPc: Number(batchFabricCostPerPc.toFixed(2)),
+      accessoriesCostPerPc: Number(accessoriesCostPerPc.toFixed(2)),
+      totalAccessoriesCost: Number(totalAccessoriesCost.toFixed(2)),
       cmtCostPerPc: Number(avgCmtRate.toFixed(2)),
       initialNetCost: Number(avgInitialNetCost.toFixed(2)),
       totalBill: Number(batchTotalBill.toFixed(2)),
@@ -233,6 +251,8 @@ export class ProductionService {
         qtyFabricUsed: finalBatchFabricUsed,
         consumption: batchAvgConsumption,
         fabricCostPerPc: batchFabricCostPerPc,
+        accessoriesCostPerPc,
+        totalAccessoriesCost,
         initialNetCost: avgInitialNetCost,
         totalBill: batchTotalBill,
         bUnitValue: avgBUnitValue,
@@ -263,6 +283,7 @@ export class ProductionService {
       qtyBGrade: dto.qtyBGrade || 0,
       cmtRate: dto.cmtRate,
       items: dto.items,
+      accessories: dto.accessories,
       deductBGradeCmt: dto.deductBGradeCmt,
     });
 
@@ -288,6 +309,7 @@ export class ProductionService {
         qtyBGrade: number;
         cmtRate: number;
         fabricCostPerPc: number;
+        accessoriesCostPerPc: number;
         initialNetCost: number;
         bUnitValue: number;
         aFinalUnitCost: number;
@@ -316,6 +338,7 @@ export class ProductionService {
             qtyBGrade: it.qtyBGrade,
             cmtRate: it.cmtRate,
             fabricCostPerPc: it.fabricCostPerPc,
+            accessoriesCostPerPc: it.accessoriesCostPerPc,
             initialNetCost: it.initialNetCost,
             bUnitValue: it.bUnitValue,
             aFinalUnitCost: it.aFinalUnitCost,
@@ -342,6 +365,7 @@ export class ProductionService {
           qtyBGrade: costing.qtyBGrade,
           cmtRate: dto.cmtRate || 0,
           fabricCostPerPc: costing.fabricCostPerPc,
+          accessoriesCostPerPc: costing.accessoriesCostPerPc,
           initialNetCost: costing.initialNetCost,
           bUnitValue: costing.bUnitValue,
           aFinalUnitCost: costing.aFinalUnitCost,
@@ -378,10 +402,11 @@ export class ProductionService {
         );
 
       // 5. Validate & Update Fabric Vendor Tracker (If provided)
-      let tracker: FabricVendorTracker | null = null;
+      let tracker: (FabricVendorTracker & { accessories: any[] }) | null = null;
       if (dto.trackerId) {
         tracker = await tx.fabricVendorTracker.findUnique({
           where: { id: dto.trackerId },
+          include: { accessories: true },
         });
         if (!tracker) {
           throw new NotFoundException(
@@ -398,9 +423,65 @@ export class ProductionService {
 
         if (effectiveFabricUsed > remainingWithVendor + 0.001) {
           throw new BadRequestException(
-            `Entered fabric consumption (${effectiveFabricUsed}m) exceeds remaining fabric with vendor (${remainingWithVendor.toFixed(2)}m).`,
+            `Entered fabric consumption (${effectiveFabricUsed}) exceeds remaining fabric with vendor (${remainingWithVendor.toFixed(2)}).`,
           );
         }
+      }
+
+      // 5b. Prepare & validate consumed accessories
+      const accessoryRowsToCreate: Array<{
+        trackerAccessoryId: string | null;
+        itemId: string;
+        warehouseId: string;
+        qtyUsed: number;
+        unitRate: number;
+        totalCost: number;
+      }> = [];
+
+      for (const acc of dto.accessories || []) {
+        const qtyAcc = Number(acc.qtyUsed || 0);
+        if (qtyAcc <= 0) continue;
+
+        const accItem = await tx.item.findUnique({
+          where: { id: acc.itemId },
+          select: { id: true, sku: true, unitCost: true, unitPrice: true },
+        });
+        if (!accItem) {
+          throw new NotFoundException(`Accessory item ${acc.itemId} not found`);
+        }
+
+        let accWarehouseId = acc.warehouseId || dto.fabricWarehouseId;
+        let trackerAccId: string | null = acc.trackerAccessoryId || null;
+
+        if (trackerAccId) {
+          const tAcc = tracker?.accessories?.find((a) => a.id === trackerAccId);
+          if (!tAcc) {
+            throw new NotFoundException(
+              `Issued accessory ${trackerAccId} not found on selected tracker`,
+            );
+          }
+          const remAcc =
+            Number(tAcc.qtyIssued) -
+            Number(tAcc.qtyUsed) -
+            Number(tAcc.qtyReturned) -
+            Number(tAcc.qtyShortage);
+          if (qtyAcc > remAcc + 0.001) {
+            throw new BadRequestException(
+              `Entered accessory consumption (${qtyAcc}) for ${accItem.sku} exceeds remaining issued qty (${remAcc.toFixed(2)}).`,
+            );
+          }
+          accWarehouseId = tAcc.warehouseId;
+        }
+
+        const unitRate = Number(acc.unitRate ?? accItem.unitCost ?? accItem.unitPrice ?? 0);
+        accessoryRowsToCreate.push({
+          trackerAccessoryId: trackerAccId,
+          itemId: acc.itemId,
+          warehouseId: accWarehouseId,
+          qtyUsed: qtyAcc,
+          unitRate,
+          totalCost: Number((qtyAcc * unitRate).toFixed(2)),
+        });
       }
 
       // 6. Generate sequential Batch Number: PB-YYYY-XXXX
@@ -437,6 +518,8 @@ export class ProductionService {
           qtyBGrade: costing.qtyBGrade,
           consumption: costing.raw.consumption,
           fabricCostPerPc: costing.raw.fabricCostPerPc,
+          accessoriesCostPerPc: costing.raw.accessoriesCostPerPc,
+          totalAccessoriesCost: costing.raw.totalAccessoriesCost,
           cmtCostPerPc: costing.cmtRate,
           initialNetCost: costing.raw.initialNetCost,
           totalBill: costing.raw.totalBill,
@@ -463,29 +546,75 @@ export class ProductionService {
               qtyBGrade: it.qtyBGrade,
               cmtCostPerPc: it.cmtRate,
               fabricCostPerPc: it.fabricCostPerPc,
+              accessoriesCostPerPc: it.accessoriesCostPerPc,
               initialNetCost: it.initialNetCost,
               bUnitValue: it.bUnitValue,
               aFinalUnitCost: it.aFinalUnitCost,
               totalLineAmount: it.totalLineAmount,
             })),
           },
+          ...(accessoryRowsToCreate.length > 0
+            ? {
+                accessories: {
+                  create: accessoryRowsToCreate,
+                },
+              }
+            : {}),
         },
       });
 
-      // 8. Update Fabric Vendor Tracker consumption & log if linked
+      // 8. Update Fabric Vendor Tracker & Accessory consumption logs if linked
+      const accDeltaById = new Map<string, number>();
+      for (const acc of accessoryRowsToCreate) {
+        if (acc.trackerAccessoryId) {
+          accDeltaById.set(
+            acc.trackerAccessoryId,
+            (accDeltaById.get(acc.trackerAccessoryId) || 0) + acc.qtyUsed,
+          );
+        }
+      }
+
       if (dto.trackerId && tracker) {
         const currentUsed = Number(tracker.qtyUsed) || 0;
         const qtyIssued = Number(tracker.qtyIssued) || 0;
         const qtyReturned = Number(tracker.qtyReturned) || 0;
         const qtyShortage = Number(tracker.qtyShortage) || 0;
         const newUsed = currentUsed + effectiveFabricUsed;
-        const isCompleted = newUsed + qtyReturned + qtyShortage >= qtyIssued;
+        const fabricDone = newUsed + qtyReturned + qtyShortage >= qtyIssued - 0.0001;
+
+        for (const [tAccId, deltaUsed] of accDeltaById.entries()) {
+          const tAcc = tracker.accessories.find((a) => a.id === tAccId);
+          if (tAcc) {
+            await tx.fabricTrackerAccessory.update({
+              where: { id: tAccId },
+              data: { qtyUsed: Number(tAcc.qtyUsed) + deltaUsed },
+            });
+            await tx.fabricAccessoryConsumptionLog.create({
+              data: {
+                trackerAccessoryId: tAccId,
+                qtyUsed: deltaUsed,
+                consumptionDate: new Date(),
+                notes: `Auto-logged from Production Batch #${batchNumber}`,
+              },
+            });
+          }
+        }
+
+        const allAccDone = (tracker.accessories || []).every((a) => {
+          const added = accDeltaById.get(a.id) || 0;
+          const totalAcc =
+            Number(a.qtyUsed) + added + Number(a.qtyReturned) + Number(a.qtyShortage);
+          return totalAcc >= Number(a.qtyIssued) - 0.0001;
+        });
 
         await tx.fabricVendorTracker.update({
           where: { id: tracker.id },
           data: {
             qtyUsed: newUsed,
-            status: isCompleted ? FabricStatus.COMPLETED : FabricStatus.PARTIAL,
+            status:
+              fabricDone && allAccDone
+                ? FabricStatus.COMPLETED
+                : FabricStatus.PARTIAL,
             consumptionDate: new Date(),
           },
         });
@@ -522,6 +651,30 @@ export class ProductionService {
         warehouseId: dto.fabricWarehouseId,
         qty: -effectiveFabricUsed,
       });
+
+      // 9a-bis. OUTBOUND consumed accessories from warehouse
+      for (const acc of accessoryRowsToCreate) {
+        await this.stockLedgerService.createEntry(
+          {
+            itemId: acc.itemId,
+            warehouseId: acc.warehouseId,
+            qty: -acc.qtyUsed,
+            movementType: MovementType.OUTBOUND,
+            referenceType: 'PRODUCTION_ACCESSORY_CONSUMPTION',
+            referenceId: batch.id,
+            rate: acc.unitRate,
+            allowNegativeStock: true,
+          },
+          tx as any,
+          ctx,
+        );
+
+        await this.syncInventoryItem(tx, {
+          itemId: acc.itemId,
+          warehouseId: acc.warehouseId,
+          qty: -acc.qtyUsed,
+        });
+      }
 
       // 9b. INBOUND finished pieces for each item/size row
       for (const it of itemsToReceive) {
@@ -954,6 +1107,14 @@ export class ProductionService {
               },
             },
           },
+          accessories: {
+            include: {
+              item: {
+                select: { id: true, itemId: true, sku: true, barCode: true, description: true, uom: true },
+              },
+              warehouse: { select: { id: true, code: true, name: true } },
+            },
+          },
           refreshLogs: { orderBy: { createdAt: 'desc' } },
         },
         orderBy: { createdAt: 'desc' },
@@ -983,6 +1144,12 @@ export class ProductionService {
         batchItems: {
           include: {
             articleItem: { include: { size: true } },
+          },
+        },
+        accessories: {
+          include: {
+            item: true,
+            warehouse: true,
           },
         },
         purchaseInvoice: {
