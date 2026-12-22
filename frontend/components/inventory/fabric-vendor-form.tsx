@@ -24,12 +24,15 @@ import { formatUom } from '@/lib/utils';
 
 interface FabricVendorFormProps {
   initialData?: FabricVendorTracker | null;
+  mode?: 'issue' | 'settle' | 'add-accessories';
   onSuccess: () => void;
   onClose: () => void;
 }
 
-export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVendorFormProps) {
-  const isEditMode = !!initialData;
+export function FabricVendorForm({ initialData, mode, onSuccess, onClose }: FabricVendorFormProps) {
+  const effectiveMode = mode || (initialData ? 'settle' : 'issue');
+  const isEditMode = effectiveMode === 'settle' && !!initialData;
+  const isAddAccessoriesMode = effectiveMode === 'add-accessories' && !!initialData;
 
   // Form states for Issue Phase (Step A)
   const [supplierId, setSupplierId] = useState(initialData?.supplierId || '');
@@ -124,9 +127,10 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
 
   // Fetch available stock for selected accessory + warehouse pairs
   useEffect(() => {
-    if (isEditMode) return;
+    if (effectiveMode === 'settle') return;
+    const defaultWh = isAddAccessoriesMode ? (initialData?.warehouseId || '') : warehouseId;
     const pairs = issueAccessories
-      .map((r) => ({ itemId: r.itemId, whId: r.warehouseId || warehouseId }))
+      .map((r) => ({ itemId: r.itemId, whId: r.warehouseId || defaultWh }))
       .filter((p) => p.itemId && p.whId);
 
     const uniqueKeys = Array.from(new Set(pairs.map((p) => `${p.itemId}::${p.whId}`)));
@@ -156,12 +160,12 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
     return () => {
       cancelled = true;
     };
-  }, [issueAccessories, warehouseId, isEditMode, accessoryStockMap]);
+  }, [issueAccessories, warehouseId, effectiveMode, isAddAccessoriesMode, initialData?.warehouseId, accessoryStockMap]);
 
-  // Fetch options for new issues
+  // Fetch options for new issues or adding accessories to existing tracker
   useEffect(() => {
     let ignore = false;
-    if (isEditMode) return;
+    if (effectiveMode === 'settle') return;
 
     const loadOptions = async () => {
       try {
@@ -209,7 +213,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
     return () => {
       ignore = true;
     };
-  }, [isEditMode]);
+  }, [effectiveMode]);
 
   // Fetch available stock when both itemId and warehouseId are selected
   useEffect(() => {
@@ -314,7 +318,40 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
     setSubmitting(true);
 
     try {
-      if (isEditMode && initialData) {
+      if (isAddAccessoriesMode && initialData) {
+        const validAccessories = issueAccessories
+          .filter((a) => a.itemId && Number(a.qtyIssued) > 0)
+          .map((a) => ({
+            itemId: a.itemId,
+            warehouseId: a.warehouseId || initialData.warehouseId,
+            qtyIssued: Number(a.qtyIssued),
+          }));
+
+        if (validAccessories.length === 0) {
+          toast.error('Please add at least one accessory with quantity > 0');
+          setSubmitting(false);
+          return;
+        }
+
+        for (const acc of validAccessories) {
+          const stockKey = `${acc.itemId}::${acc.warehouseId}`;
+          const stock = accessoryStockMap[stockKey];
+          if (stock !== undefined && stock !== null && acc.qtyIssued > stock + 0.0001) {
+            const meta = accessoryItems.find((i) => i.id === acc.itemId);
+            toast.error(`Insufficient stock for ${meta?.sku || 'accessory'}. Available: ${stock}`);
+            setSubmitting(false);
+            return;
+          }
+        }
+
+        await fabricVendorTrackerApi.addAccessories(initialData.id, {
+          accessories: validAccessories,
+        });
+
+        toast.success(
+          `${validAccessories.length} accessory item(s) issued to ${initialData.trackerNumber}!`,
+        );
+      } else if (isEditMode && initialData) {
         if (thisEntryTotal <= 0 && accessorySettlementEntries.length === 0) {
           toast.error('Please enter quantity for used, returned, or shortage');
           setSubmitting(false);
@@ -366,6 +403,17 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
             qtyIssued: Number(a.qtyIssued),
           }));
 
+        for (const acc of validAccessories) {
+          const stockKey = `${acc.itemId}::${acc.warehouseId}`;
+          const stock = accessoryStockMap[stockKey];
+          if (stock !== undefined && stock !== null && acc.qtyIssued > stock + 0.0001) {
+            const meta = accessoryItems.find((i) => i.id === acc.itemId);
+            toast.error(`Insufficient stock for ${meta?.sku || 'accessory'}. Available: ${stock}`);
+            setSubmitting(false);
+            return;
+          }
+        }
+
         await fabricVendorTrackerApi.create({
           supplierId,
           itemId,
@@ -398,9 +446,168 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
     }
   };
 
+  const renderAccessoryIssueSection = (defaultWhId: string, required = false) => (
+    <div className={required ? 'space-y-2.5' : 'border-t border-border pt-3.5 space-y-2.5'}>
+      <div className="flex items-center justify-between">
+        <div>
+          <h4 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
+            <Package className="h-4 w-4 text-indigo-600" />
+            {required ? 'Accessories / Packaging to Issue' : 'Accessories / Packaging (Optional)'}
+          </h4>
+          <p className="text-[11px] text-muted-foreground">
+            Issue boxes, stickers, care cards, or tags alongside this fabric.
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="h-7 text-xs"
+          onClick={() =>
+            setIssueAccessories((prev) => [
+              ...prev,
+              {
+                rowId: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                itemId: '',
+                warehouseId: defaultWhId || '',
+                qtyIssued: 0,
+              },
+            ])
+          }
+        >
+          <Plus className="h-3.5 w-3.5 mr-1" />
+          Add Accessory
+        </Button>
+      </div>
+
+      {issueAccessories.length > 0 && (
+        <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+          {issueAccessories.map((row) => {
+            const accMeta = accessoryItems.find((a) => a.id === row.itemId);
+            const accUom = formatUom(accMeta?.uom, 'Pcs');
+            const effWhId = row.warehouseId || defaultWhId;
+            const stockKey = row.itemId && effWhId ? `${row.itemId}::${effWhId}` : '';
+            const accStock = stockKey && stockKey in accessoryStockMap ? accessoryStockMap[stockKey] : undefined;
+            return (
+              <div
+                key={row.rowId}
+                className="p-2.5 rounded-lg border border-border bg-muted/20 space-y-1.5"
+              >
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
+                  <div className="md:col-span-6 space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Accessory Item</label>
+                    <Autocomplete
+                      options={accessoryOptions}
+                      value={row.itemId}
+                      onValueChange={(val) =>
+                        setIssueAccessories((prev) =>
+                          prev.map((r) => (r.rowId === row.rowId ? { ...r, itemId: val } : r))
+                        )
+                      }
+                      placeholder="Select accessory..."
+                      searchPlaceholder="Search by SKU, code, barcode..."
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="md:col-span-3 space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Warehouse</label>
+                    <Autocomplete
+                      options={warehouseOptions}
+                      value={row.warehouseId || defaultWhId}
+                      onValueChange={(val) =>
+                        setIssueAccessories((prev) =>
+                          prev.map((r) => (r.rowId === row.rowId ? { ...r, warehouseId: val } : r))
+                        )
+                      }
+                      placeholder="Same store"
+                      searchPlaceholder="Search warehouse..."
+                      className="h-9 text-xs"
+                    />
+                  </div>
+                  <div className="md:col-span-2 space-y-1">
+                    <label className="text-[11px] font-medium text-muted-foreground">Qty ({accUom})</label>
+                    <Input
+                      type="number"
+                      min="0.0001"
+                      step="any"
+                      value={row.qtyIssued || ''}
+                      onChange={(e) =>
+                        setIssueAccessories((prev) =>
+                          prev.map((r) =>
+                            r.rowId === row.rowId ? { ...r, qtyIssued: Number(e.target.value) } : r
+                          )
+                        )
+                      }
+                      placeholder="0"
+                      className="h-9 text-xs font-mono"
+                    />
+                  </div>
+                  <div className="md:col-span-1 flex justify-end">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-9 w-9 text-destructive hover:bg-destructive/10"
+                      onClick={() =>
+                        setIssueAccessories((prev) => prev.filter((r) => r.rowId !== row.rowId))
+                      }
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
+                {row.itemId && effWhId && (
+                  <div className="flex items-center gap-1.5">
+                    <Package className="h-3.5 w-3.5 text-muted-foreground" />
+                    {accStock === undefined ? (
+                      <span className="text-xs text-muted-foreground animate-pulse">Checking stock...</span>
+                    ) : accStock !== null ? (
+                      <Badge
+                        variant="outline"
+                        className={`text-xs font-semibold ${
+                          accStock > 0
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                            : 'border-red-200 bg-red-50 text-red-700'
+                        }`}
+                      >
+                        Available: {accStock.toLocaleString()} {accUom}
+                      </Badge>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
-      {isEditMode && initialData ? (
+      {isAddAccessoriesMode && initialData ? (
+        <div className="space-y-4">
+          <div className="bg-muted/40 p-3 rounded-xl border border-border grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div>
+              <span className="text-muted-foreground block text-[11px]">Tracker #</span>
+              <span className="font-mono font-bold text-indigo-600">{initialData.trackerNumber}</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground block text-[11px]">Vendor</span>
+              <span className="font-semibold text-foreground truncate block">{initialData.supplier?.name}</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground block text-[11px]">Fabric</span>
+              <span className="font-semibold text-foreground truncate block">{initialData.item?.sku}</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground block text-[11px]">Default Warehouse</span>
+              <span className="font-semibold text-foreground truncate block">{initialData.warehouse?.name}</span>
+            </div>
+          </div>
+          {renderAccessoryIssueSection(initialData.warehouseId, true)}
+        </div>
+      ) : isEditMode && initialData ? (
         // Consumption / Settlement Mode (Step B)
         <div className="space-y-4">
           {/* Summary Box */}
@@ -828,141 +1035,7 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
             </div>
           </div>
 
-          {/* Optional Packaging / Accessories */}
-          <div className="border-t border-border pt-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-1.5">
-                  <Package className="h-4 w-4 text-indigo-600" />
-                  Accessories / Packaging (Optional)
-                </h4>
-                <p className="text-[11px] text-muted-foreground">
-                  Issue boxes, stickers, care cards, or tags alongside this fabric.
-                </p>
-              </div>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-7 text-xs"
-                onClick={() =>
-                  setIssueAccessories((prev) => [
-                    ...prev,
-                    {
-                      rowId: `acc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                      itemId: '',
-                      warehouseId: warehouseId || '',
-                      qtyIssued: 0,
-                    },
-                  ])
-                }
-              >
-                <Plus className="h-3.5 w-3.5 mr-1" />
-                Add Accessory
-              </Button>
-            </div>
-
-            {issueAccessories.length > 0 && (
-              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                {issueAccessories.map((row) => {
-                  const accMeta = accessoryItems.find((a) => a.id === row.itemId);
-                  const accUom = formatUom(accMeta?.uom, 'Pcs');
-                  const effWhId = row.warehouseId || warehouseId;
-                  const stockKey = row.itemId && effWhId ? `${row.itemId}::${effWhId}` : '';
-                  const accStock = stockKey && stockKey in accessoryStockMap ? accessoryStockMap[stockKey] : undefined;
-                  return (
-                    <div
-                      key={row.rowId}
-                      className="p-2.5 rounded-lg border border-border bg-muted/20 space-y-1.5"
-                    >
-                      <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
-                        <div className="md:col-span-6 space-y-1">
-                          <label className="text-[11px] font-medium text-muted-foreground">Accessory Item</label>
-                          <Autocomplete
-                            options={accessoryOptions}
-                            value={row.itemId}
-                            onValueChange={(val) =>
-                              setIssueAccessories((prev) =>
-                                prev.map((r) => (r.rowId === row.rowId ? { ...r, itemId: val } : r))
-                              )
-                            }
-                            placeholder="Select accessory..."
-                            searchPlaceholder="Search by SKU, code, barcode..."
-                            className="h-9 text-xs"
-                          />
-                        </div>
-                        <div className="md:col-span-3 space-y-1">
-                          <label className="text-[11px] font-medium text-muted-foreground">Warehouse</label>
-                          <Autocomplete
-                            options={warehouseOptions}
-                            value={row.warehouseId || warehouseId}
-                            onValueChange={(val) =>
-                              setIssueAccessories((prev) =>
-                                prev.map((r) => (r.rowId === row.rowId ? { ...r, warehouseId: val } : r))
-                              )
-                            }
-                            placeholder="Same store"
-                            searchPlaceholder="Search warehouse..."
-                            className="h-9 text-xs"
-                          />
-                        </div>
-                        <div className="md:col-span-2 space-y-1">
-                          <label className="text-[11px] font-medium text-muted-foreground">Qty ({accUom})</label>
-                          <Input
-                            type="number"
-                            min="0.0001"
-                            step="any"
-                            value={row.qtyIssued || ''}
-                            onChange={(e) =>
-                              setIssueAccessories((prev) =>
-                                prev.map((r) =>
-                                  r.rowId === row.rowId ? { ...r, qtyIssued: Number(e.target.value) } : r
-                                )
-                              )
-                            }
-                            placeholder="0"
-                            className="h-9 text-xs font-mono"
-                          />
-                        </div>
-                        <div className="md:col-span-1 flex justify-end">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-9 w-9 text-destructive hover:bg-destructive/10"
-                            onClick={() =>
-                              setIssueAccessories((prev) => prev.filter((r) => r.rowId !== row.rowId))
-                            }
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        </div>
-                      </div>
-                      {row.itemId && effWhId && (
-                        <div className="flex items-center gap-1.5">
-                          <Package className="h-3.5 w-3.5 text-muted-foreground" />
-                          {accStock === undefined ? (
-                            <span className="text-xs text-muted-foreground animate-pulse">Checking stock...</span>
-                          ) : accStock !== null ? (
-                            <Badge
-                              variant="outline"
-                              className={`text-xs font-semibold ${
-                                accStock > 0
-                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                  : 'border-red-200 bg-red-50 text-red-700'
-                              }`}
-                            >
-                              Available: {accStock.toLocaleString()} {accUom}
-                            </Badge>
-                          ) : null}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+          {renderAccessoryIssueSection(warehouseId, false)}
         </div>
       )}
 
@@ -978,6 +1051,8 @@ export function FabricVendorForm({ initialData, onSuccess, onClose }: FabricVend
         >
           {submitting ? (
             'Saving...'
+          ) : isAddAccessoriesMode ? (
+            'Issue Accessories to Tracker'
           ) : isEditMode ? (
             isCompleting ? (
               <>

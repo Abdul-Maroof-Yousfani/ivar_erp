@@ -10,7 +10,7 @@ import {
   Req,
 } from '@nestjs/common';
 import { FabricVendorTrackerService } from './fabric-vendor-tracker.service';
-import { CreateFabricIssueDto } from './dto/create-fabric-issue.dto';
+import { CreateFabricIssueDto, AddTrackerAccessoriesDto } from './dto/create-fabric-issue.dto';
 import { UpdateConsumptionDto } from './dto/update-consumption.dto';
 import { ApiTags, ApiOperation } from '@nestjs/swagger';
 import { FabricStatus } from '@prisma/client';
@@ -24,6 +24,20 @@ export class FabricVendorTrackerController {
   @ApiOperation({ summary: 'Issue fabric to a vendor' })
   create(@Body() dto: CreateFabricIssueDto, @Req() req: any) {
     return this.service.create(dto, {
+      userId: req.user?.id,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+  }
+
+  @Post(':id/accessories')
+  @ApiOperation({ summary: 'Issue additional packaging/accessories on an existing tracker' })
+  addAccessories(
+    @Param('id') id: string,
+    @Body() dto: AddTrackerAccessoriesDto,
+    @Req() req: any,
+  ) {
+    return this.service.addAccessories(id, dto, {
       userId: req.user?.id,
       ipAddress: req.ip,
       userAgent: req.headers['user-agent'],

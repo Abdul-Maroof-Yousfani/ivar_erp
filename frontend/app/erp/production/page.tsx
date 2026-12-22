@@ -54,6 +54,7 @@ export default function ProductionPage() {
   // Fabric Issue / Consumption Modal
   const [isIssueModalOpen, setIsIssueModalOpen] = useState(false);
   const [selectedTracker, setSelectedTracker] = useState<FabricVendorTracker | null>(null);
+  const [issueModalMode, setIssueModalMode] = useState<'issue' | 'settle' | 'add-accessories'>('issue');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -95,11 +96,19 @@ export default function ProductionPage() {
 
   const handleOpenIssueFabric = () => {
     setSelectedTracker(null);
+    setIssueModalMode('issue');
     setIsIssueModalOpen(true);
   };
 
   const handleOpenEditTracker = (tracker: FabricVendorTracker) => {
     setSelectedTracker(tracker);
+    setIssueModalMode('settle');
+    setIsIssueModalOpen(true);
+  };
+
+  const handleOpenAddAccessories = (tracker: FabricVendorTracker) => {
+    setSelectedTracker(tracker);
+    setIssueModalMode('add-accessories');
     setIsIssueModalOpen(true);
   };
 
@@ -614,6 +623,16 @@ export default function ProductionPage() {
                                     size="sm"
                                     variant="outline"
                                     className="h-7 text-xs border-indigo-500/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 font-medium"
+                                    onClick={() => handleOpenAddAccessories(tracker)}
+                                    title="Issue additional packaging/accessories to this vendor consignment"
+                                  >
+                                    <Plus className="h-3 w-3 mr-1" />
+                                    Accessories
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 text-xs border-indigo-500/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 font-medium"
                                     onClick={() => handleOpenEditTracker(tracker)}
                                     title="Log fabric return to warehouse or shortage settlement"
                                   >
@@ -688,23 +707,30 @@ export default function ProductionPage() {
               </div>
               <div>
                 <DialogTitle className="text-base font-bold text-foreground flex items-center gap-2">
-                  {selectedTracker ? 'Log Vendor Fabric Settlement' : 'Issue Fabric to Vendor'}
-                  {selectedTracker && (
+                  {issueModalMode === 'add-accessories'
+                    ? `Issue Accessories to ${selectedTracker?.trackerNumber || 'Tracker'}`
+                    : selectedTracker
+                    ? 'Log Vendor Fabric Settlement'
+                    : 'Issue Fabric to Vendor'}
+                  {issueModalMode === 'settle' && selectedTracker && (
                     <Badge variant="outline" className="text-[11px] font-mono border-indigo-500/30 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10">
                       Returns & Wastage
                     </Badge>
                   )}
                 </DialogTitle>
                 <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                  {selectedTracker
+                  {issueModalMode === 'add-accessories'
+                    ? 'Issue boxes, stickers, labels, or tags against this existing fabric consignment.'
+                    : selectedTracker
                     ? 'Record fabric returns to warehouse, cutting shortages, or manual usage to reconcile this consignment.'
-                    : 'Issue fabric from warehouse to CMT vendor in its configured UOM for garment cutting and stitching.'}
+                    : 'Issue fabric rolls or meters from warehouse to CMT vendor for garment cutting and stitching.'}
                 </DialogDescription>
               </div>
             </div>
           </DialogHeader>
           <FabricVendorForm
             initialData={selectedTracker}
+            mode={issueModalMode}
             onSuccess={() => {
               setIsIssueModalOpen(false);
               setSelectedTracker(null);

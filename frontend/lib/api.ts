@@ -1636,6 +1636,17 @@ export const fabricVendorTrackerApi = {
     method: 'POST',
     body: JSON.stringify(data),
   }),
+  addAccessories: (id: string, data: {
+    accessories: Array<{
+      itemId: string;
+      warehouseId?: string;
+      qtyIssued: number;
+      notes?: string;
+    }>;
+  }) => fetchApi<FabricVendorTracker>(`/fabric-vendor-tracker/${id}/accessories`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+  }),
   updateConsumption: (id: string, data: {
     qtyUsed?: number;
     qtyReturned?: number;

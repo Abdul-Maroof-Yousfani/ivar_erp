@@ -6,6 +6,7 @@ import {
   Min,
   IsDateString,
   IsArray,
+  ArrayMinSize,
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
@@ -60,4 +61,12 @@ export class CreateFabricIssueDto {
   @ValidateNested({ each: true })
   @Type(() => CreateTrackerAccessoryDto)
   accessories?: CreateTrackerAccessoryDto[];
+}
+
+export class AddTrackerAccessoriesDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ValidateNested({ each: true })
+  @Type(() => CreateTrackerAccessoryDto)
+  accessories: CreateTrackerAccessoryDto[];
 }

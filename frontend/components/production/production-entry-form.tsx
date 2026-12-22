@@ -1031,8 +1031,8 @@ export function ProductionEntryForm({
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/20 inline-flex items-center gap-1">
                           <CheckCircle2 className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                          Remaining: {activeTrackerRemaining.toLocaleString()}m
-                          with Vendor
+                          Remaining: {activeTrackerRemaining.toLocaleString()} {fabricUom}
+                          {" "}with Vendor
                         </span>
                         <Button
                           type="button"
@@ -1109,8 +1109,8 @@ export function ProductionEntryForm({
                               {t.item?.sku}
                             </span>{" "}
                             <span className="text-muted-foreground font-mono">
-                              ({rem.toLocaleString()}m rem. of{" "}
-                              {iss.toLocaleString()}m)
+                              ({rem.toLocaleString()} {t.item?.uom || "m"} rem. of{" "}
+                              {iss.toLocaleString()} {t.item?.uom || "m"})
                             </span>
                           </SelectItem>
                         );
@@ -1379,6 +1379,12 @@ export function ProductionEntryForm({
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
+                    disabled={Boolean(trackerId)}
+                    title={
+                      trackerId
+                        ? "Only accessories issued on the selected tracker can be consumed here"
+                        : "Add accessory consumed in this batch"
+                    }
                     onClick={() =>
                       setAccessoryLines((prev) => [
                         ...prev,
@@ -1397,6 +1403,11 @@ export function ProductionEntryForm({
                   </Button>
                 </div>
               </CardHeader>
+              {trackerId && accessoryLines.length === 0 && (
+                <CardContent className="p-3 text-xs text-muted-foreground">
+                  No accessories were issued on this tracker. Use <strong>+ Accessories</strong> on the Fabric Consignment Tracker if you need to issue accessories to this vendor first.
+                </CardContent>
+              )}
               {accessoryLines.length > 0 && (
                 <CardContent className="p-3.5 space-y-2">
                   {accessoryLines.map((acc) => {

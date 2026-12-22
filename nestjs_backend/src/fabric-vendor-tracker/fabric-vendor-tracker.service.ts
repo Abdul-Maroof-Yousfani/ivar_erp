@@ -1,7 +1,7 @@
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockLedgerService } from '../warehouse/stock-ledger/stock-ledger.service';
-import { CreateFabricIssueDto } from './dto/create-fabric-issue.dto';
+import { CreateFabricIssueDto, CreateTrackerAccessoryDto, AddTrackerAccessoriesDto } from './dto/create-fabric-issue.dto';
 import { UpdateConsumptionDto } from './dto/update-consumption.dto';
 import { FabricStatus, MovementType } from '@prisma/client';
 
@@ -11,6 +11,97 @@ export class FabricVendorTrackerService {
     private prisma: PrismaService,
     private stockLedgerService: StockLedgerService,
   ) {}
+
+  private readonly trackerInclude = {
+    supplier: {
+      select: { id: true, code: true, name: true, contactNo: true },
+    },
+    item: {
+      select: { id: true, itemId: true, sku: true, description: true, uom: true, unitPrice: true, unitCost: true },
+    },
+    warehouse: {
+      select: { id: true, code: true, name: true },
+    },
+    accessories: {
+      include: {
+        item: {
+          select: { id: true, itemId: true, sku: true, barCode: true, description: true, uom: true, unitPrice: true, unitCost: true },
+        },
+        warehouse: {
+          select: { id: true, code: true, name: true },
+        },
+        consumptionLogs: {
+          orderBy: { createdAt: 'desc' as const },
+        },
+      },
+      orderBy: { createdAt: 'asc' as const },
+    },
+    consumptionLogs: {
+      orderBy: { createdAt: 'desc' as const },
+    },
+  };
+
+  private async issueAccessoriesOnTracker(
+    tx: any,
+    trackerId: string,
+    defaultWarehouseId: string,
+    accessories: CreateTrackerAccessoryDto[],
+    ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    for (const acc of accessories) {
+      const accItem = await tx.item.findUnique({ where: { id: acc.itemId } });
+      if (!accItem) {
+        throw new NotFoundException(`Accessory item with ID ${acc.itemId} not found`);
+      }
+
+      const accWarehouseId = acc.warehouseId || defaultWarehouseId;
+      const accUnitCost = Number(accItem.unitCost || accItem.unitPrice || 0);
+
+      const existingAcc = await tx.fabricTrackerAccessory.findFirst({
+        where: { trackerId, itemId: acc.itemId, warehouseId: accWarehouseId },
+      });
+
+      if (existingAcc) {
+        await tx.fabricTrackerAccessory.update({
+          where: { id: existingAcc.id },
+          data: {
+            qtyIssued: Number(existingAcc.qtyIssued) + Number(acc.qtyIssued),
+            unitCost: accUnitCost,
+            notes: acc.notes
+              ? existingAcc.notes
+                ? `${existingAcc.notes} | ${acc.notes}`
+                : acc.notes
+              : existingAcc.notes,
+          },
+        });
+      } else {
+        await tx.fabricTrackerAccessory.create({
+          data: {
+            trackerId,
+            itemId: acc.itemId,
+            warehouseId: accWarehouseId,
+            qtyIssued: acc.qtyIssued,
+            unitCost: accUnitCost,
+            notes: acc.notes,
+          },
+        });
+      }
+
+      await this.stockLedgerService.createEntry(
+        {
+          itemId: acc.itemId,
+          warehouseId: accWarehouseId,
+          qty: -acc.qtyIssued,
+          movementType: MovementType.OUTBOUND,
+          referenceType: 'ACCESSORY_ISSUE',
+          referenceId: trackerId,
+          rate: accUnitCost,
+        },
+        tx,
+        ctx,
+      );
+    }
+  }
 
   async create(dto: CreateFabricIssueDto, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
     return this.prisma.$transaction(async (tx) => {
@@ -71,44 +162,33 @@ export class FabricVendorTrackerService {
 
       // 5. Issue optional packaging / accessories alongside fabric
       if (dto.accessories && dto.accessories.length > 0) {
-        for (const acc of dto.accessories) {
-          const accItem = await tx.item.findUnique({
-            where: { id: acc.itemId },
-          });
-          if (!accItem) {
-            throw new NotFoundException(`Accessory item with ID ${acc.itemId} not found`);
-          }
-          const accWarehouseId = acc.warehouseId || dto.warehouseId;
-          const accUnitCost = Number(accItem.unitCost || accItem.unitPrice || 0);
-
-          await tx.fabricTrackerAccessory.create({
-            data: {
-              trackerId: tracker.id,
-              itemId: acc.itemId,
-              warehouseId: accWarehouseId,
-              qtyIssued: acc.qtyIssued,
-              unitCost: accUnitCost,
-              notes: acc.notes,
-            },
-          });
-
-          await this.stockLedgerService.createEntry(
-            {
-              itemId: acc.itemId,
-              warehouseId: accWarehouseId,
-              qty: -acc.qtyIssued,
-              movementType: MovementType.OUTBOUND,
-              referenceType: 'ACCESSORY_ISSUE',
-              referenceId: tracker.id,
-              rate: accUnitCost,
-            },
-            tx,
-            ctx,
-          );
-        }
+        await this.issueAccessoriesOnTracker(tx, tracker.id, dto.warehouseId, dto.accessories, ctx);
       }
 
       return tracker;
+    });
+  }
+
+  async addAccessories(
+    id: string,
+    dto: AddTrackerAccessoriesDto,
+    ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const tracker = await tx.fabricVendorTracker.findUnique({ where: { id } });
+      if (!tracker) {
+        throw new NotFoundException(`Fabric Tracker record with ID ${id} not found`);
+      }
+      if (tracker.status === FabricStatus.COMPLETED) {
+        throw new BadRequestException('Cannot issue accessories to a COMPLETED tracker.');
+      }
+
+      await this.issueAccessoriesOnTracker(tx, tracker.id, tracker.warehouseId, dto.accessories, ctx);
+
+      return tx.fabricVendorTracker.findUnique({
+        where: { id: tracker.id },
+        include: this.trackerInclude,
+      });
     });
   }
 
