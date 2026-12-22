@@ -636,6 +636,8 @@ function ViewEmployeeAttendanceDetailPage() {
         setEmployeeSearchQuery("");
 
         const sendAllFlag = targetAllEmployees && targetFilters.department === "all";
+        const fromStr = format(targetRange.from, "yyyy-MM-dd");
+        const toStr = format(targetRange.to, "yyyy-MM-dd");
         const result = await getAttendances({
           employeeId:
             !targetAllEmployees && targetFilters.employeeIds.length > 0
@@ -645,8 +647,8 @@ function ViewEmployeeAttendanceDetailPage() {
           subDepartmentId:
             targetFilters.subDepartment !== "all" ? targetFilters.subDepartment : undefined,
           allEmployees: sendAllFlag || undefined,
-          dateFrom: targetRange.from,
-          dateTo: targetRange.to,
+          dateFrom: fromStr,
+          dateTo: toStr,
         });
 
         if (result.status && result.data) {
@@ -1038,8 +1040,6 @@ function ViewEmployeeAttendanceDetailPage() {
     setSaving(true);
     try {
       const dateStr = format(record.date, "yyyy-MM-dd");
-      const dateObj = new Date(record.date);
-      dateObj.setHours(0, 0, 0, 0);
 
       const attendanceData: {
         checkIn?: string;
@@ -1078,7 +1078,7 @@ function ViewEmployeeAttendanceDetailPage() {
       if (!record.attendanceId) {
         result = await createAttendance({
           employeeId: record.employeeUuid,
-          date: dateObj,
+          date: dateStr,
           ...attendanceData,
         });
       } else {

@@ -32,8 +32,8 @@ export default async function AttendanceProgressSummaryPage({
         employeeId,
         departmentId,
         subDepartmentId,
-        dateFrom: dateFrom ? new Date(dateFrom) : defaultDateFrom,
-        dateTo: dateTo ? new Date(dateTo) : defaultDateTo,
+        dateFrom: dateFrom ? dateFrom : defaultDateFrom,
+        dateTo: dateTo ? dateTo : defaultDateTo,
       }),
     ]);
 

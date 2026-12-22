@@ -104,11 +104,18 @@ export function AttendanceProgressSummary({
   const getInitialDateRange = (): DateRange => {
     const dateFrom = searchParams.get("dateFrom");
     const dateTo = searchParams.get("dateTo");
+    const parseLocalDate = (val: string): Date => {
+      const ymd = val.split("T")[0].split("-").map(Number);
+      if (ymd.length === 3 && ymd.every((n) => Number.isFinite(n))) {
+        return new Date(ymd[0], ymd[1] - 1, ymd[2]);
+      }
+      return new Date(val);
+    };
     return {
       from: dateFrom
-        ? new Date(dateFrom)
+        ? parseLocalDate(dateFrom)
         : new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-      to: dateTo ? new Date(dateTo) : new Date(),
+      to: dateTo ? parseLocalDate(dateTo) : new Date(),
     };
   };
 
@@ -165,11 +172,11 @@ export function AttendanceProgressSummary({
     }
 
     if (updates.dateFrom) {
-      params.set("dateFrom", updates.dateFrom.toISOString());
+      params.set("dateFrom", format(updates.dateFrom, "yyyy-MM-dd"));
     }
 
     if (updates.dateTo) {
-      params.set("dateTo", updates.dateTo.toISOString());
+      params.set("dateTo", format(updates.dateTo, "yyyy-MM-dd"));
     }
 
     startTransition(() => {

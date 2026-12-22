@@ -382,7 +382,7 @@ export default function AttendanceManagePage() {
 
             const result = await createAttendance({
               employeeId: employee.id,
-              date: fromDate,
+              date: format(fromDate, 'yyyy-MM-dd'),
               checkIn: checkInDateTime,
               checkOut: checkOutDateTime,
               status: formData.status,
@@ -404,8 +404,8 @@ export default function AttendanceManagePage() {
           } else {
             const result = await createAttendanceForDateRange({
               employeeId: employee.id,
-              fromDate: fromDate,
-              toDate: toDate,
+              fromDate: format(fromDate, 'yyyy-MM-dd'),
+              toDate: format(toDate, 'yyyy-MM-dd'),
               checkIn: formData.checkIn || undefined,
               checkOut: formData.checkOut || undefined,
               status: formData.status,
