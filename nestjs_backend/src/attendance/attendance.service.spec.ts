@@ -650,8 +650,9 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
     service = new AttendanceService(prisma, activityLogs, notifications);
   });
 
-  it('issues IVAR WARNING LETTER + push notification on 2nd late arrival for every-3-lates policy', async () => {
+  it('does not issue warning on 2nd late arrival, and issues IVAR WARNING LETTER + push on 3rd late arrival', async () => {
     prisma.employee.findUnique
+      .mockResolvedValueOnce({ workingHoursPolicyId: 'pol-1' })
       .mockResolvedValueOnce({ workingHoursPolicyId: 'pol-1' })
       .mockResolvedValueOnce({
         userId,
@@ -663,10 +664,16 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
       lateDeductionType: 'every-3-lates',
       lateDeductionPercent: 100,
     });
-    prisma.attendance.findMany.mockResolvedValue([
-      { date: new Date('2026-12-03T00:00:00.000Z') },
-      { date: new Date('2026-12-09T00:00:00.000Z') },
-    ]);
+    prisma.attendance.findMany
+      .mockResolvedValueOnce([
+        { date: new Date('2026-12-03T00:00:00.000Z') },
+        { date: new Date('2026-12-09T00:00:00.000Z') },
+      ])
+      .mockResolvedValueOnce([
+        { date: new Date('2026-12-03T00:00:00.000Z') },
+        { date: new Date('2026-12-09T00:00:00.000Z') },
+        { date: new Date('2026-12-12T00:00:00.000Z') },
+      ]);
     prisma.attendanceWarning.findUnique.mockResolvedValue(null);
     prisma.attendanceWarning.create.mockResolvedValue({
       id: 'warn-1',
@@ -674,16 +681,24 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
       userId,
       yearMonth: '2026-12',
       warningType: 'LATE_ARRIVAL_2',
-      lateCount: 2,
-      lateDates: ['2026-12-03', '2026-12-09'],
+      lateCount: 3,
+      lateDates: ['2026-12-03', '2026-12-09', '2026-12-12'],
       title: TWO_LATE_WARNING_TITLE,
       message: TWO_LATE_WARNING_MESSAGE,
     });
     prisma.attendanceWarning.update.mockResolvedValue({ id: 'warn-1' });
 
+    // 2nd late: should NOT issue warning
     await (service as any).checkAndSendLateArrivalNotice(
       employeeUuid,
       new Date('2026-12-09T00:00:00.000Z'),
+    );
+    expect(prisma.attendanceWarning.create).not.toHaveBeenCalled();
+
+    // 3rd late: should issue warning + push
+    await (service as any).checkAndSendLateArrivalNotice(
+      employeeUuid,
+      new Date('2026-12-12T00:00:00.000Z'),
     );
 
     expect(prisma.attendanceWarning.create).toHaveBeenCalledWith({
@@ -692,8 +707,8 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
         userId,
         yearMonth: '2026-12',
         warningType: 'LATE_ARRIVAL_2',
-        lateCount: 2,
-        lateDates: ['2026-12-03', '2026-12-09'],
+        lateCount: 3,
+        lateDates: ['2026-12-03', '2026-12-09', '2026-12-12'],
         title: TWO_LATE_WARNING_TITLE,
         message: TWO_LATE_WARNING_MESSAGE,
       }),

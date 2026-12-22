@@ -22,7 +22,7 @@ import {
 
 export const TWO_LATE_WARNING_TITLE = 'IVAR WARNING LETTER';
 export const TWO_LATE_WARNING_MESSAGE = `Dear Employee,
-Our attendance records show that you reported late to work on two (2) occasions. Repeated late arrival breaks company attendance policy. It disturbs daily operations and is unfair to colleagues who report on time. This letter is a formal warning and will be kept in your personal record.
+Our attendance records show that you reported late to work on three (3) occasions. Repeated late arrival breaks company attendance policy. It disturbs daily operations and is unfair to colleagues who report on time. This letter is a formal warning and will be kept in your personal record.
 You are required to follow these instructions from now on:
 1.\tBe at your workplace and mark your attendance before the official reporting time every day.
 2.\tIf an emergency may make you late, tell your line manager and HR before your reporting time. Notice given after you are already late will not be accepted.
@@ -501,7 +501,7 @@ export class AttendanceService {
       });
 
       const lateCount = lateRecords.length;
-      if (lateCount < 2) return;
+      if (lateCount < 3) return;
 
       const employee = await this.prisma.employee.findUnique({
         where: { id: employeeId },
@@ -576,7 +576,7 @@ export class AttendanceService {
                 employee.userId,
                 {
                   title: TWO_LATE_WARNING_TITLE,
-                  body: 'Our attendance records show you reported late on two (2) occasions. Please open HRMS to review and acknowledge this formal warning.',
+                  body: 'Our attendance records show you reported late on three (3) occasions. Please open HRMS to review and acknowledge this formal warning.',
                   data: {
                     type: 'ATTENDANCE_WARNING',
                     warningId: warning.id,

@@ -277,7 +277,7 @@ export function AttendanceWarningsReport({
               Late Arrival Warning Letters Report
             </h2>
             <p className="text-muted-foreground">
-              Track formal warning letters sent to employees on 2 late arrivals and their acknowledgement status
+              Track formal warning letters sent to employees on 3 late arrivals and their acknowledgement status
             </p>
           </div>
           <Button

@@ -35,9 +35,9 @@ Kul **5 shifts** banani hain (**3 Office Shifts** aur **2 Shop Shifts**).
 - **Deductions For Late/Half/Short-Day:**
   - **Late / Shortfall Deduction Type:** `1 Day Salary Every 3 Lates`
   - **Apply Deduction After (Number of Lates):**
-    - *Document rule (1st late par Attendance Allowance forfeit, phir uske baad har 3 lates par 1 day salary):* **`After 1 Late`** select karein *(4th, 7th, 10th... par 1 day salary deduct hogi)*
+    - *Document rule (1st late par Attendance Allowance forfeit, 3rd late par Warning Letter, 4th late par 1 day salary deduction):* **`After 1 Late`** select karein *(4th, 7th, 10th... par 1 day salary deduct hogi)*
     - *Ya agar 3rd, 6th, 9th late par hi 1 day salary deduct karni ho:* **`None (Count from 1st Late)`** select karein
-  - **Deduction Percent (Per 3 Lates):** `100` *(100 = 1 full day salary; 3rd late par auto HRMS notice bhi isi setting par trigger hota hai)*
+  - **Deduction Percent (Per 3 Lates):** `100` *(100 = 1 full day salary; 3rd late par auto HRMS Warning Letter + Firebase push bhi isi setting par trigger hota hai)*
   - **Half-Day Deduction Type:** `Deduct as Percentage`
   - **Apply Deduction After (Number of Half-Days):** `None (From 1st Half-Day)`
   - **Deduction Percent (Half-Day):** `50`
