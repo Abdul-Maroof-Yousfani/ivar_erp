@@ -10,10 +10,11 @@ import { AttendanceValidatorService } from '../common/services/attendance-valida
 import { AttendanceUploadEventsService } from './attendance-upload-events.service';
 import { AttendanceUploadProcessor } from '../queue/processors/attendance-upload.processor';
 import { AttendanceSummaryExportService } from './attendance-summary-export.service';
+import { AttendanceJourneyExportService } from './attendance-journey-export.service';
 
 @Module({
   imports: [
-    PrismaModule, 
+    PrismaModule,
     ActivityLogsModule,
     BullModule.registerQueue({
       name: 'attendance-upload',
@@ -28,7 +29,13 @@ import { AttendanceSummaryExportService } from './attendance-summary-export.serv
     AttendanceUploadEventsService,
     AttendanceUploadProcessor,
     AttendanceSummaryExportService,
+    AttendanceJourneyExportService,
   ],
-  exports: [AttendanceService, AttendanceBulkUploadService, AttendanceSummaryExportService],
+  exports: [
+    AttendanceService,
+    AttendanceBulkUploadService,
+    AttendanceSummaryExportService,
+    AttendanceJourneyExportService,
+  ],
 })
-export class AttendanceModule {}
+export class AttendanceModule { }

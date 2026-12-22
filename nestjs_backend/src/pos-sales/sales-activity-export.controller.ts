@@ -71,7 +71,7 @@ export class SalesActivityExportController {
    * GET /api/pos-sales/activity/export/:jobId/status
    */
   @Get(':jobId/status')
-  @Permissions('pos.sales.history.view')
+  @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
   @ApiOperation({ summary: 'Check sales activity export job status' })
   async getStatus(@Param('jobId') jobId: string) {
     const result = await this.exportService.getJobStatus(jobId);
@@ -83,7 +83,7 @@ export class SalesActivityExportController {
    * Streams the completed Excel file. Auto-deletes after download.
    */
   @Get(':jobId/download')
-  @Permissions('pos.sales.history.view')
+  @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
   @ApiOperation({ summary: 'Download a completed sales activity export file' })
   async download(@Param('jobId') jobId: string, @Res() res: any) {
     try {

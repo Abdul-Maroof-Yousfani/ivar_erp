@@ -87,7 +87,7 @@ export class PosSalesActivityExportController {
    * GET /api/pos-sales/activities/export/:jobId/status
    */
   @Get(':jobId/status')
-  @Permissions('pos.sales.history.view')
+  @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
   @ApiOperation({ summary: 'Check POS sales activity export status' })
   async getStatus(@Param('jobId') jobId: string) {
     const result = await this.exportService.getJobStatus(jobId);
@@ -98,7 +98,7 @@ export class PosSalesActivityExportController {
    * GET /api/pos-sales/activities/export/:jobId/download
    */
   @Get(':jobId/download')
-  @Permissions('pos.sales.history.view')
+  @Permissions('pos.sales.history.view', 'erp.sales.report.sales-activity')
   @ApiOperation({ summary: 'Download completed POS sales activity export file' })
   async download(@Param('jobId') jobId: string, @Res() res: any) {
     try {

@@ -40,6 +40,7 @@ import {
 import { AttendanceBulkUploadService } from './attendance-bulk-upload.service';
 import { AttendanceUploadEventsService } from './attendance-upload-events.service';
 import { AttendanceSummaryExportService } from './attendance-summary-export.service';
+import { AttendanceJourneyExportService } from './attendance-journey-export.service';
 
 @ApiTags('Attendance')
 @ApiBearerAuth()
@@ -53,7 +54,8 @@ export class AttendanceController {
     private bulkUploadService: AttendanceBulkUploadService,
     private eventsService: AttendanceUploadEventsService,
     private summaryExportService: AttendanceSummaryExportService,
-  ) {}
+    private journeyExportService: AttendanceJourneyExportService,
+  ) { }
 
   @Get('attendances')
   @Permissions('hr.attendance.view')
@@ -230,6 +232,194 @@ export class AttendanceController {
       dateTo: dateTo ? new Date(dateTo) : undefined,
       status,
     });
+  }
+
+  @Get('attendances/journey/my')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary:
+      'Get Employee Journey Report for current authenticated employee (Mobile App), with PDF download & web portal redirect URLs',
+  })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({ name: 'fromDate', required: false })
+  @ApiQuery({ name: 'toDate', required: false })
+  @ApiQuery({ name: 'yearMonth', required: false, description: 'YYYY-MM' })
+  async getMyJourneyReport(
+    @Req() req: any,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('yearMonth') yearMonth?: string,
+  ) {
+    return this.service.getMyEmployeeJourneyReport(req.user, {
+      dateFrom: dateFrom || fromDate,
+      dateTo: dateTo || toDate,
+      yearMonth,
+    });
+  }
+
+  @Get('attendances/journey/my/pdf')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary:
+      'Download Employee Journey Report as PDF for current authenticated employee (Mobile App)',
+  })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({ name: 'fromDate', required: false })
+  @ApiQuery({ name: 'toDate', required: false })
+  @ApiQuery({ name: 'yearMonth', required: false, description: 'YYYY-MM' })
+  async downloadMyJourneyPdf(
+    @Req() req: any,
+    @Res() res: any,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('yearMonth') yearMonth?: string,
+  ) {
+    try {
+      const result: any = await this.service.getMyEmployeeJourneyReport(
+        req.user,
+        {
+          dateFrom: dateFrom || fromDate,
+          dateTo: dateTo || toDate,
+          yearMonth,
+        },
+      );
+
+      if (!result?.status || !result?.data) {
+        return res.status(400).send({
+          status: false,
+          message:
+            result?.message || 'Failed to generate employee journey report',
+        });
+      }
+
+      const pdfBuffer = await this.journeyExportService.generateJourneyPdfBuffer(
+        result.data,
+      );
+      const filename = this.journeyExportService.buildDownloadFilename(
+        result.data,
+      );
+
+      res.type('application/pdf');
+      res.header('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(pdfBuffer);
+    } catch (error: any) {
+      res.status(500).send({
+        status: false,
+        message: error?.message || 'Failed to export employee journey PDF',
+      });
+    }
+  }
+
+  @Get('attendances/journey')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary: 'Employee Journey Report / Daily Attendance Report (Web Portal & HR)',
+  })
+  @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'subDepartmentId', required: false })
+  @ApiQuery({ name: 'allEmployees', required: false })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({ name: 'fromDate', required: false })
+  @ApiQuery({ name: 'toDate', required: false })
+  @ApiQuery({ name: 'yearMonth', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  async getJourneyReport(
+    @Query('employeeId') employeeId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('allEmployees') allEmployees?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('yearMonth') yearMonth?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.service.getEmployeeJourneyReport({
+      employeeId,
+      departmentId,
+      subDepartmentId,
+      allEmployees: allEmployees === 'true',
+      dateFrom: dateFrom || fromDate,
+      dateTo: dateTo || toDate,
+      yearMonth,
+      status,
+    });
+  }
+
+  @Get('attendances/journey/pdf')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary:
+      'Download Employee Journey Report / Daily Attendance Report as PDF (Web Portal & HR)',
+  })
+  @ApiQuery({ name: 'employeeId', required: false })
+  @ApiQuery({ name: 'departmentId', required: false })
+  @ApiQuery({ name: 'subDepartmentId', required: false })
+  @ApiQuery({ name: 'allEmployees', required: false })
+  @ApiQuery({ name: 'dateFrom', required: false })
+  @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({ name: 'fromDate', required: false })
+  @ApiQuery({ name: 'toDate', required: false })
+  @ApiQuery({ name: 'yearMonth', required: false })
+  @ApiQuery({ name: 'status', required: false })
+  async downloadJourneyPdf(
+    @Res() res: any,
+    @Query('employeeId') employeeId?: string,
+    @Query('departmentId') departmentId?: string,
+    @Query('subDepartmentId') subDepartmentId?: string,
+    @Query('allEmployees') allEmployees?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+    @Query('fromDate') fromDate?: string,
+    @Query('toDate') toDate?: string,
+    @Query('yearMonth') yearMonth?: string,
+    @Query('status') status?: string,
+  ) {
+    try {
+      const result: any = await this.service.getEmployeeJourneyReport({
+        employeeId,
+        departmentId,
+        subDepartmentId,
+        allEmployees: allEmployees === 'true',
+        dateFrom: dateFrom || fromDate,
+        dateTo: dateTo || toDate,
+        yearMonth,
+        status,
+      });
+
+      if (!result?.status || !result?.data) {
+        return res.status(400).send({
+          status: false,
+          message:
+            result?.message || 'Failed to generate employee journey report',
+        });
+      }
+
+      const pdfBuffer = await this.journeyExportService.generateJourneyPdfBuffer(
+        result.data,
+      );
+      const filename = this.journeyExportService.buildDownloadFilename(
+        result.data,
+      );
+
+      res.type('application/pdf');
+      res.header('Content-Disposition', `attachment; filename="${filename}"`);
+      res.send(pdfBuffer);
+    } catch (error: any) {
+      res.status(500).send({
+        status: false,
+        message: error?.message || 'Failed to export employee journey PDF',
+      });
+    }
   }
 
   @Get('attendances/:id')

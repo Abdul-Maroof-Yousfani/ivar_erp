@@ -3,6 +3,7 @@ import {
   TWO_LATE_WARNING_MESSAGE,
   TWO_LATE_WARNING_TITLE,
 } from './attendance.service';
+import { AttendanceJourneyExportService } from './attendance-journey-export.service';
 
 describe('AttendanceService - Geofence Validation (checkIn / checkOut)', () => {
   const employeeUuid = 'd746f3dc-23a1-472a-9a6f-9cacde25efe9';
@@ -892,5 +893,253 @@ describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', (
         pushSent: true,
       }),
     );
+  });
+});
+
+describe('AttendanceService - Employee Journey Report & Mobile/PDF Export', () => {
+  const employeeUuid = 'emp-journey-1';
+  const userId = 'user-journey-1';
+  let prisma: any;
+  let service: AttendanceService;
+
+  beforeEach(() => {
+    prisma = {
+      employee: {
+        findMany: jest.fn(),
+        findFirst: jest.fn(),
+      },
+      attendance: { findMany: jest.fn().mockResolvedValue([]) },
+      holiday: { findMany: jest.fn().mockResolvedValue([]) },
+      leaveApplication: { findMany: jest.fn().mockResolvedValue([]) },
+      workingHoursPolicyAssignment: { findMany: jest.fn().mockResolvedValue([]) },
+      workingHoursPolicy: { findMany: jest.fn().mockResolvedValue([]) },
+      department: { findMany: jest.fn().mockResolvedValue([]) },
+      subDepartment: { findMany: jest.fn().mockResolvedValue([]) },
+      attendanceWarning: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const activityLogs: any = { log: jest.fn() };
+    const notifications: any = {};
+    service = new AttendanceService(prisma, activityLogs, notifications);
+  });
+
+  it('computes all Employee Journey fields including Day, Notes, H:MM Working Hours, Warning Letter Status, and Remarks', async () => {
+    prisma.employee.findMany.mockResolvedValue([
+      {
+        id: employeeUuid,
+        employeeId: 'IVAR-0003',
+        employeeName: 'Kashan Ali',
+        departmentId: 'dept-erp',
+        subDepartmentId: null,
+        workingHoursPolicyId: null,
+        joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+    prisma.department.findMany.mockResolvedValue([
+      { id: 'dept-erp', name: 'ERP' },
+    ]);
+    prisma.attendance.findMany.mockResolvedValue([
+      {
+        id: 'att-dec-1',
+        employeeId: employeeUuid,
+        date: new Date('2026-12-01T00:00:00.000Z'),
+        status: 'present',
+        checkIn: new Date('2026-12-01T05:25:00.000Z'),
+        checkOut: new Date('2026-12-01T15:00:00.000Z'),
+        workingHours: 9.5833,
+        overtimeHours: 1,
+        lateMinutes: 0,
+        earlyLeaveMinutes: 0,
+        notes: 'Client visit completed',
+      },
+      {
+        id: 'att-dec-3',
+        employeeId: employeeUuid,
+        date: new Date('2026-12-03T00:00:00.000Z'),
+        status: 'late',
+        checkIn: new Date('2026-12-03T05:31:00.000Z'),
+        checkOut: new Date('2026-12-03T13:00:00.000Z'),
+        workingHours: 7.4833,
+        overtimeHours: 0,
+        lateMinutes: 1,
+        earlyLeaveMinutes: 0,
+        notes: 'Traffic delay',
+      },
+      {
+        id: 'att-dec-7',
+        employeeId: employeeUuid,
+        date: new Date('2026-12-07T00:00:00.000Z'),
+        status: 'late',
+        checkIn: new Date('2026-12-07T05:32:00.000Z'),
+        checkOut: new Date('2026-12-07T12:59:00.000Z'),
+        workingHours: 7.45,
+        overtimeHours: 0,
+        lateMinutes: 2,
+        earlyLeaveMinutes: 1,
+        notes: 'Informed manager',
+      },
+    ]);
+    prisma.attendanceWarning.findMany.mockResolvedValue([
+      {
+        id: 'warn-dec',
+        employeeId: employeeUuid,
+        yearMonth: '2026-12',
+        warningType: 'LATE_ARRIVAL_2',
+        lateCount: 3,
+        lateDates: ['2026-12-03', '2026-12-04', '2026-12-07'],
+        isRead: false,
+        issuedAt: new Date('2026-12-07T05:35:00.000Z'),
+      },
+    ]);
+
+    const res: any = await service.getEmployeeJourneyReport({
+      employeeId: employeeUuid,
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-07',
+    });
+
+    expect(res.status).toBe(true);
+    expect(res.data.records).toHaveLength(7);
+
+    const dec1 = res.data.records.find((r: any) => r.date === '2026-12-01');
+    expect(dec1).toEqual(
+      expect.objectContaining({
+        employeeId: 'IVAR-0003',
+        employeeName: 'Kashan Ali',
+        departmentName: 'ERP',
+        dateFormatted: '01-Dec-2026',
+        day: 'Tuesday',
+        workingHoursFormatted: '9:35',
+        lateMinutes: 0,
+        checkInStatus: 'On Time',
+        earlyCheckoutMinutes: 0,
+        overtimeMinutes: 60,
+        warningLetterIssued: false,
+        warningLetterStatus: 'Not Issued (Confirm)',
+        remarks: '',
+        notes: 'Client visit completed',
+      }),
+    );
+
+    const dec3 = res.data.records.find((r: any) => r.date === '2026-12-03');
+    expect(dec3).toEqual(
+      expect.objectContaining({
+        day: 'Thursday',
+        workingHoursFormatted: '7:29',
+        lateMinutes: 1,
+        checkInStatus: 'Late',
+        warningLetterIssued: false,
+        warningLetterStatus: 'Not Issued (Confirm)',
+        remarks: 'Late arrival - review warning policy',
+        notes: 'Traffic delay',
+      }),
+    );
+
+    const dec7 = res.data.records.find((r: any) => r.date === '2026-12-07');
+    expect(dec7).toEqual(
+      expect.objectContaining({
+        day: 'Monday',
+        workingHoursFormatted: '7:27',
+        lateMinutes: 2,
+        earlyCheckoutMinutes: 1,
+        checkInStatus: 'Late',
+        warningLetterIssued: true,
+        warningLetterStatus: 'Warning Letter Issued',
+        remarks: 'Late arrival - review warning policy',
+        notes: 'Informed manager',
+      }),
+    );
+  });
+
+  it('returns PDF download path and HRMS web portal URL for mobile app via getMyEmployeeJourneyReport', async () => {
+    prisma.employee.findFirst.mockResolvedValue({
+      id: employeeUuid,
+      userId,
+      employeeId: 'IVAR-0003',
+      employeeName: 'Kashan Ali',
+    });
+    prisma.employee.findMany.mockResolvedValue([
+      {
+        id: employeeUuid,
+        employeeId: 'IVAR-0003',
+        employeeName: 'Kashan Ali',
+        departmentId: null,
+        subDepartmentId: null,
+        workingHoursPolicyId: null,
+        joiningDate: new Date('2026-01-01T00:00:00.000Z'),
+      },
+    ]);
+
+    const res: any = await service.getMyEmployeeJourneyReport(
+      { userId },
+      { dateFrom: '2026-12-01', dateTo: '2026-12-15' },
+    );
+
+    expect(res.status).toBe(true);
+    expect(res.data.actions.pdfDownloadPath).toBe(
+      '/api/attendances/journey/my/pdf?dateFrom=2026-12-01&dateTo=2026-12-15',
+    );
+    expect(res.data.actions.webPortalUrl).toContain(
+      `/hr/attendance/view?employeeId=${employeeUuid}&fromDate=2026-12-01&toDate=2026-12-15`,
+    );
+  });
+
+  it('builds PDF HTML template with IVAR banner, Day & Notes columns, and yellow highlights', () => {
+    const exporter = new AttendanceJourneyExportService();
+    const html = exporter.buildHtmlReport({
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-07',
+      dateFromFormatted: '01-Dec-2026',
+      dateToFormatted: '07-Dec-2026',
+      summary: {
+        totalDays: 1,
+        employeeCount: 1,
+        present: 1,
+        absent: 0,
+        lateDays: 1,
+        earlyCheckouts: 1,
+        leaves: 0,
+        holidays: 0,
+        weeklyOffs: 0,
+        warningLettersIssued: 1,
+        totalWorkingMinutes: 447,
+        totalOvertimeMinutes: 0,
+      },
+      records: [
+        {
+          serialNo: 1,
+          id: 'att-dec-7',
+          employeeUuid,
+          employeeId: 'IVAR-0003',
+          employeeName: 'Kashan Ali',
+          departmentName: 'ERP',
+          date: '2026-12-07',
+          dateFormatted: '07-Dec-2026',
+          day: 'Monday',
+          checkInFormatted: '10:32 AM',
+          checkOutFormatted: '05:59 PM',
+          workingHours: 7.45,
+          workingMinutes: 447,
+          workingHoursFormatted: '7:27',
+          lateMinutes: 2,
+          checkInStatus: 'Late',
+          earlyCheckoutMinutes: 1,
+          overtimeMinutes: 0,
+          warningLetterIssued: true,
+          warningLetterStatus: 'Warning Letter Issued',
+          remarks: 'Late arrival - review warning policy',
+          notes: 'Informed manager',
+          status: 'late',
+        },
+      ],
+    });
+
+    expect(html).toContain('IVAR - EMPLOYEE ATTENDANCE JOURNEY');
+    expect(html).toContain('<th>Day</th>');
+    expect(html).toContain('<th>Notes</th>');
+    expect(html).toContain('<th>Warning Letter Status</th>');
+    expect(html).toContain('Monday');
+    expect(html).toContain('Informed manager');
+    expect(html).toContain('background-color:#ffff00; color:#dc2626; font-weight:700;');
+    expect(html).toContain('Warning Letter Issued');
   });
 });

@@ -40,7 +40,7 @@ export class AttendanceService {
     private prisma: PrismaService,
     private activityLogs: ActivityLogsService,
     private notifications: NotificationsService,
-  ) {}
+  ) { }
 
   async list(filters?: {
     employeeId?: string;
@@ -53,13 +53,13 @@ export class AttendanceService {
   }) {
     const employeeIds = filters?.employeeId
       ? filters.employeeId
-          .split(',')
-          .map((id) => id.trim())
-          .filter(Boolean)
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean)
       : [];
     const hasDepartmentFilter = Boolean(
       (filters?.departmentId && filters.departmentId !== 'all') ||
-        (filters?.subDepartmentId && filters.subDepartmentId !== 'all'),
+      (filters?.subDepartmentId && filters.subDepartmentId !== 'all'),
     );
 
     // If employee(s), allEmployees, or department filter and date range are provided, generate merged daily calendars
@@ -114,6 +114,20 @@ export class AttendanceService {
         ...new Set(employees.map((e) => e.subDepartmentId).filter(Boolean)),
       ] as string[];
 
+      const yearMonths: string[] = [];
+      const ymCursor = new Date(
+        Date.UTC(fromDate.getUTCFullYear(), fromDate.getUTCMonth(), 1),
+      );
+      const ymEnd = new Date(
+        Date.UTC(toDate.getUTCFullYear(), toDate.getUTCMonth(), 1),
+      );
+      while (ymCursor <= ymEnd) {
+        yearMonths.push(
+          `${ymCursor.getUTCFullYear()}-${String(ymCursor.getUTCMonth() + 1).padStart(2, '0')}`,
+        );
+        ymCursor.setUTCMonth(ymCursor.getUTCMonth() + 1);
+      }
+
       const [
         attendances,
         holidays,
@@ -121,6 +135,7 @@ export class AttendanceService {
         policyAssignments,
         departments,
         subDepartments,
+        attendanceWarnings,
       ] = await Promise.all([
         this.prisma.attendance.findMany({
           where: {
@@ -160,16 +175,34 @@ export class AttendanceService {
         }),
         deptIds.length > 0
           ? this.prisma.department.findMany({
-              where: { id: { in: deptIds } },
-              select: { id: true, name: true },
-            })
+            where: { id: { in: deptIds } },
+            select: { id: true, name: true },
+          })
           : Promise.resolve([] as Array<{ id: string; name: string }>),
         subDeptIds.length > 0
           ? this.prisma.subDepartment.findMany({
-              where: { id: { in: subDeptIds } },
-              select: { id: true, name: true },
-            })
+            where: { id: { in: subDeptIds } },
+            select: { id: true, name: true },
+          })
           : Promise.resolve([] as Array<{ id: string; name: string }>),
+        this.prisma.attendanceWarning?.findMany
+          ? this.prisma.attendanceWarning.findMany({
+              where: {
+                employeeId: { in: empIds },
+                yearMonth: { in: yearMonths },
+              },
+              select: {
+                id: true,
+                employeeId: true,
+                yearMonth: true,
+                warningType: true,
+                lateCount: true,
+                lateDates: true,
+                isRead: true,
+                issuedAt: true,
+              },
+            })
+          : Promise.resolve([] as Array<any>),
       ]);
 
       const policyIds = [
@@ -182,8 +215,8 @@ export class AttendanceService {
       const policies =
         policyIds.length > 0
           ? await this.prisma.workingHoursPolicy.findMany({
-              where: { id: { in: policyIds } },
-            })
+            where: { id: { in: policyIds } },
+          })
           : [];
 
       const policiesMap = new Map(policies.map((p) => [p.id, p]));
@@ -245,6 +278,163 @@ export class AttendanceService {
       const toUtcKey = (d: Date) =>
         `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 
+      const warningDatesByEmp = new Map<string, Set<string>>();
+      (attendanceWarnings || []).forEach((w: any) => {
+        const lateDates = Array.isArray(w.lateDates)
+          ? w.lateDates
+              .map((d: unknown) => String(d ?? '').slice(0, 10))
+              .filter(Boolean)
+          : [];
+        const triggerDateKey =
+          lateDates.length >= 3
+            ? lateDates[2]
+            : lateDates.length > 0
+              ? lateDates[lateDates.length - 1]
+              : w.issuedAt
+                ? toUtcKey(new Date(w.issuedAt))
+                : null;
+        if (!triggerDateKey) return;
+        const set = warningDatesByEmp.get(w.employeeId) || new Set<string>();
+        set.add(triggerDateKey);
+        warningDatesByEmp.set(w.employeeId, set);
+      });
+
+      const dayDisplayNames = [
+        'Sunday',
+        'Monday',
+        'Tuesday',
+        'Wednesday',
+        'Thursday',
+        'Friday',
+        'Saturday',
+      ];
+
+      const buildJourneyFields = (params: {
+        date: Date;
+        dateKey: string;
+        employeeUuid: string;
+        status: string;
+        checkIn: Date | string | null;
+        checkOut: Date | string | null;
+        workingHours: any;
+        overtimeHours: any;
+        lateMinutes: number | null | undefined;
+        earlyLeaveMinutes: number | null | undefined;
+        isHoliday: boolean;
+        holidayName: string | null;
+        isWeeklyOff: boolean;
+      }) => {
+        const rawStatus = (params.status || '').toLowerCase();
+        const lateMins = Math.max(0, Math.round(Number(params.lateMinutes ?? 0)));
+        const earlyMins = Math.max(
+          0,
+          Math.round(Number(params.earlyLeaveMinutes ?? 0)),
+        );
+        const otMins =
+          params.overtimeHours != null
+            ? Math.max(0, Math.round(Number(params.overtimeHours) * 60))
+            : 0;
+
+        let workingMins: number | null = null;
+        if (params.workingHours != null) {
+          workingMins = Math.max(
+            0,
+            Math.round(Number(params.workingHours) * 60),
+          );
+        } else if (params.checkIn && params.checkOut) {
+          const diffMs =
+            new Date(params.checkOut).getTime() -
+            new Date(params.checkIn).getTime();
+          if (Number.isFinite(diffMs) && diffMs >= 0) {
+            workingMins = Math.round(diffMs / 60000);
+          }
+        }
+
+        const workingHoursFormatted =
+          workingMins != null
+            ? `${Math.floor(workingMins / 60)}:${String(workingMins % 60).padStart(2, '0')}`
+            : '-';
+
+        let checkInStatus = 'On Time';
+        if (rawStatus === 'not-joined') {
+          checkInStatus = 'Not Joined';
+        } else if (rawStatus === 'absent') {
+          checkInStatus = 'Absent';
+        } else if (rawStatus === 'on-leave' || rawStatus === 'leave') {
+          checkInStatus = 'On Leave';
+        } else if (
+          rawStatus === 'holiday' &&
+          !params.checkIn &&
+          !params.checkOut
+        ) {
+          checkInStatus = params.holidayName
+            ? `Holiday (${params.holidayName})`
+            : 'Holiday';
+        } else if (
+          (rawStatus === 'weekend' || rawStatus === 'weekly-off') &&
+          !params.checkIn &&
+          !params.checkOut
+        ) {
+          checkInStatus = 'Weekly Off';
+        } else if (
+          (params.isHoliday || params.isWeeklyOff) &&
+          (params.checkIn || params.checkOut)
+        ) {
+          checkInStatus = `Overtime (${params.isHoliday ? 'Holiday' : 'Off Day'})`;
+        } else if (rawStatus === 'half-day' || rawStatus === 'halfday') {
+          checkInStatus = 'Half Day';
+        } else if (lateMins > 0 || rawStatus === 'late') {
+          checkInStatus = 'Late';
+        } else if (params.checkIn || rawStatus === 'present') {
+          checkInStatus = 'On Time';
+        } else if (params.status) {
+          checkInStatus = params.status;
+        }
+
+        const warningLetterIssued = Boolean(
+          warningDatesByEmp.get(params.employeeUuid)?.has(params.dateKey),
+        );
+        const warningLetterStatus =
+          rawStatus === 'not-joined'
+            ? '-'
+            : warningLetterIssued
+              ? 'Warning Letter Issued'
+              : 'Not Issued (Confirm)';
+
+        let remarks = '';
+        if (warningLetterIssued || lateMins > 0 || checkInStatus === 'Late') {
+          remarks = 'Late arrival - review warning policy';
+        } else if (rawStatus === 'not-joined') {
+          remarks = 'Not Joined';
+        } else if (rawStatus === 'absent') {
+          remarks = 'Absent';
+        } else if (rawStatus === 'on-leave' || rawStatus === 'leave') {
+          remarks = 'Approved Leave';
+        } else if (checkInStatus.startsWith('Holiday')) {
+          remarks = params.holidayName || 'Holiday';
+        } else if (checkInStatus === 'Weekly Off') {
+          remarks = 'Weekly Off';
+        } else if (checkInStatus === 'Half Day') {
+          remarks = 'Half Day';
+        } else if (checkInStatus.startsWith('Overtime')) {
+          remarks = checkInStatus;
+        }
+
+        return {
+          dateKey: params.dateKey,
+          dayOfWeek: dayDisplayNames[params.date.getUTCDay()] || '',
+          workingMinutes: workingMins,
+          workingHoursFormatted,
+          lateMinutes: lateMins,
+          earlyLeaveMinutes: earlyMins,
+          overtimeMinutes: otMins,
+          checkInStatus,
+          warningLetterIssued,
+          warningLetterStatus,
+          remarks,
+        };
+      };
+
       const mergedRecords: any[] = [];
 
       for (const employee of employees) {
@@ -301,10 +491,26 @@ export class AttendanceService {
           const isWeeklyOffDay = isDayOff(currentDate, policy);
 
           if (joiningDateKey && dateKey < joiningDateKey) {
+            const rowDate = new Date(currentDate);
+            const journeyFields = buildJourneyFields({
+              date: rowDate,
+              dateKey,
+              employeeUuid: employee.id,
+              status: 'not-joined',
+              checkIn: null,
+              checkOut: null,
+              workingHours: null,
+              overtimeHours: null,
+              lateMinutes: 0,
+              earlyLeaveMinutes: 0,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+            });
             mergedRecords.push({
               id: null,
               employeeId: employee.id,
-              date: new Date(currentDate),
+              date: rowDate,
               status: 'not-joined',
               isRemote: false,
               checkIn: null,
@@ -313,6 +519,7 @@ export class AttendanceService {
               isHoliday: Boolean(matchingHoliday),
               holidayName: matchingHoliday?.name || null,
               isWeeklyOff: isWeeklyOffDay,
+              ...journeyFields,
               employee: employeeInfo,
             });
             currentDate.setUTCDate(currentDate.getUTCDate() + 1);
@@ -322,11 +529,78 @@ export class AttendanceService {
           const existingAtt = attendanceMap.get(dateKey);
 
           if (existingAtt) {
-            mergedRecords.push({
-              ...existingAtt,
+            const rowDate = new Date(currentDate);
+            let resolvedWorkingHours = existingAtt.workingHours ?? null;
+            let resolvedOvertimeHours = existingAtt.overtimeHours ?? null;
+            let resolvedLateMinutes = existingAtt.lateMinutes ?? null;
+            let resolvedEarlyLeaveMinutes =
+              existingAtt.earlyLeaveMinutes ?? null;
+
+            if (
+              existingAtt.checkIn &&
+              existingAtt.checkOut &&
+              policy &&
+              (resolvedWorkingHours == null ||
+                resolvedLateMinutes == null ||
+                resolvedEarlyLeaveMinutes == null)
+            ) {
+              const fallbackMetrics = calculateAttendanceMetricsWithPolicy(
+                policy,
+                rowDate,
+                new Date(existingAtt.checkIn),
+                new Date(existingAtt.checkOut),
+                this.getAppTimezone(),
+              );
+              if (resolvedWorkingHours == null) {
+                resolvedWorkingHours = fallbackMetrics.workingHours;
+              }
+              if (resolvedOvertimeHours == null) {
+                resolvedOvertimeHours = fallbackMetrics.overtimeHours;
+              }
+              if (resolvedLateMinutes == null) {
+                resolvedLateMinutes = fallbackMetrics.lateMinutes;
+              }
+              if (resolvedEarlyLeaveMinutes == null) {
+                resolvedEarlyLeaveMinutes = fallbackMetrics.earlyLeaveMinutes;
+              }
+            } else if (
+              existingAtt.checkIn &&
+              !existingAtt.checkOut &&
+              policy &&
+              resolvedLateMinutes == null
+            ) {
+              const evaluated = this.evaluateCheckInPolicy(
+                policy,
+                rowDate,
+                new Date(existingAtt.checkIn),
+              );
+              resolvedLateMinutes = evaluated.lateMinutes;
+            }
+
+            const journeyFields = buildJourneyFields({
+              date: rowDate,
+              dateKey,
+              employeeUuid: employee.id,
+              status: existingAtt.status,
+              checkIn: existingAtt.checkIn || null,
+              checkOut: existingAtt.checkOut || null,
+              workingHours: resolvedWorkingHours,
+              overtimeHours: resolvedOvertimeHours,
+              lateMinutes: resolvedLateMinutes,
+              earlyLeaveMinutes: resolvedEarlyLeaveMinutes,
               isHoliday: Boolean(matchingHoliday),
               holidayName: matchingHoliday?.name || null,
               isWeeklyOff: isWeeklyOffDay,
+            });
+
+            mergedRecords.push({
+              ...existingAtt,
+              workingHours: resolvedWorkingHours,
+              overtimeHours: resolvedOvertimeHours,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+              ...journeyFields,
               employee: employeeInfo,
             });
           } else {
@@ -351,10 +625,27 @@ export class AttendanceService {
               virtualStatus = 'weekly-off';
             }
 
+            const rowDate = new Date(currentDate);
+            const journeyFields = buildJourneyFields({
+              date: rowDate,
+              dateKey,
+              employeeUuid: employee.id,
+              status: virtualStatus,
+              checkIn: null,
+              checkOut: null,
+              workingHours: null,
+              overtimeHours: null,
+              lateMinutes: 0,
+              earlyLeaveMinutes: 0,
+              isHoliday: Boolean(matchingHoliday),
+              holidayName: matchingHoliday?.name || null,
+              isWeeklyOff: isWeeklyOffDay,
+            });
+
             mergedRecords.push({
               id: null,
               employeeId: employee.id,
-              date: new Date(currentDate),
+              date: rowDate,
               status: virtualStatus,
               isRemote: false,
               checkIn: null,
@@ -363,6 +654,7 @@ export class AttendanceService {
               isHoliday: Boolean(matchingHoliday),
               holidayName: matchingHoliday?.name || null,
               isWeeklyOff: isWeeklyOffDay,
+              ...journeyFields,
               employee: employeeInfo,
             });
           }
@@ -1232,9 +1524,9 @@ export class AttendanceService {
     const a =
       Math.sin(dLat / 2) * Math.sin(dLat / 2) +
       Math.cos(this.toRadians(lat1)) *
-        Math.cos(this.toRadians(lat2)) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
+      Math.cos(this.toRadians(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return earthRadiusMeters * c;
   }
@@ -2488,7 +2780,7 @@ export class AttendanceService {
             if (isOnHolidayOrOff) {
               overtimeHours =
                 policy?.gazzetedOvertimeRate &&
-                Number(policy.gazzetedOvertimeRate) > 0
+                  Number(policy.gazzetedOvertimeRate) > 0
                   ? workingHours
                   : new Decimal(0);
               status = 'present'; // They worked on their off day
@@ -2536,8 +2828,8 @@ export class AttendanceService {
               longitude:
                 record.Longitude || record.longitude
                   ? new Decimal(
-                      parseFloat(record.Longitude || record.longitude),
-                    )
+                    parseFloat(record.Longitude || record.longitude),
+                  )
                   : null,
               workingHours: workingHours,
               overtimeHours: overtimeHours,
@@ -2565,8 +2857,8 @@ export class AttendanceService {
               longitude:
                 record.Longitude || record.longitude
                   ? new Decimal(
-                      parseFloat(record.Longitude || record.longitude),
-                    )
+                    parseFloat(record.Longitude || record.longitude),
+                  )
                   : null,
               workingHours: workingHours,
               overtimeHours: overtimeHours,
@@ -2927,7 +3219,7 @@ export class AttendanceService {
         const totalDays =
           Math.round(
             (endMidnight.getTime() - startMidnight.getTime()) /
-              (1000 * 60 * 60 * 24),
+            (1000 * 60 * 60 * 24),
           ) + 1;
         let scheduleDays = 0;
         let offDays = 0;
@@ -3578,9 +3870,9 @@ export class AttendanceService {
         (filters?.unreadOnly
           ? null
           : await this.prisma.attendanceWarning.findFirst({
-              where: { ...baseWhere, isRead: false },
-              orderBy: { issuedAt: 'desc' },
-            }));
+            where: { ...baseWhere, isRead: false },
+            orderBy: { issuedAt: 'desc' },
+          }));
 
       return {
         status: true,
@@ -3631,13 +3923,13 @@ export class AttendanceService {
       const updated = warning.isRead
         ? warning
         : await this.prisma.attendanceWarning.update({
-            where: { id: warning.id },
-            data: {
-              isRead: true,
-              readAt: new Date(),
-              readByUserId: userId || null,
-            },
-          });
+          where: { id: warning.id },
+          data: {
+            isRead: true,
+            readAt: new Date(),
+            readByUserId: userId || null,
+          },
+        });
 
       if (userId) {
         if (
@@ -3686,9 +3978,9 @@ export class AttendanceService {
     try {
       const employeeIdsFilter = filters?.employeeId
         ? filters.employeeId
-            .split(',')
-            .map((id) => id.trim())
-            .filter(Boolean)
+          .split(',')
+          .map((id) => id.trim())
+          .filter(Boolean)
         : [];
 
       const employeeWhere: any = {};
@@ -3791,6 +4083,376 @@ export class AttendanceService {
       return {
         status: false,
         message: error?.message || 'Failed to generate warning letters report',
+      };
+    }
+  }
+
+  private resolveJourneyDateRange(filters?: {
+    dateFrom?: Date | string;
+    dateTo?: Date | string;
+    yearMonth?: string;
+  }): { dateFrom: Date; dateTo: Date; dateFromStr: string; dateToStr: string } {
+    const parseYmdUtc = (input: Date | string): Date | null => {
+      if (input instanceof Date) {
+        if (Number.isNaN(input.getTime())) return null;
+        return new Date(
+          Date.UTC(input.getUTCFullYear(), input.getUTCMonth(), input.getUTCDate()),
+        );
+      }
+      const trimmed = String(input).trim();
+      const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+      if (ymdMatch) {
+        return new Date(
+          Date.UTC(
+            Number(ymdMatch[1]),
+            Number(ymdMatch[2]) - 1,
+            Number(ymdMatch[3]),
+          ),
+        );
+      }
+      const parsed = new Date(trimmed);
+      if (Number.isNaN(parsed.getTime())) return null;
+      return new Date(
+        Date.UTC(
+          parsed.getUTCFullYear(),
+          parsed.getUTCMonth(),
+          parsed.getUTCDate(),
+        ),
+      );
+    };
+
+    const toYmd = (d: Date) =>
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+
+    if (filters?.yearMonth && /^\d{4}-\d{2}$/.test(filters.yearMonth.trim())) {
+      const [y, m] = filters.yearMonth.trim().split('-').map(Number);
+      const from = new Date(Date.UTC(y, m - 1, 1, 0, 0, 0, 0));
+      const to = new Date(Date.UTC(y, m, 0, 23, 59, 59, 999));
+      return {
+        dateFrom: from,
+        dateTo: to,
+        dateFromStr: toYmd(from),
+        dateToStr: toYmd(to),
+      };
+    }
+
+    const parsedFrom = filters?.dateFrom ? parseYmdUtc(filters.dateFrom) : null;
+    const parsedTo = filters?.dateTo ? parseYmdUtc(filters.dateTo) : null;
+
+    if (parsedFrom && parsedTo) {
+      parsedFrom.setUTCHours(0, 0, 0, 0);
+      parsedTo.setUTCHours(23, 59, 59, 999);
+      return {
+        dateFrom: parsedFrom,
+        dateTo: parsedTo,
+        dateFromStr: toYmd(parsedFrom),
+        dateToStr: toYmd(parsedTo),
+      };
+    }
+
+    const todayStr = new Intl.DateTimeFormat('en-CA', {
+      timeZone: this.getAppTimezone(),
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+    const [curYear, curMonth] = todayStr.split('-').map(Number);
+    const defaultFrom =
+      parsedFrom || new Date(Date.UTC(curYear, curMonth - 1, 1, 0, 0, 0, 0));
+    const defaultTo =
+      parsedTo || new Date(Date.UTC(curYear, curMonth, 0, 23, 59, 59, 999));
+    defaultFrom.setUTCHours(0, 0, 0, 0);
+    defaultTo.setUTCHours(23, 59, 59, 999);
+
+    return {
+      dateFrom: defaultFrom,
+      dateTo: defaultTo,
+      dateFromStr: toYmd(defaultFrom),
+      dateToStr: toYmd(defaultTo),
+    };
+  }
+
+  private getHrPortalBaseUrl(): string {
+    if (process.env.HR_PORTAL_URL) {
+      return process.env.HR_PORTAL_URL.replace(/\/+$/, '');
+    }
+    if (process.env.BASE_DOMAIN) {
+      return `https://hr.${process.env.BASE_DOMAIN.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`;
+    }
+    const frontendUrls = (process.env.FRONTEND_URL || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const hrUrl = frontendUrls.find((u) => /\/\/hr\./i.test(u));
+    if (hrUrl) return hrUrl.replace(/\/+$/, '');
+    return 'http://hr.localtest.me:3002';
+  }
+
+  private formatJourneyDateLabel(date: Date): string {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    const dd = String(date.getUTCDate()).padStart(2, '0');
+    const mmm = months[date.getUTCMonth()] || '';
+    const yyyy = date.getUTCFullYear();
+    return `${dd}-${mmm}-${yyyy}`;
+  }
+
+  private formatJourneyTime(value: Date | string | null | undefined): string {
+    if (!value) return '-';
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return '-';
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone: this.getAppTimezone(),
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d);
+  }
+
+  /**
+   * Employee Journey Report / Daily Attendance Report (HR / Web & PDF shared builder)
+   */
+  async getEmployeeJourneyReport(filters?: {
+    employeeId?: string;
+    departmentId?: string;
+    subDepartmentId?: string;
+    allEmployees?: boolean;
+    dateFrom?: Date | string;
+    dateTo?: Date | string;
+    yearMonth?: string;
+    status?: string;
+  }) {
+    try {
+      const range = this.resolveJourneyDateRange(filters);
+      const listRes = await this.list({
+        employeeId: filters?.employeeId,
+        departmentId: filters?.departmentId,
+        subDepartmentId: filters?.subDepartmentId,
+        allEmployees: filters?.allEmployees,
+        dateFrom: range.dateFrom,
+        dateTo: range.dateTo,
+        status: filters?.status,
+      });
+
+      if (!listRes.status) {
+        return listRes;
+      }
+
+      const rawRecords = [...(listRes.data || [])].sort((a: any, b: any) => {
+        const nameCmp = (a.employee?.employeeName || '').localeCompare(
+          b.employee?.employeeName || '',
+        );
+        if (nameCmp !== 0) return nameCmp;
+        const codeCmp = (a.employee?.employeeId || '').localeCompare(
+          b.employee?.employeeId || '',
+        );
+        if (codeCmp !== 0) return codeCmp;
+        return new Date(a.date).getTime() - new Date(b.date).getTime();
+      });
+
+      const records = rawRecords.map((r: any, idx: number) => {
+        const d = new Date(r.date);
+        const dateKey =
+          r.dateKey ||
+          `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
+        const dayOfWeek =
+          r.dayOfWeek ||
+          [
+            'Sunday',
+            'Monday',
+            'Tuesday',
+            'Wednesday',
+            'Thursday',
+            'Friday',
+            'Saturday',
+          ][d.getUTCDay()];
+        const lateMinutes = Number(r.lateMinutes ?? 0);
+        const earlyCheckoutMinutes = Number(r.earlyLeaveMinutes ?? 0);
+        const overtimeMinutes = Number(
+          r.overtimeMinutes ??
+            (r.overtimeHours != null
+              ? Math.round(Number(r.overtimeHours) * 60)
+              : 0),
+        );
+        const workingMinutes =
+          r.workingMinutes != null
+            ? Number(r.workingMinutes)
+            : r.workingHours != null
+              ? Math.round(Number(r.workingHours) * 60)
+              : null;
+        const workingHoursFormatted =
+          r.workingHoursFormatted ||
+          (workingMinutes != null
+            ? `${Math.floor(workingMinutes / 60)}:${String(workingMinutes % 60).padStart(2, '0')}`
+            : '-');
+
+        return {
+          serialNo: idx + 1,
+          id: r.id || null,
+          employeeUuid: r.employee?.id || r.employeeId,
+          employeeId: r.employee?.employeeId || '-',
+          employeeName: r.employee?.employeeName || 'Unknown Employee',
+          departmentName: r.employee?.departmentName || '-',
+          subDepartmentName: r.employee?.subDepartmentName || null,
+          date: dateKey,
+          dateFormatted: this.formatJourneyDateLabel(d),
+          day: dayOfWeek,
+          checkIn: r.checkIn || null,
+          checkInFormatted: this.formatJourneyTime(r.checkIn),
+          checkOut: r.checkOut || null,
+          checkOutFormatted: this.formatJourneyTime(r.checkOut),
+          workingHours:
+            r.workingHours != null ? Number(r.workingHours) : null,
+          workingMinutes,
+          workingHoursFormatted,
+          lateMinutes,
+          checkInStatus: r.checkInStatus || r.status || '-',
+          earlyCheckoutMinutes,
+          overtimeMinutes,
+          warningLetterIssued: Boolean(r.warningLetterIssued),
+          warningLetterStatus: r.warningLetterStatus || 'Not Issued (Confirm)',
+          remarks: r.remarks ?? '',
+          notes: r.notes || null,
+          status: r.status,
+          isHoliday: Boolean(r.isHoliday),
+          holidayName: r.holidayName || null,
+          isWeeklyOff: Boolean(r.isWeeklyOff),
+        };
+      });
+
+      const summary = {
+        totalDays: records.length,
+        employeeCount: new Set(records.map((r) => r.employeeUuid)).size,
+        present: records.filter((r) =>
+          ['present', 'late', 'half-day', 'halfday'].includes(
+            (r.status || '').toLowerCase(),
+          ),
+        ).length,
+        absent: records.filter(
+          (r) => (r.status || '').toLowerCase() === 'absent',
+        ).length,
+        lateDays: records.filter(
+          (r) => r.lateMinutes > 0 || r.checkInStatus === 'Late',
+        ).length,
+        earlyCheckouts: records.filter((r) => r.earlyCheckoutMinutes > 0)
+          .length,
+        leaves: records.filter((r) =>
+          ['leave', 'on-leave'].includes((r.status || '').toLowerCase()),
+        ).length,
+        holidays: records.filter(
+          (r) => (r.status || '').toLowerCase() === 'holiday',
+        ).length,
+        weeklyOffs: records.filter((r) =>
+          ['weekly-off', 'weekend'].includes((r.status || '').toLowerCase()),
+        ).length,
+        warningLettersIssued: records.filter((r) => r.warningLetterIssued)
+          .length,
+        totalWorkingMinutes: records.reduce(
+          (acc, r) => acc + (r.workingMinutes || 0),
+          0,
+        ),
+        totalOvertimeMinutes: records.reduce(
+          (acc, r) => acc + (r.overtimeMinutes || 0),
+          0,
+        ),
+      };
+
+      return {
+        status: true,
+        data: {
+          dateFrom: range.dateFromStr,
+          dateTo: range.dateToStr,
+          dateFromFormatted: this.formatJourneyDateLabel(range.dateFrom),
+          dateToFormatted: this.formatJourneyDateLabel(range.dateTo),
+          summary,
+          records,
+        },
+      };
+    } catch (error: any) {
+      return {
+        status: false,
+        message:
+          error?.message || 'Failed to generate employee journey report',
+      };
+    }
+  }
+
+  /**
+   * Mobile App / Self-Service API: Employee Journey Report for current user,
+   * returning report data plus PDF download path and HRMS Web Portal redirect URL.
+   */
+  async getMyEmployeeJourneyReport(
+    user: { userId?: string; id?: string; employeeId?: string },
+    filters?: {
+      dateFrom?: Date | string;
+      dateTo?: Date | string;
+      yearMonth?: string;
+    },
+  ) {
+    try {
+      const employee = await this.resolveEmployeeForUser(user);
+      if (!employee) {
+        return {
+          status: false,
+          message: 'Employee profile not linked to current user',
+        };
+      }
+
+      const range = this.resolveJourneyDateRange(filters);
+      const reportRes = await this.getEmployeeJourneyReport({
+        employeeId: employee.id,
+        dateFrom: range.dateFrom,
+        dateTo: range.dateTo,
+      });
+
+      if (!reportRes.status || !(reportRes as any).data) {
+        return reportRes;
+      }
+
+      const data = (reportRes as any).data;
+      const hrBase = this.getHrPortalBaseUrl();
+      const portalParams = new URLSearchParams({
+        employeeId: employee.id,
+        fromDate: range.dateFromStr,
+        toDate: range.dateToStr,
+      });
+      const pdfParams = new URLSearchParams({
+        dateFrom: range.dateFromStr,
+        dateTo: range.dateToStr,
+      });
+
+      return {
+        status: true,
+        data: {
+          employee: {
+            id: employee.id,
+            employeeId: employee.employeeId,
+            employeeName: employee.employeeName,
+          },
+          ...data,
+          actions: {
+            pdfDownloadPath: `/api/attendances/journey/my/pdf?${pdfParams.toString()}`,
+            webPortalUrl: `${hrBase}/hr/attendance/view?${portalParams.toString()}`,
+          },
+        },
+      };
+    } catch (error: any) {
+      return {
+        status: false,
+        message:
+          error?.message || 'Failed to fetch employee journey report',
       };
     }
   }

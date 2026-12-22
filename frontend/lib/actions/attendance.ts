@@ -18,6 +18,15 @@ export interface Attendance {
   earlyLeaveMinutes?: number | null;
   breakDuration?: number | null;
   notes?: string | null;
+  dateKey?: string;
+  dayOfWeek?: string;
+  workingMinutes?: number | null;
+  workingHoursFormatted?: string;
+  overtimeMinutes?: number;
+  checkInStatus?: string;
+  warningLetterIssued?: boolean;
+  warningLetterStatus?: string;
+  remarks?: string;
   createdAt: string;
   updatedAt: string;
   isHoliday?: boolean;
@@ -51,13 +60,13 @@ export async function getAttendances(filters?: {
     if (filters?.subDepartmentId) params.append('subDepartmentId', filters.subDepartmentId);
     if (filters?.allEmployees) params.append('allEmployees', 'true');
     if (filters?.dateFrom) {
-      const date = filters.dateFrom instanceof Date 
+      const date = filters.dateFrom instanceof Date
         ? `${filters.dateFrom.getFullYear()}-${String(filters.dateFrom.getMonth() + 1).padStart(2, '0')}-${String(filters.dateFrom.getDate()).padStart(2, '0')}`
         : filters.dateFrom;
       params.append('dateFrom', date);
     }
     if (filters?.dateTo) {
-      const date = filters.dateTo instanceof Date 
+      const date = filters.dateTo instanceof Date
         ? `${filters.dateTo.getFullYear()}-${String(filters.dateTo.getMonth() + 1).padStart(2, '0')}-${String(filters.dateTo.getDate()).padStart(2, '0')}`
         : filters.dateTo;
       params.append('dateTo', date);
@@ -113,7 +122,7 @@ export async function createAttendance(data: {
     // Convert dates to ISO strings
     const payload: any = {
       employeeId: data.employeeId,
-      date: data.date instanceof Date 
+      date: data.date instanceof Date
         ? `${data.date.getFullYear()}-${String(data.date.getMonth() + 1).padStart(2, '0')}-${String(data.date.getDate()).padStart(2, '0')}`
         : data.date,
     };
@@ -166,10 +175,10 @@ export async function createAttendanceForDateRange(data: {
   try {
     const payload: any = {
       employeeId: data.employeeId,
-      fromDate: data.fromDate instanceof Date 
+      fromDate: data.fromDate instanceof Date
         ? `${data.fromDate.getFullYear()}-${String(data.fromDate.getMonth() + 1).padStart(2, '0')}-${String(data.fromDate.getDate()).padStart(2, '0')}`
         : data.fromDate,
-      toDate: data.toDate instanceof Date 
+      toDate: data.toDate instanceof Date
         ? `${data.toDate.getFullYear()}-${String(data.toDate.getMonth() + 1).padStart(2, '0')}-${String(data.toDate.getDate()).padStart(2, '0')}`
         : data.toDate,
     };
@@ -343,13 +352,13 @@ export async function getAttendanceProgressSummary(filters?: {
     if (filters?.departmentId) params.append('departmentId', filters.departmentId);
     if (filters?.subDepartmentId) params.append('subDepartmentId', filters.subDepartmentId);
     if (filters?.dateFrom) {
-      const date = filters.dateFrom instanceof Date 
+      const date = filters.dateFrom instanceof Date
         ? `${filters.dateFrom.getFullYear()}-${String(filters.dateFrom.getMonth() + 1).padStart(2, '0')}-${String(filters.dateFrom.getDate()).padStart(2, '0')}`
         : filters.dateFrom;
       params.append('dateFrom', date);
     }
     if (filters?.dateTo) {
-      const date = filters.dateTo instanceof Date 
+      const date = filters.dateTo instanceof Date
         ? `${filters.dateTo.getFullYear()}-${String(filters.dateTo.getMonth() + 1).padStart(2, '0')}-${String(filters.dateTo.getDate()).padStart(2, '0')}`
         : filters.dateTo;
       params.append('dateTo', date);
