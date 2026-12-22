@@ -183,6 +183,8 @@ export function Autocomplete({
         className={cn("w-[var(--radix-popover-trigger-width)] min-w-[280px] p-0 z-[100]", popoverClassName)}
         align="start"
         sideOffset={4}
+        onWheel={(e) => e.stopPropagation()}
+        onTouchMove={(e) => e.stopPropagation()}
       >
         <Command className="rounded-lg">
           <CommandInput
