@@ -24,6 +24,7 @@ export interface EmployeeJourneyRecord {
   earlyCheckoutMinutes: number;
   overtimeMinutes: number;
   warningLetterIssued: boolean;
+  warningLetterAcknowledged?: boolean;
   warningLetterStatus: string;
   remarks: string;
   notes?: string | null;
@@ -97,7 +98,9 @@ export class AttendanceJourneyExportService {
                 ? 'background-color:#ffff00; color:#dc2626; font-weight:700;'
                 : '';
             const warningHighlight = r.warningLetterIssued
-              ? 'background-color:#ffff00; color:#dc2626; font-weight:700;'
+              ? r.warningLetterAcknowledged
+                ? 'background-color:#dcfce7; color:#166534; font-weight:700;'
+                : 'background-color:#ffff00; color:#dc2626; font-weight:700;'
               : '';
 
             const statusLower = (r.status || '').toLowerCase();

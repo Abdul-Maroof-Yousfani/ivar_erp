@@ -76,6 +76,7 @@ interface DailyAttendanceRecord {
   earlyCheckoutMinutes: number;
   checkInStatus: string;
   warningLetterIssued: boolean;
+  warningLetterAcknowledged: boolean;
   warningLetterStatus: string;
   remarks: string;
   isHoliday: boolean;
@@ -446,17 +447,22 @@ function ViewEmployeeAttendanceDetailPage() {
 
       const checkInStatus = record.checkInStatus || fallbackCheckInStatus;
       const warningLetterIssued = Boolean(record.warningLetterIssued);
+      const warningLetterAcknowledged = Boolean(record.warningLetterAcknowledged);
       const warningLetterStatus =
         record.warningLetterStatus ||
         (status === "not-joined"
           ? "-"
           : warningLetterIssued
-            ? "Warning Letter Issued"
+            ? warningLetterAcknowledged
+              ? "Warning Letter Issued (Acknowledged)"
+              : "Warning Letter Issued (Unread)"
             : "Not Issued (Confirm)");
 
       let fallbackRemarks = "";
-      if (warningLetterIssued || lateMinutes > 0 || checkInStatus === "Late") {
+      if (warningLetterIssued) {
         fallbackRemarks = "Late arrival - review warning policy";
+      } else if (lateMinutes > 0 || checkInStatus === "Late") {
+        fallbackRemarks = "Late arrival";
       } else if (status === "not-joined") {
         fallbackRemarks = "Not Joined";
       } else if (status === "absent") {
@@ -497,6 +503,7 @@ function ViewEmployeeAttendanceDetailPage() {
         earlyCheckoutMinutes,
         checkInStatus,
         warningLetterIssued,
+        warningLetterAcknowledged,
         warningLetterStatus,
         remarks,
         isHoliday,
@@ -1397,7 +1404,9 @@ function ViewEmployeeAttendanceDetailPage() {
                   className={cn(
                     "p-2 px-3 text-center whitespace-nowrap border-r",
                     record.warningLetterIssued &&
-                      "bg-yellow-200 text-red-700 font-bold dark:bg-yellow-500/30 dark:text-red-300",
+                      (record.warningLetterAcknowledged
+                        ? "bg-emerald-100 text-emerald-800 font-semibold dark:bg-emerald-900/30 dark:text-emerald-300"
+                        : "bg-yellow-200 text-red-700 font-bold dark:bg-yellow-500/30 dark:text-red-300"),
                   )}
                 >
                   {record.warningLetterStatus}

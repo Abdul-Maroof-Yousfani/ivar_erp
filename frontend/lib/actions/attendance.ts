@@ -25,6 +25,9 @@ export interface Attendance {
   overtimeMinutes?: number;
   checkInStatus?: string;
   warningLetterIssued?: boolean;
+  warningLetterAcknowledged?: boolean;
+  warningLetterId?: string | null;
+  warningLetterReadAt?: string | null;
   warningLetterStatus?: string;
   remarks?: string;
   createdAt: string;

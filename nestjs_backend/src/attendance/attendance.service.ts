@@ -187,10 +187,10 @@ export class AttendanceService {
           : Promise.resolve([] as Array<{ id: string; name: string }>),
         this.prisma.attendanceWarning?.findMany
           ? this.prisma.attendanceWarning.findMany({
-              where: {
-                employeeId: { in: empIds },
-                yearMonth: { in: yearMonths },
-              },
+            where: {
+              employeeId: { in: empIds },
+              yearMonth: { in: yearMonths },
+            },
               select: {
                 id: true,
                 employeeId: true,
@@ -199,9 +199,10 @@ export class AttendanceService {
                 lateCount: true,
                 lateDates: true,
                 isRead: true,
+                readAt: true,
                 issuedAt: true,
               },
-            })
+          })
           : Promise.resolve([] as Array<any>),
       ]);
 
@@ -278,7 +279,16 @@ export class AttendanceService {
       const toUtcKey = (d: Date) =>
         `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 
-      const warningDatesByEmp = new Map<string, Set<string>>();
+      const warningMetaByEmpDate = new Map<
+        string,
+        {
+          id: string;
+          isRead: boolean;
+          readAt: Date | null;
+          issuedAt: Date | null;
+          warningType: string | null;
+        }
+      >();
       (attendanceWarnings || []).forEach((w: any) => {
         const lateDates = Array.isArray(w.lateDates)
           ? w.lateDates
@@ -294,9 +304,13 @@ export class AttendanceService {
                 ? toUtcKey(new Date(w.issuedAt))
                 : null;
         if (!triggerDateKey) return;
-        const set = warningDatesByEmp.get(w.employeeId) || new Set<string>();
-        set.add(triggerDateKey);
-        warningDatesByEmp.set(w.employeeId, set);
+        warningMetaByEmpDate.set(`${w.employeeId}_${triggerDateKey}`, {
+          id: w.id,
+          isRead: Boolean(w.isRead),
+          readAt: w.readAt || null,
+          issuedAt: w.issuedAt || null,
+          warningType: w.warningType || null,
+        });
       });
 
       const dayDisplayNames = [
@@ -391,19 +405,25 @@ export class AttendanceService {
           checkInStatus = params.status;
         }
 
-        const warningLetterIssued = Boolean(
-          warningDatesByEmp.get(params.employeeUuid)?.has(params.dateKey),
+        const warningMeta = warningMetaByEmpDate.get(
+          `${params.employeeUuid}_${params.dateKey}`,
         );
+        const warningLetterIssued = Boolean(warningMeta);
+        const warningLetterAcknowledged = Boolean(warningMeta?.isRead);
         const warningLetterStatus =
           rawStatus === 'not-joined'
             ? '-'
             : warningLetterIssued
-              ? 'Warning Letter Issued'
+              ? warningLetterAcknowledged
+                ? 'Warning Letter Issued (Acknowledged)'
+                : 'Warning Letter Issued (Unread)'
               : 'Not Issued (Confirm)';
 
         let remarks = '';
-        if (warningLetterIssued || lateMins > 0 || checkInStatus === 'Late') {
+        if (warningLetterIssued) {
           remarks = 'Late arrival - review warning policy';
+        } else if (lateMins > 0 || checkInStatus === 'Late') {
+          remarks = 'Late arrival';
         } else if (rawStatus === 'not-joined') {
           remarks = 'Not Joined';
         } else if (rawStatus === 'absent') {
@@ -430,6 +450,9 @@ export class AttendanceService {
           overtimeMinutes: otMins,
           checkInStatus,
           warningLetterIssued,
+          warningLetterAcknowledged,
+          warningLetterId: warningMeta?.id || null,
+          warningLetterReadAt: warningMeta?.readAt || null,
           warningLetterStatus,
           remarks,
         };
@@ -4282,9 +4305,9 @@ export class AttendanceService {
         const earlyCheckoutMinutes = Number(r.earlyLeaveMinutes ?? 0);
         const overtimeMinutes = Number(
           r.overtimeMinutes ??
-            (r.overtimeHours != null
-              ? Math.round(Number(r.overtimeHours) * 60)
-              : 0),
+          (r.overtimeHours != null
+            ? Math.round(Number(r.overtimeHours) * 60)
+            : 0),
         );
         const workingMinutes =
           r.workingMinutes != null
@@ -4322,6 +4345,9 @@ export class AttendanceService {
           earlyCheckoutMinutes,
           overtimeMinutes,
           warningLetterIssued: Boolean(r.warningLetterIssued),
+          warningLetterAcknowledged: Boolean(r.warningLetterAcknowledged),
+          warningLetterId: r.warningLetterId || null,
+          warningLetterReadAt: r.warningLetterReadAt || null,
           warningLetterStatus: r.warningLetterStatus || 'Not Issued (Confirm)',
           remarks: r.remarks ?? '',
           notes: r.notes || null,
