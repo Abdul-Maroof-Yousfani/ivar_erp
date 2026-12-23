@@ -602,6 +602,208 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
     );
     expect(service.update).not.toHaveBeenCalled();
   });
+
+  it('links post-midnight checkOut at 12:30 AM PKT to previous day open check-in', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      // 2026-12-10 19:30:00 UTC === 2026-12-11 00:30:00 Asia/Karachi (+05:00)
+      const serverNow = new Date('2026-12-10T19:30:00.000Z');
+      const prevCheckIn = new Date('2026-12-10T10:00:00.000Z'); // 15:00 PKT on Dec 10
+      jest.setSystemTime(serverNow);
+
+      prisma.attendance.findUnique
+        .mockResolvedValueOnce(null) // 2026-12-11 has no record
+        .mockResolvedValueOnce({
+          id: 'att-prev',
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+          checkIn: prevCheckIn,
+          checkOut: null,
+          location: null,
+          notes: null,
+        });
+
+      const res = await service.checkOut(
+        { employeeId: employeeUuid },
+        { userId: 'user-1' },
+      );
+
+      expect(res.status).toBe(true);
+      expect(prisma.attendance.findUnique).toHaveBeenNthCalledWith(1, {
+        where: {
+          employeeId_date: {
+            employeeId: employeeUuid,
+            date: new Date('2026-12-11T00:00:00.000Z'),
+          },
+        },
+      });
+      expect(prisma.attendance.findUnique).toHaveBeenNthCalledWith(2, {
+        where: {
+          employeeId_date: {
+            employeeId: employeeUuid,
+            date: new Date('2026-12-10T00:00:00.000Z'),
+          },
+        },
+      });
+      expect(service.update).toHaveBeenCalledWith(
+        'att-prev',
+        expect.objectContaining({
+          checkIn: prevCheckIn,
+          checkOut: serverNow,
+        }),
+        { userId: 'user-1' },
+      );
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
+
+  it('links post-midnight checkOut at 04:30 AM PKT inclusive to previous day open check-in', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      // 2026-12-10 23:30:00 UTC === 2026-12-11 04:30:00 Asia/Karachi (+05:00)
+      const serverNow = new Date('2026-12-10T23:30:00.000Z');
+      const prevCheckIn = new Date('2026-12-10T10:00:00.000Z');
+      jest.setSystemTime(serverNow);
+
+      prisma.attendance.findUnique
+        .mockResolvedValueOnce({
+          id: 'att-today-empty',
+          employeeId: employeeUuid,
+          date: new Date('2026-12-11T00:00:00.000Z'),
+          checkIn: null,
+          checkOut: null,
+        })
+        .mockResolvedValueOnce({
+          id: 'att-prev',
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+          checkIn: prevCheckIn,
+          checkOut: null,
+          location: null,
+          notes: null,
+        });
+
+      const res = await service.checkOut(
+        { employeeId: employeeUuid },
+        { userId: 'user-1' },
+      );
+
+      expect(res.status).toBe(true);
+      expect(service.update).toHaveBeenCalledWith(
+        'att-prev',
+        expect.objectContaining({
+          checkIn: prevCheckIn,
+          checkOut: serverNow,
+        }),
+        { userId: 'user-1' },
+      );
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
+
+  it('rejects post-midnight checkOut after 04:30 AM PKT (04:31 AM) when today has no check-in', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      // 2026-12-10 23:31:00 UTC === 2026-12-11 04:31:00 Asia/Karachi (+05:00)
+      const serverNow = new Date('2026-12-10T23:31:00.000Z');
+      jest.setSystemTime(serverNow);
+
+      prisma.attendance.findUnique.mockResolvedValueOnce(null);
+
+      const res = await service.checkOut(
+        { employeeId: employeeUuid },
+        { userId: 'user-1' },
+      );
+
+      expect(res.status).toBe(false);
+      expect(res.message).toBe(
+        'Check-in record not found for today. Please check in first.',
+      );
+      expect(prisma.attendance.findUnique).toHaveBeenCalledTimes(1);
+      expect(service.update).not.toHaveBeenCalled();
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
+
+  it('does not overwrite yesterday completed daytime check-out during post-midnight window', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      // 2026-12-10 20:00:00 UTC === 2026-12-11 01:00:00 Asia/Karachi (+05:00)
+      const serverNow = new Date('2026-12-10T20:00:00.000Z');
+      jest.setSystemTime(serverNow);
+
+      prisma.attendance.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'att-prev-closed',
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+          checkIn: new Date('2026-12-10T04:00:00.000Z'), // 09:00 PKT Dec 10
+          checkOut: new Date('2026-12-10T12:00:00.000Z'), // 17:00 PKT Dec 10
+        });
+
+      const res = await service.checkOut(
+        { employeeId: employeeUuid },
+        { userId: 'user-1' },
+      );
+
+      expect(res.status).toBe(false);
+      expect(res.message).toBe(
+        'Check-in record not found for today. Please check in first.',
+      );
+      expect(service.update).not.toHaveBeenCalled();
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
+
+  it('allows updating a post-midnight check-out recorded earlier in the same post-midnight window', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      // 2026-12-10 20:15:00 UTC === 2026-12-11 01:15:00 Asia/Karachi (+05:00)
+      const serverNow = new Date('2026-12-10T20:15:00.000Z');
+      const prevCheckIn = new Date('2026-12-10T10:00:00.000Z'); // 15:00 PKT Dec 10
+      const firstPostMidnightOut = new Date('2026-12-10T19:30:00.000Z'); // 00:30 PKT Dec 11
+      jest.setSystemTime(serverNow);
+
+      prisma.attendance.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'att-prev-post-midnight',
+          employeeId: employeeUuid,
+          date: new Date('2026-12-10T00:00:00.000Z'),
+          checkIn: prevCheckIn,
+          checkOut: firstPostMidnightOut,
+          location: null,
+          notes: null,
+        });
+
+      const res = await service.checkOut(
+        { employeeId: employeeUuid },
+        { userId: 'user-1' },
+      );
+
+      expect(res.status).toBe(true);
+      expect(service.update).toHaveBeenCalledWith(
+        'att-prev-post-midnight',
+        expect.objectContaining({
+          checkIn: prevCheckIn,
+          checkOut: serverNow,
+        }),
+        { userId: 'user-1' },
+      );
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
 });
 
 describe('AttendanceService - 2-Late Warning Letter, Mobile APIs & HR Report', () => {

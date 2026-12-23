@@ -18,6 +18,7 @@ import {
     evaluateCheckInAgainstPolicy,
     findHolidayForUtcDate,
     isWeeklyOffForPolicy,
+    resolvePostMidnightCheckOut,
 } from '../../common/utils/attendance-policy.util';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -520,7 +521,11 @@ export class AttendanceUploadProcessor {
                 if (!parsedCheckOut) {
                     throw new Error(`Invalid Check Out time format: ${rawCheckOut}`);
                 }
-                const checkOut = parsedCheckOut.date;
+                const checkOut = resolvePostMidnightCheckOut(
+                    checkIn,
+                    parsedCheckOut.date,
+                    ctx.timeZone,
+                );
 
                 const notes = normalizeAttendanceCell(getAttendanceField(data, ['notes', 'Notes']));
                 const location = normalizeAttendanceCell(getAttendanceField(data, ['location', 'Location']));

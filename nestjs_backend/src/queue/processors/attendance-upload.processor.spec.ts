@@ -267,5 +267,101 @@ describe('Attendance Bulk Upload (Parser, Validator, Timezone & Calculations)', 
       const thirdCall = upsertMock.mock.calls[2][0].create;
       expect(thirdCall.status).toBe('half-day');
     });
+
+    it('resolves time-only post-midnight check-outs up to 04:30 AM onto the next day for check-in day calculations', async () => {
+      const csvParser = new CsvParserService();
+      const validator = new AttendanceValidatorService();
+      const eventsService: any = { emit: jest.fn() };
+      const processor = new AttendanceUploadProcessor(csvParser, validator, eventsService);
+
+      const policy = {
+        id: 'pol-night',
+        startWorkingHours: '15:00',
+        endWorkingHours: '00:00',
+        lateStartTime: '15:15',
+        halfDayStartTime: '19:00',
+        startBreakTime: null,
+        endBreakTime: null,
+        otStartsAt: '00:00',
+        overtimeRate: 1.5,
+        gazzetedOvertimeRate: 0,
+        dayOverrides: null,
+      };
+
+      const upsertMock = jest.fn().mockResolvedValue({});
+      const prismaMock: any = {
+        attendance: { upsert: upsertMock },
+      };
+
+      const ctx: any = {
+        employeeByCodeMap: new Map([
+          [
+            'IVAR-0001',
+            {
+              id: 'emp-uuid-1',
+              employeeId: 'IVAR-0001',
+              joiningDate: new Date('2026-01-01T00:00:00Z'),
+              workingHoursPolicyId: 'pol-night',
+            },
+          ],
+        ]),
+        activeHolidays: [],
+        policyMap: new Map([['pol-night', policy]]),
+        assignmentsByEmpMap: new Map(),
+        timeZone: 'Asia/Karachi',
+        userId: 'user-1',
+      };
+
+      const progress: any = {
+        totalRecords: 2,
+        processedRecords: 0,
+        successRecords: 0,
+        failedRecords: 0,
+        skippedRecords: 0,
+        errors: [],
+      };
+
+      await (processor as any).processBatch(
+        [
+          {
+            row: 2,
+            data: {
+              'Employee ID': 'IVAR-0001',
+              Date: '2026-12-01',
+              'Check In': '03:00 PM',
+              'Check Out': '12:30 AM',
+            },
+          },
+          {
+            row: 3,
+            data: {
+              'Employee ID': 'IVAR-0001',
+              Date: '2026-12-02',
+              'Check In': '03:00 PM',
+              'Check Out': '04:30 AM',
+            },
+          },
+        ],
+        progress,
+        'uploads/bulk/test-errors.jsonl',
+        prismaMock,
+        ctx,
+      );
+
+      expect(progress.successRecords).toBe(2);
+      expect(progress.failedRecords).toBe(0);
+
+      const firstCall = upsertMock.mock.calls[0][0].create;
+      expect(firstCall.checkIn.toISOString()).toBe('2026-12-01T10:00:00.000Z');
+      expect(firstCall.checkOut.toISOString()).toBe('2026-12-01T19:30:00.000Z'); // 2026-12-02 00:30 PKT
+      expect(Number(firstCall.workingHours)).toBeCloseTo(9.5, 4);
+      expect(Number(firstCall.overtimeHours)).toBeCloseTo(0.5, 4);
+
+      const secondCall = upsertMock.mock.calls[1][0].create;
+      expect(secondCall.checkIn.toISOString()).toBe('2026-12-02T10:00:00.000Z');
+      expect(secondCall.checkOut.toISOString()).toBe('2026-12-02T23:30:00.000Z'); // 2026-12-03 04:30 PKT
+      expect(Number(secondCall.workingHours)).toBeCloseTo(13.5, 4);
+      expect(Number(secondCall.overtimeHours)).toBeCloseTo(4.5, 4);
+    });
   });
 });

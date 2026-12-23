@@ -212,6 +212,42 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
       );
       expect(Number(result.overtimeHours)).toBe(0);
     });
+
+    it('calculates 3:00 PM - 12:00 AM shift metrics accurately for post-midnight check-outs up to 4:30 AM', async () => {
+      const policy = createOfficePolicy({
+        startWorkingHours: '15:00',
+        endWorkingHours: '00:00',
+        lateStartTime: '15:15',
+        halfDayStartTime: '19:00',
+        otStartsAt: '00:00',
+      });
+      const service = makeAttendanceService(policy) as any;
+      const monday = new Date('2026-11-30T00:00:00.000Z');
+
+      // 3:00 PM Nov 30 -> 12:30 AM Dec 1 (9.5h working, 0.5h OT, 0 early leave)
+      const halfPastMidnight = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date('2026-11-30T10:00:00.000Z'), // 15:00 PKT
+        new Date('2026-11-30T19:30:00.000Z'), // 00:30 PKT next day
+      );
+      expect(halfPastMidnight.lateMinutes).toBe(0);
+      expect(halfPastMidnight.earlyLeaveMinutes).toBe(0);
+      expect(Number(halfPastMidnight.workingHours)).toBeCloseTo(9.5, 4);
+      expect(Number(halfPastMidnight.overtimeHours)).toBeCloseTo(0.5, 4);
+
+      // 3:00 PM Nov 30 -> 4:30 AM Dec 1 (13.5h working, 4.5h OT, 0 early leave)
+      const fourThirtyAm = await service.calculateOvertime(
+        'emp-1',
+        monday,
+        new Date('2026-11-30T10:00:00.000Z'), // 15:00 PKT
+        new Date('2026-11-30T23:30:00.000Z'), // 04:30 PKT next day
+      );
+      expect(fourThirtyAm.lateMinutes).toBe(0);
+      expect(fourThirtyAm.earlyLeaveMinutes).toBe(0);
+      expect(Number(fourThirtyAm.workingHours)).toBeCloseTo(13.5, 4);
+      expect(Number(fourThirtyAm.overtimeHours)).toBeCloseTo(4.5, 4);
+    });
   });
 
   describe('PayrollService deductions & overtime calculation', () => {

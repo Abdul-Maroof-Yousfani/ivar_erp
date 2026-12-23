@@ -1,5 +1,7 @@
 import { Decimal } from '@prisma/client/runtime/client';
-import { getAppTimezone } from './attendance-upload.util';
+import { getAppTimezone, zonedWallClockToUtcDate } from './attendance-upload.util';
+
+export const POST_MIDNIGHT_CHECKOUT_CUTOFF_MINUTES = 4 * 60 + 30; // 04:30 AM
 
 const DAY_NAMES = [
   'sunday',
@@ -49,6 +51,88 @@ export function formatTimeInTimezone(
   const hours = parts.find((p) => p.type === 'hour')?.value ?? '00';
   const minutes = parts.find((p) => p.type === 'minute')?.value ?? '00';
   return `${hours}:${minutes}`;
+}
+
+export function formatCalendarDateInTimezone(
+  date: Date,
+  timeZone: string = getAppTimezone(),
+): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Returns true when the wall-clock time in `timeZone` falls in [00:00, 04:30] AM.
+ */
+export function isWithinPostMidnightCheckoutWindow(
+  date: Date,
+  timeZone: string = getAppTimezone(),
+): boolean {
+  const [hours, minutes] = formatTimeInTimezone(date, timeZone)
+    .split(':')
+    .map(Number);
+  return hours * 60 + minutes <= POST_MIDNIGHT_CHECKOUT_CUTOFF_MINUTES;
+}
+
+/**
+ * When a time-only post-midnight check-out (00:00..04:30) is combined with the
+ * check-in calendar date, it falls before check-in on the same day. Advance it
+ * by one calendar day in `timeZone` so it stays linked to the check-in day.
+ */
+export function resolvePostMidnightCheckOut(
+  checkIn: Date | null | undefined,
+  checkOut: Date | null | undefined,
+  timeZone: string = getAppTimezone(),
+): Date | null {
+  if (!checkOut) return null;
+  if (!checkIn) return checkOut;
+
+  if (
+    checkOut.getTime() < checkIn.getTime() &&
+    formatCalendarDateInTimezone(checkIn, timeZone) ===
+      formatCalendarDateInTimezone(checkOut, timeZone) &&
+    !isWithinPostMidnightCheckoutWindow(checkIn, timeZone) &&
+    isWithinPostMidnightCheckoutWindow(checkOut, timeZone)
+  ) {
+    const [year, month, day] = formatCalendarDateInTimezone(checkOut, timeZone)
+      .split('-')
+      .map(Number);
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(checkOut);
+    const hour = parseInt(
+      parts.find((p) => p.type === 'hour')?.value ?? '0',
+      10,
+    );
+    const minute = parseInt(
+      parts.find((p) => p.type === 'minute')?.value ?? '0',
+      10,
+    );
+    const second = parseInt(
+      parts.find((p) => p.type === 'second')?.value ?? '0',
+      10,
+    );
+
+    return zonedWallClockToUtcDate(
+      year,
+      month,
+      day + 1,
+      hour,
+      minute,
+      second,
+      timeZone,
+    );
+  }
+
+  return checkOut;
 }
 
 /**

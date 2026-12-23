@@ -14,10 +14,13 @@ import {
   calculateAttendanceMetricsWithPolicy,
   evaluateCheckInAgainstPolicy,
   findHolidayForUtcDate as findHolidayForUtcDateUtil,
+  formatCalendarDateInTimezone,
   formatTimeInTimezone,
   getDayOverrideConfig as getDayOverrideConfigUtil,
+  isWithinPostMidnightCheckoutWindow,
   normalizeCalendarDate as normalizeCalendarDateUtil,
   parseTimeToHours as parseTimeToHoursUtil,
+  resolvePostMidnightCheckOut,
 } from '../common/utils/attendance-policy.util';
 
 export const TWO_LATE_WARNING_TITLE = 'IVAR WARNING LETTER';
@@ -1078,7 +1081,12 @@ export class AttendanceService {
       date.setUTCHours(0, 0, 0, 0); // Normalize to start of day in UTC
 
       const checkIn = body.checkIn ? new Date(body.checkIn) : null;
-      const checkOut = body.checkOut ? new Date(body.checkOut) : null;
+      const rawCheckOut = body.checkOut ? new Date(body.checkOut) : null;
+      const checkOut = resolvePostMidnightCheckOut(
+        checkIn,
+        rawCheckOut,
+        this.getAppTimezone(),
+      );
 
       // Check if attendance already exists
       const existing = await this.prisma.attendance.findUnique({
@@ -1744,8 +1752,9 @@ export class AttendanceService {
     try {
       // Always enforce server date and time; ignore any client-supplied date/checkOutTime
       const { now: checkOutTime, date } = this.getServerAttendanceDateAndTime();
+      const timeZone = this.getAppTimezone();
 
-      const existing = await this.prisma.attendance.findUnique({
+      const todayExisting = await this.prisma.attendance.findUnique({
         where: {
           employeeId_date: {
             employeeId: body.employeeId,
@@ -1753,6 +1762,39 @@ export class AttendanceService {
           },
         },
       });
+
+      let existing = todayExisting?.checkIn ? todayExisting : null;
+
+      // Post-midnight check-out up to 04:30 AM links back to previous day's check-in
+      if (!existing && isWithinPostMidnightCheckoutWindow(checkOutTime, timeZone)) {
+        const previousDate = new Date(date);
+        previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+
+        const previousExisting = await this.prisma.attendance.findUnique({
+          where: {
+            employeeId_date: {
+              employeeId: body.employeeId,
+              date: previousDate,
+            },
+          },
+        });
+
+        const currentCalendarDate = formatCalendarDateInTimezone(
+          checkOutTime,
+          timeZone,
+        );
+        const canAttachToPreviousDay =
+          Boolean(previousExisting?.checkIn) &&
+          (!previousExisting?.checkOut ||
+            formatCalendarDateInTimezone(
+              new Date(previousExisting.checkOut),
+              timeZone,
+            ) === currentCalendarDate);
+
+        if (canAttachToPreviousDay) {
+          existing = previousExisting;
+        }
+      }
 
       if (!existing || !existing.checkIn) {
         return {
@@ -2189,11 +2231,20 @@ export class AttendanceService {
         effectiveCheckIn &&
         effectiveCheckOut
       ) {
+        const resolvedCheckOut =
+          resolvePostMidnightCheckOut(
+            effectiveCheckIn,
+            effectiveCheckOut,
+            this.getAppTimezone(),
+          ) || effectiveCheckOut;
+        if (resolvedCheckOut.getTime() !== effectiveCheckOut.getTime()) {
+          updateData.checkOut = resolvedCheckOut;
+        }
         const calculated = await this.calculateOvertime(
           existing.employeeId,
           existing.date,
           effectiveCheckIn,
-          effectiveCheckOut,
+          resolvedCheckOut,
         );
         updateData.workingHours = calculated.workingHours;
         updateData.overtimeHours = calculated.overtimeHours;
@@ -2716,7 +2767,12 @@ export class AttendanceService {
             date,
             this.getAppTimezone(),
           );
-          const checkOut = parsedCheckOut?.date ?? undefined;
+          const checkOut =
+            resolvePostMidnightCheckOut(
+              checkIn,
+              parsedCheckOut?.date ?? undefined,
+              this.getAppTimezone(),
+            ) ?? undefined;
           // Check if this date is a public holiday (matched by UTC month-day)
           const holiday = this.findHolidayForUtcDate(activeHolidays, date);
 
