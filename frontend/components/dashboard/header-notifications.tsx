@@ -683,7 +683,20 @@ export function HeaderNotifications() {
         return;
       }
 
-      // 30. Generic Fallback for any export notification with jobId
+      // 30. Employee Journey Report Export (HR Attendance)
+      if (
+        (actionType === "attendance-journey-export.ready" ||
+          entityType === "attendance-journey-export") &&
+        jobId
+      ) {
+        await triggerDownload(
+          `${base}/attendances/journey/export/${jobId}/download`,
+          `employee-journey-report-${todayStr}.${format || "pdf"}`
+        );
+        return;
+      }
+
+      // 31. Generic Fallback for any export notification with jobId
       if (
         (n.category === "export" ||
           actionType.endsWith(".ready") ||

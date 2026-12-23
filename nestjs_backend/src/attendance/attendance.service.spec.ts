@@ -1144,4 +1144,158 @@ describe('AttendanceService - Employee Journey Report & Mobile/PDF Export', () =
     expect(html).toContain('background-color:#ffff00; color:#dc2626; font-weight:700;');
     expect(html).toContain('Warning Letter Issued');
   });
+
+  it('builds CSV export buffer with Day and Notes columns and queues background job with ExportHistory', async () => {
+    const queueMock: any = { add: jest.fn().mockResolvedValue({}) };
+    const prismaMock: any = {
+      getTenantId: jest.fn().mockReturnValue('tenant-1'),
+      getTenantDbUrl: jest.fn().mockReturnValue('postgres://tenant'),
+      exportHistory: { create: jest.fn().mockResolvedValue({}) },
+    };
+    const exporter = new AttendanceJourneyExportService(
+      queueMock,
+      prismaMock,
+    );
+
+    const csv = exporter
+      .buildJourneyCsvBuffer({
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-07',
+        dateFromFormatted: '01-Dec-2026',
+        dateToFormatted: '07-Dec-2026',
+        summary: {
+          totalDays: 1,
+          employeeCount: 1,
+          present: 1,
+          absent: 0,
+          lateDays: 1,
+          earlyCheckouts: 0,
+          leaves: 0,
+          holidays: 0,
+          weeklyOffs: 0,
+          warningLettersIssued: 1,
+          totalWorkingMinutes: 447,
+          totalOvertimeMinutes: 0,
+        },
+        records: [
+          {
+            serialNo: 1,
+            id: 'att-dec-7',
+            employeeUuid,
+            employeeId: 'IVAR-0003',
+            employeeName: 'Kashan Ali',
+            departmentName: 'ERP',
+            date: '2026-12-07',
+            dateFormatted: '07-Dec-2026',
+            day: 'Monday',
+            checkInFormatted: '10:32 AM',
+            checkOutFormatted: '05:59 PM',
+            workingHours: 7.45,
+            workingMinutes: 447,
+            workingHoursFormatted: '7:27',
+            lateMinutes: 2,
+            checkInStatus: 'Late',
+            earlyCheckoutMinutes: 0,
+            overtimeMinutes: 0,
+            warningLetterIssued: true,
+            warningLetterAcknowledged: true,
+            warningLetterStatus: 'Warning Letter Issued (Acknowledged)',
+            remarks: 'Late arrival - review warning policy',
+            notes: 'Informed manager',
+            status: 'late',
+          },
+        ],
+      })
+      .toString('utf-8');
+
+    expect(csv).toContain('"Employee ID","Employee Name","Department","Date","Day"');
+    expect(csv).toContain('"Warning Letter Status","Remarks","Notes"');
+    expect(csv).toContain('"Monday"');
+    expect(csv).toContain('"Warning Letter Issued (Acknowledged)"');
+    expect(csv).toContain('"Informed manager"');
+
+    const queued = await exporter.queueExport({
+      userId,
+      employeeId: employeeUuid,
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-07',
+      format: 'csv',
+    });
+
+    expect(queued.jobId).toBeTruthy();
+    expect(prismaMock.exportHistory.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          id: queued.jobId,
+          userId,
+          moduleName: 'EMPLOYEE_JOURNEY_REPORT',
+          status: 'PENDING',
+        }),
+      }),
+    );
+    expect(queueMock.add).toHaveBeenCalledWith(
+      expect.objectContaining({
+        jobId: queued.jobId,
+        userId,
+        format: 'csv',
+      }),
+      expect.objectContaining({ jobId: queued.jobId }),
+    );
+  });
+
+  it('generates a valid PDF buffer via pdfkit without launching Chromium', async () => {
+    const exporter = new AttendanceJourneyExportService();
+    const pdfBuffer = await exporter.generateJourneyPdfBuffer({
+      dateFrom: '2026-12-01',
+      dateTo: '2026-12-07',
+      dateFromFormatted: '01-Dec-2026',
+      dateToFormatted: '07-Dec-2026',
+      summary: {
+        totalDays: 1,
+        employeeCount: 1,
+        present: 1,
+        absent: 0,
+        lateDays: 1,
+        earlyCheckouts: 1,
+        leaves: 0,
+        holidays: 0,
+        weeklyOffs: 0,
+        warningLettersIssued: 1,
+        totalWorkingMinutes: 447,
+        totalOvertimeMinutes: 0,
+      },
+      records: [
+        {
+          serialNo: 1,
+          id: 'att-dec-7',
+          employeeUuid,
+          employeeId: 'IVAR-0003',
+          employeeName: 'Kashan Ali',
+          departmentName: 'ERP',
+          date: '2026-12-07',
+          dateFormatted: '07-Dec-2026',
+          day: 'Monday',
+          checkInFormatted: '10:32 AM',
+          checkOutFormatted: '05:59 PM',
+          workingHours: 7.45,
+          workingMinutes: 447,
+          workingHoursFormatted: '7:27',
+          lateMinutes: 2,
+          checkInStatus: 'Late',
+          earlyCheckoutMinutes: 1,
+          overtimeMinutes: 0,
+          warningLetterIssued: true,
+          warningLetterAcknowledged: false,
+          warningLetterStatus: 'Warning Letter Issued (Unread)',
+          remarks: 'Late arrival - review warning policy',
+          notes: 'Informed manager',
+          status: 'late',
+        },
+      ],
+    });
+
+    expect(Buffer.isBuffer(pdfBuffer)).toBe(true);
+    expect(pdfBuffer.subarray(0, 5).toString('ascii')).toBe('%PDF-');
+    expect(pdfBuffer.length).toBeGreaterThan(1000);
+  });
 });

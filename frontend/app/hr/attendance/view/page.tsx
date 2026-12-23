@@ -198,7 +198,7 @@ function ViewEmployeeAttendanceDetailPage() {
   const [loading, setLoading] = useState(true);
   const [loadingSubDepartments, setLoadingSubDepartments] = useState(false);
   const [loadingAttendance, setLoadingAttendance] = useState(false);
-  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<"pdf" | "csv" | null>(null);
   const [hasSearched, setHasSearched] = useState(false);
   const didAutoLoadRef = useRef(false);
 
@@ -740,7 +740,10 @@ function ViewEmployeeAttendanceDetailPage() {
     await executeFetch(filters, dateRange, allEmployeesMode, true);
   };
 
-  const handleDownloadPdf = async (targetGroup?: EmployeeGroup) => {
+  const handleQueueExport = async (
+    exportFormat: "pdf" | "csv",
+    targetGroup?: EmployeeGroup,
+  ) => {
     if (!dateRange.from || !dateRange.to) {
       toast.error("Please select a date range");
       return;
@@ -750,73 +753,73 @@ function ViewEmployeeAttendanceDetailPage() {
       return;
     }
 
-    setDownloadingPdf(true);
+    setExportingFormat(exportFormat);
     try {
       const fromStr = format(dateRange.from, "yyyy-MM-dd");
       const toStr = format(dateRange.to, "yyyy-MM-dd");
-      const queryParams = new URLSearchParams({
+
+      const payload: Record<string, unknown> = {
         dateFrom: fromStr,
         toDate: toStr,
-      });
+        format: exportFormat,
+      };
+
+      if (targetGroup) {
+        payload.employeeId = targetGroup.employeeUuid;
+      } else if (!isAdmin() && selfEmployeeId) {
+        payload.employeeId = selfEmployeeId;
+      } else {
+        const sendAllFlag = allEmployeesMode && filters.department === "all";
+        if (sendAllFlag) {
+          payload.allEmployees = true;
+        } else if (!allEmployeesMode && filters.employeeIds.length > 0) {
+          payload.employeeId = filters.employeeIds.join(",");
+        }
+        if (filters.department !== "all") {
+          payload.departmentId = filters.department;
+        }
+        if (filters.subDepartment !== "all") {
+          payload.subDepartmentId = filters.subDepartment;
+        }
+      }
 
       const baseClean = getApiBaseUrl().replace(/\/+$/, "");
       const apiPrefix = baseClean.endsWith("/api") ? baseClean : `${baseClean}/api`;
 
-      let exportPath = "/attendances/journey/pdf";
-      if (!isAdmin() && !hasPermission("hr.attendance.view")) {
-        exportPath = "/attendances/journey/my/pdf";
-      } else if (targetGroup) {
-        queryParams.set("employeeId", targetGroup.employeeUuid);
-      } else {
-        const sendAllFlag = allEmployeesMode && filters.department === "all";
-        if (sendAllFlag) {
-          queryParams.set("allEmployees", "true");
-        } else if (!allEmployeesMode && filters.employeeIds.length > 0) {
-          queryParams.set("employeeId", filters.employeeIds.join(","));
-        }
-        if (filters.department !== "all") {
-          queryParams.set("departmentId", filters.department);
-        }
-        if (filters.subDepartment !== "all") {
-          queryParams.set("subDepartmentId", filters.subDepartment);
-        }
-      }
-
-      const response = await fetch(`${apiPrefix}${exportPath}?${queryParams.toString()}`, {
-        method: "GET",
+      const response = await fetch(`${apiPrefix}/attendances/journey/export`, {
+        method: "POST",
         credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
       });
 
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData?.message || "Failed to download Employee Journey PDF");
+      const resData = await response.json().catch(() => ({}));
+      if (!response.ok || !resData?.status) {
+        throw new Error(
+          resData?.message ||
+            `Failed to queue Employee Journey ${exportFormat.toUpperCase()} export`,
+        );
       }
 
-      const blob = await response.blob();
-      const disposition = response.headers.get("content-disposition") || "";
-      const filenameMatch = disposition.match(/filename="?([^"]+)"?/i);
-      const fallbackName = `employee-journey_${fromStr}_to_${toStr}.pdf`;
-      const fileName = filenameMatch?.[1] || fallbackName;
-
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      URL.revokeObjectURL(url);
-
-      toast.success("Downloaded Employee Journey PDF");
+      toast.success(
+        `Generating Employee Journey ${exportFormat.toUpperCase()} in the background. You will receive a notification when it is ready to download.`,
+      );
     } catch (error) {
-      console.error("PDF download error:", error);
+      console.error("Queue export error:", error);
       toast.error(
-        error instanceof Error ? error.message : "Failed to download Employee Journey PDF",
+        error instanceof Error
+          ? error.message
+          : `Failed to queue Employee Journey ${exportFormat.toUpperCase()} export`,
       );
     } finally {
-      setDownloadingPdf(false);
+      setExportingFormat(null);
     }
   };
+
+  const handleDownloadPdf = (targetGroup?: EmployeeGroup) =>
+    handleQueueExport("pdf", targetGroup);
 
   const getStatusBadge = (record: DailyAttendanceRecord) => {
     if (record.isOvertime) {
@@ -875,141 +878,8 @@ function ViewEmployeeAttendanceDetailPage() {
     }
   };
 
-  const escapeCsvCell = (value: string | number | null | undefined) => {
-    const str = String(value ?? "");
-    return `"${str.replace(/"/g, '""')}"`;
-  };
-
-  const toCsvRow = (cells: Array<string | number | null | undefined>) =>
-    cells.map(escapeCsvCell).join(",");
-
-  const downloadCsv = (csvContent: string, filename: string) => {
-    const blob = new Blob(["\uFEFF" + csvContent], {
-      type: "text/csv;charset=utf-8;",
-    });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleExport = (targetGroup?: EmployeeGroup) => {
-    const groupsToExport = targetGroup ? [targetGroup] : filteredGroups;
-
-    if (groupsToExport.length === 0 || dailyRecords.length === 0) {
-      toast.error("No data to export");
-      return;
-    }
-
-    const fromLabel = dateRange.from ? format(dateRange.from, "dd-MMM-yyyy") : "";
-    const toLabel = dateRange.to ? format(dateRange.to, "dd-MMM-yyyy") : "";
-    const fromStr = dateRange.from ? format(dateRange.from, "yyyy-MM-dd") : "start";
-    const toStr = dateRange.to ? format(dateRange.to, "yyyy-MM-dd") : "end";
-    const sanitize = (str: string) => str.replace(/[^a-zA-Z0-9_-]+/g, "_");
-
-    const lines: string[] = [];
-    let totalExportedRows = 0;
-
-    const journeyHeaders = [
-      "Employee ID",
-      "Employee Name",
-      "Department",
-      "Date",
-      "Day",
-      "Check In",
-      "Check Out",
-      "Working Hours",
-      "Late Minutes",
-      "Check-in Status",
-      "Early Checkout (Min)",
-      "Overtime (Min)",
-      "Warning Letter Status",
-      "Remarks",
-      "Notes",
-    ];
-
-    const pushRecordRow = (record: DailyAttendanceRecord) => {
-      lines.push(
-        toCsvRow([
-          record.employeeCode || "-",
-          record.employeeName,
-          record.departmentName || "-",
-          format(record.date, "dd-MMM-yyyy"),
-          record.dayOfWeek,
-          formatTime(record.checkIn),
-          formatTime(record.checkOut),
-          record.workingHoursFormatted,
-          record.lateMinutes,
-          record.checkInStatus,
-          record.earlyCheckoutMinutes,
-          record.overtimeMinutes,
-          record.warningLetterStatus,
-          record.remarks || "",
-          record.notes || "",
-        ]),
-      );
-      totalExportedRows++;
-    };
-
-    if (!targetGroup && isMultiEmployee && viewMode === "by-date") {
-      lines.push(
-        toCsvRow([
-          "IVAR - EMPLOYEE ATTENDANCE JOURNEY (By Date)",
-          `${fromLabel} to ${toLabel}`,
-          `Employees: ${groupsToExport.length}`,
-        ]),
-      );
-      lines.push("");
-      lines.push(toCsvRow(journeyHeaders));
-      recordsByDate.forEach(pushRecordRow);
-    } else {
-      lines.push(
-        toCsvRow([
-          "IVAR - EMPLOYEE ATTENDANCE JOURNEY",
-          `${fromLabel} to ${toLabel}`,
-          `Employees: ${groupsToExport.length}`,
-        ]),
-      );
-
-      groupsToExport.forEach((group) => {
-        lines.push("");
-        lines.push(
-          toCsvRow([
-            "Summary",
-            `Employee: ${group.employeeName} (${group.employeeCode || "-"})`,
-            `Department: ${group.departmentName || "-"}`,
-            `Present: ${group.stats.present}`,
-            `Absent: ${group.stats.absent}`,
-            `Leaves: ${group.stats.leaves}`,
-            `Holidays: ${group.stats.holidays}`,
-            `Weekly Offs: ${group.stats.weeklyOffs}`,
-            `Late: ${group.stats.late}`,
-            `Warnings: ${group.stats.warningLetters}`,
-            `Total Hours: ${formatHoursAsHHMM(group.stats.totalWorkingHours)}`,
-          ]),
-        );
-        lines.push(toCsvRow(journeyHeaders));
-        group.records.forEach(pushRecordRow);
-      });
-    }
-
-    let fileBase = "employee_journey_multiple";
-    if (groupsToExport.length === 1) {
-      fileBase = `employee_journey_${sanitize(groupsToExport[0].employeeName)}`;
-    } else if (filters.department !== "all") {
-      const deptName = departments.find((d) => d.id === filters.department)?.name;
-      if (deptName) {
-        fileBase = `employee_journey_${sanitize(deptName)}`;
-      }
-    }
-
-    downloadCsv(lines.join("\n"), `${fileBase}_${fromStr}_to_${toStr}.csv`);
-    toast.success(`Exported ${totalExportedRows} attendance records to CSV`);
-  };
+  const handleExport = (targetGroup?: EmployeeGroup) =>
+    handleQueueExport("csv", targetGroup);
 
   // Handle editing clock in/out times
   const handleEditTime = (record: DailyAttendanceRecord, field: "checkIn" | "checkOut") => {
@@ -1440,24 +1310,28 @@ function ViewEmployeeAttendanceDetailPage() {
           <div className="flex items-center gap-2">
             <Button
               variant="outline"
-              onClick={() => handleDownloadPdf()}
-              disabled={dailyRecords.length === 0 || downloadingPdf}
+              onClick={() => void handleDownloadPdf()}
+              disabled={dailyRecords.length === 0 || exportingFormat !== null}
               className="border-red-600/30 text-red-700 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/30"
             >
-              {downloadingPdf ? (
+              {exportingFormat === "pdf" ? (
                 <Loader2 className="h-4 w-4 mr-2 animate-spin" />
               ) : (
                 <FileText className="h-4 w-4 mr-2" />
               )}
-              {downloadingPdf ? "Generating PDF..." : "Download PDF"}
+              {exportingFormat === "pdf" ? "Queueing PDF..." : "Download PDF"}
             </Button>
             <Button
               variant="outline"
-              onClick={() => handleExport()}
-              disabled={dailyRecords.length === 0}
+              onClick={() => void handleExport()}
+              disabled={dailyRecords.length === 0 || exportingFormat !== null}
             >
-              <Download className="h-4 w-4 mr-2" />
-              Export CSV
+              {exportingFormat === "csv" ? (
+                <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+              ) : (
+                <Download className="h-4 w-4 mr-2" />
+              )}
+              {exportingFormat === "csv" ? "Queueing CSV..." : "Export CSV"}
             </Button>
           </div>
         </div>
@@ -1730,23 +1604,27 @@ function ViewEmployeeAttendanceDetailPage() {
               </Button>
               <Button
                 variant="outline"
-                onClick={() => handleDownloadPdf()}
-                disabled={dailyRecords.length === 0 || downloadingPdf}
+                onClick={() => void handleDownloadPdf()}
+                disabled={dailyRecords.length === 0 || exportingFormat !== null}
               >
-                {downloadingPdf ? (
+                {exportingFormat === "pdf" ? (
                   <Loader2 className="h-4 w-4 mr-2 animate-spin" />
                 ) : (
                   <FileText className="h-4 w-4 mr-2" />
                 )}
-                Download PDF
+                {exportingFormat === "pdf" ? "Queueing PDF..." : "Download PDF"}
               </Button>
               <Button
                 variant="outline"
-                onClick={() => handleExport()}
-                disabled={dailyRecords.length === 0}
+                onClick={() => void handleExport()}
+                disabled={dailyRecords.length === 0 || exportingFormat !== null}
               >
-                <Download className="h-4 w-4 mr-2" />
-                Export CSV
+                {exportingFormat === "csv" ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Download className="h-4 w-4 mr-2" />
+                )}
+                {exportingFormat === "csv" ? "Queueing CSV..." : "Export CSV"}
               </Button>
               <Button
                 variant="ghost"
@@ -1959,7 +1837,7 @@ function ViewEmployeeAttendanceDetailPage() {
                             variant="ghost"
                             className="h-7 px-2 text-xs ml-1"
                             title={`Download ${group.employeeName}'s PDF`}
-                            disabled={downloadingPdf}
+                            disabled={exportingFormat !== null}
                             onClick={(e) => {
                               e.stopPropagation();
                               void handleDownloadPdf(group);
@@ -1973,9 +1851,10 @@ function ViewEmployeeAttendanceDetailPage() {
                             variant="ghost"
                             className="h-7 px-2 text-xs"
                             title={`Export ${group.employeeName}'s CSV`}
+                            disabled={exportingFormat !== null}
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleExport(group);
+                              void handleExport(group);
                             }}
                           >
                             <Download className="h-3.5 w-3.5" />

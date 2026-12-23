@@ -422,6 +422,60 @@ export class AttendanceController {
     }
   }
 
+  @Post('attendances/journey/export')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary:
+      'Queue background Employee Journey Report export (PDF or CSV) for Web Portal with Notification Box alert',
+  })
+  async queueJourneyExport(@Body() body: any, @Req() req: any) {
+    const userId = req.user?.userId || req.user?.id || 'system';
+    const format: 'pdf' | 'csv' =
+      String(body?.format || 'pdf').toLowerCase() === 'csv' ? 'csv' : 'pdf';
+
+    const result = await this.journeyExportService.queueExport({
+      userId,
+      employeeId: body?.employeeId,
+      departmentId: body?.departmentId,
+      subDepartmentId: body?.subDepartmentId,
+      allEmployees:
+        body?.allEmployees === true || body?.allEmployees === 'true',
+      dateFrom: body?.dateFrom || body?.fromDate,
+      dateTo: body?.dateTo || body?.toDate,
+      yearMonth: body?.yearMonth,
+      status: body?.status,
+      format,
+    });
+
+    return {
+      status: true,
+      message: `Employee Journey Report (${format.toUpperCase()}) export queued`,
+      data: result,
+    };
+  }
+
+  @Get('attendances/journey/export/:jobId/status')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary: 'Get background Employee Journey Report export job status',
+  })
+  async getJourneyExportStatus(@Param('jobId') jobId: string) {
+    const data = await this.journeyExportService.getJobStatus(jobId);
+    return { status: true, data };
+  }
+
+  @Get('attendances/journey/export/:jobId/download')
+  @Permissions('hr.attendance.view')
+  @ApiOperation({
+    summary: 'Download completed Employee Journey Report export file (PDF or CSV)',
+  })
+  async downloadJourneyExportFile(
+    @Param('jobId') jobId: string,
+    @Res() res: any,
+  ) {
+    return this.journeyExportService.streamExportFile(jobId, res);
+  }
+
   @Get('attendances/:id')
   @Permissions('hr.attendance.view')
   @ApiOperation({ summary: 'Get attendance by id' })
