@@ -79,6 +79,75 @@ export function isWithinPostMidnightCheckoutWindow(
 }
 
 /**
+ * Returns true when an attendance record has check-in without check-out and
+ * the 04:30 AM post-midnight cutoff on the following calendar day has passed.
+ */
+export function isMissingCheckoutPastCutoff(
+  attendanceDate: Date,
+  checkIn: Date | string | null | undefined,
+  checkOut: Date | string | null | undefined,
+  now: Date = new Date(),
+  timeZone: string = getAppTimezone(),
+): boolean {
+  if (!checkIn || checkOut) return false;
+  const normalized = normalizeCalendarDate(attendanceDate);
+  const nextDay = new Date(normalized);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  const nextDayStr = nextDay.toISOString().split('T')[0];
+  const nowDateStr = formatCalendarDateInTimezone(now, timeZone);
+
+  if (nowDateStr > nextDayStr) return true;
+  if (nowDateStr === nextDayStr) {
+    return !isWithinPostMidnightCheckoutWindow(now, timeZone);
+  }
+  return false;
+}
+
+/**
+ * Returns true when a record should be treated as missing-checkout (and counted as absent
+ * until corrected via attendance request / check-out update).
+ */
+export function isEffectiveMissingCheckout(
+  attendance:
+    | {
+        date: Date | string;
+        status?: string | null;
+        checkIn?: Date | string | null;
+        checkOut?: Date | string | null;
+      }
+    | null
+    | undefined,
+  now: Date = new Date(),
+  timeZone: string = getAppTimezone(),
+): boolean {
+  if (!attendance) return false;
+  if (attendance.checkOut) return false;
+  const statusLower = (attendance.status || '').toLowerCase();
+  if (statusLower === 'missing-checkout' || statusLower === 'missing checkout') {
+    return true;
+  }
+  if (
+    statusLower === 'absent' ||
+    statusLower === 'on-leave' ||
+    statusLower === 'onleave' ||
+    statusLower === 'leave' ||
+    statusLower === 'holiday' ||
+    statusLower === 'weekend' ||
+    statusLower === 'weekly-off' ||
+    statusLower === 'not-joined'
+  ) {
+    return false;
+  }
+  return isMissingCheckoutPastCutoff(
+    new Date(attendance.date),
+    attendance.checkIn,
+    attendance.checkOut,
+    now,
+    timeZone,
+  );
+}
+
+/**
  * When a time-only post-midnight check-out (00:00..04:30) is combined with the
  * check-in calendar date, it falls before check-in on the same day. Advance it
  * by one calendar day in `timeZone` so it stays linked to the check-in day.

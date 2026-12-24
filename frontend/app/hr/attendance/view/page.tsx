@@ -47,6 +47,7 @@ interface Holiday {
 type AttendanceStatus =
   | "present"
   | "absent"
+  | "missing-checkout"
   | "holiday"
   | "weekly-off"
   | "leave"
@@ -164,7 +165,7 @@ function computeStats(records: DailyAttendanceRecord[]): EmployeeStats {
     if (record.status === "present" || record.status === "late" || record.status === "half-day") {
       stats.present++;
     }
-    if (record.status === "absent") stats.absent++;
+    if (record.status === "absent" || record.status === "missing-checkout") stats.absent++;
     if (record.status === "holiday") stats.holidays++;
     if (record.status === "weekly-off") stats.weeklyOffs++;
     if (record.status === "leave") stats.leaves++;
@@ -400,6 +401,8 @@ function ViewEmployeeAttendanceDetailPage() {
 
       if (rawStatus === "not-joined") {
         status = "not-joined";
+      } else if (rawStatus === "missing-checkout" || rawStatus === "missing checkout") {
+        status = "missing-checkout";
       } else if (rawStatus === "absent") {
         status = "absent";
       } else if (rawStatus === "holiday") {
@@ -437,6 +440,7 @@ function ViewEmployeeAttendanceDetailPage() {
 
       let fallbackCheckInStatus = "On Time";
       if (status === "not-joined") fallbackCheckInStatus = "Not Joined";
+      else if (status === "missing-checkout") fallbackCheckInStatus = "Missing Checkout";
       else if (status === "absent") fallbackCheckInStatus = "Absent";
       else if (status === "leave") fallbackCheckInStatus = "On Leave";
       else if (status === "holiday") fallbackCheckInStatus = holidayName ? `Holiday (${holidayName})` : "Holiday";
@@ -465,6 +469,8 @@ function ViewEmployeeAttendanceDetailPage() {
         fallbackRemarks = "Late arrival";
       } else if (status === "not-joined") {
         fallbackRemarks = "Not Joined";
+      } else if (status === "missing-checkout") {
+        fallbackRemarks = "Missing checkout - submit attendance request";
       } else if (status === "absent") {
         fallbackRemarks = "Absent";
       } else if (status === "leave") {
@@ -843,6 +849,8 @@ function ViewEmployeeAttendanceDetailPage() {
         );
       case "absent":
         return <Badge variant="destructive">Absent</Badge>;
+      case "missing-checkout":
+        return <Badge variant="destructive" className="whitespace-nowrap">Missing Checkout</Badge>;
       case "holiday":
         return (
           <Badge className="bg-purple-500 hover:bg-purple-600 text-white whitespace-nowrap">

@@ -347,7 +347,8 @@ export class AttendanceRequestQueryService {
             ...(checkOut ? { checkOut } : {}),
             status:
               existingAttendance.status === 'absent' ||
-              existingAttendance.status === 'not-joined'
+              existingAttendance.status === 'not-joined' ||
+              existingAttendance.status === 'missing-checkout'
                 ? 'present'
                 : existingAttendance.status,
             notes: existingAttendance.notes

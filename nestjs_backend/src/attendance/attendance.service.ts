@@ -17,6 +17,7 @@ import {
   formatCalendarDateInTimezone,
   formatTimeInTimezone,
   getDayOverrideConfig as getDayOverrideConfigUtil,
+  isEffectiveMissingCheckout,
   isWithinPostMidnightCheckoutWindow,
   normalizeCalendarDate as normalizeCalendarDateUtil,
   parseTimeToHours as parseTimeToHoursUtil,
@@ -375,6 +376,11 @@ export class AttendanceService {
         let checkInStatus = 'On Time';
         if (rawStatus === 'not-joined') {
           checkInStatus = 'Not Joined';
+        } else if (
+          rawStatus === 'missing-checkout' ||
+          rawStatus === 'missing checkout'
+        ) {
+          checkInStatus = 'Missing Checkout';
         } else if (rawStatus === 'absent') {
           checkInStatus = 'Absent';
         } else if (rawStatus === 'on-leave' || rawStatus === 'leave') {
@@ -429,6 +435,11 @@ export class AttendanceService {
           remarks = 'Late arrival';
         } else if (rawStatus === 'not-joined') {
           remarks = 'Not Joined';
+        } else if (
+          rawStatus === 'missing-checkout' ||
+          rawStatus === 'missing checkout'
+        ) {
+          remarks = 'Missing checkout - submit attendance request';
         } else if (rawStatus === 'absent') {
           remarks = 'Absent';
         } else if (rawStatus === 'on-leave' || rawStatus === 'leave') {
@@ -603,11 +614,19 @@ export class AttendanceService {
               resolvedLateMinutes = evaluated.lateMinutes;
             }
 
+            const effectiveStatus = isEffectiveMissingCheckout(
+              existingAtt,
+              new Date(),
+              this.getAppTimezone(),
+            )
+              ? 'missing-checkout'
+              : existingAtt.status;
+
             const journeyFields = buildJourneyFields({
               date: rowDate,
               dateKey,
               employeeUuid: employee.id,
-              status: existingAtt.status,
+              status: effectiveStatus,
               checkIn: existingAtt.checkIn || null,
               checkOut: existingAtt.checkOut || null,
               workingHours: resolvedWorkingHours,
@@ -621,6 +640,7 @@ export class AttendanceService {
 
             mergedRecords.push({
               ...existingAtt,
+              status: effectiveStatus,
               workingHours: resolvedWorkingHours,
               overtimeHours: resolvedOvertimeHours,
               isHoliday: Boolean(matchingHoliday),
@@ -1769,6 +1789,7 @@ export class AttendanceService {
       // TEMPORARY FOR TESTING: honor client-supplied date/checkInTime if provided
       const { now: checkInTime, date } =
         this.resolveTemporaryAttendanceDateAndTime(body.date, body.checkInTime);
+      const timeZone = this.getAppTimezone();
 
       const existing = await this.prisma.attendance.findUnique({
         where: {
@@ -1779,20 +1800,54 @@ export class AttendanceService {
         },
       });
 
-      if (existing) {
-        if (existing.checkIn) {
+      if (existing?.checkIn) {
+        return {
+          status: false,
+          message: 'Already checked in for today.',
+        };
+      }
+
+      // Check previous day's shift when today has no check-in yet
+      const previousDate = new Date(date);
+      previousDate.setUTCDate(previousDate.getUTCDate() - 1);
+      const previousExisting = await this.prisma.attendance.findUnique({
+        where: {
+          employeeId_date: {
+            employeeId: body.employeeId,
+            date: previousDate,
+          },
+        },
+      });
+
+      if (previousExisting?.checkIn && !previousExisting.checkOut) {
+        if (isWithinPostMidnightCheckoutWindow(checkInTime, timeZone)) {
           return {
             status: false,
-            message: 'Already checked in for today.',
+            message: 'Please check out from your previous shift first.',
           };
         }
+        if (previousExisting.status !== 'missing-checkout') {
+          await this.prisma.attendance.update({
+            where: { id: previousExisting.id },
+            data: {
+              status: 'missing-checkout',
+              updatedById: ctx.userId,
+            },
+          });
+        }
+      }
 
+      if (existing) {
         return this.update(
           existing.id,
           {
             checkIn: checkInTime,
             checkOut: existing.checkOut,
-            status: existing.status === 'absent' ? 'present' : existing.status,
+            status:
+              existing.status === 'absent' ||
+              existing.status === 'missing-checkout'
+                ? 'present'
+                : existing.status,
             isRemote:
               body.isRemote !== undefined ? body.isRemote : existing.isRemote,
             location: body.location || existing.location || undefined,
@@ -2338,6 +2393,13 @@ export class AttendanceService {
         updateData.breakDuration = calculated.breakDuration;
         const currentStatus = updateData.status ?? existing.status;
         if (
+          currentStatus === 'missing-checkout' ||
+          existing.status === 'missing-checkout'
+        ) {
+          updateData.status = calculated.isHalfDayArrival
+            ? 'half-day'
+            : 'present';
+        } else if (
           calculated.isHalfDayArrival &&
           (currentStatus === 'present' || currentStatus === 'late')
         ) {
@@ -3449,7 +3511,15 @@ export class AttendanceService {
 
             if (attendance) {
               // Handle different attendance statuses according to schema
-              const status = attendance.status.toLowerCase();
+              const timeZone = this.getAppTimezone();
+              const isMissingCheckout = isEffectiveMissingCheckout(
+                attendance,
+                new Date(),
+                timeZone,
+              );
+              const status = isMissingCheckout
+                ? 'missing-checkout'
+                : attendance.status.toLowerCase();
 
               if (status === 'present') {
                 present++;
@@ -3460,7 +3530,11 @@ export class AttendanceService {
               } else if (status === 'late') {
                 present++; // Late is still considered present
                 late++;
-              } else if (status === 'absent') {
+              } else if (
+                status === 'absent' ||
+                status === 'missing-checkout' ||
+                status === 'missing checkout'
+              ) {
                 if (!isApprovedLeave) {
                   absents++;
                 }
@@ -3503,9 +3577,14 @@ export class AttendanceService {
                 continue;
               }
 
-              // Sum working hours (only if checkIn and checkOut exist AND not absent)
+              // Sum working hours (only if checkIn and checkOut exist AND not absent / missing-checkout)
               // We explicitly ignore working hours for 'absent' status to prevent calculation errors
-              if (attendance.workingHours && status !== 'absent') {
+              if (
+                attendance.workingHours &&
+                status !== 'absent' &&
+                status !== 'missing-checkout' &&
+                status !== 'missing checkout'
+              ) {
                 totalActualWorkedTime += Number(attendance.workingHours);
               }
 
@@ -3909,8 +3988,16 @@ export class AttendanceService {
             ? String(attendance.workingHours)
             : null;
           const statusLower = attendance.status.toLowerCase();
+          const isMissingCheckout = isEffectiveMissingCheckout(
+            attendance,
+            effectiveNow,
+            timeZone,
+          );
 
-          if (
+          if (isMissingCheckout) {
+            finalStatus = 'missing-checkout';
+            monthBucket.absentDays++;
+          } else if (
             statusLower === 'present' ||
             statusLower === 'late' ||
             statusLower === 'half-day' ||
@@ -3953,7 +4040,7 @@ export class AttendanceService {
 
         const isCheckedIn = Boolean(checkInVal);
         const checkInTimeVal = checkInVal
-          ? this.formatTime12Hour(new Date(checkInVal))
+          ? this.formatTime12HourInTimezone(new Date(checkInVal), timeZone)
           : null;
 
         monthBucket.records.push({

@@ -16,6 +16,8 @@ import { runInBackground } from '../common/utils/run-in-background.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { Decimal } from '@prisma/client/runtime/client';
 import { EOBIService } from '../eobi/eobi.service';
+import { isEffectiveMissingCheckout } from '../common/utils/attendance-policy.util';
+import { getAppTimezone } from '../common/utils/attendance-upload.util';
 
 @Injectable()
 export class PayrollService {
@@ -1695,7 +1697,12 @@ export class PayrollService {
         if (attendanceMap) {
           const dateKey = `${yearNum}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
           const att = attendanceMap.get(dateKey);
-          if (att && att.status !== 'absent') {
+          const isAbsentOrMissing =
+            att &&
+            (att.status === 'absent' ||
+              att.status === 'missing-checkout' ||
+              isEffectiveMissingCheckout(att, new Date(), getAppTimezone()));
+          if (att && !isAbsentOrMissing) {
             presentWorkingDays++;
           }
         }
@@ -2849,7 +2856,12 @@ export class PayrollService {
       }
 
       if (isHoliday || isDayOff) {
-        if (att && att.status === 'absent') {
+        if (
+          att &&
+          (att.status === 'absent' ||
+            att.status === 'missing-checkout' ||
+            isEffectiveMissingCheckout(att, new Date(), getAppTimezone()))
+        ) {
           if (bucket) {
             bucket.stats.absent++;
             if (att.notes && att.notes.includes('Sandwich rule applied')) {
@@ -2860,8 +2872,13 @@ export class PayrollService {
         continue;
       }
 
+      const isMissingCheckoutAbsent =
+        att &&
+        (att.status === 'missing-checkout' ||
+          isEffectiveMissingCheckout(att, new Date(), getAppTimezone()));
+
       if (bucket) {
-        if (att && att.status === 'absent') {
+        if (att && (att.status === 'absent' || isMissingCheckoutAbsent)) {
           bucket.stats.absent++;
         } else if (
           att &&
@@ -2881,7 +2898,8 @@ export class PayrollService {
         if (
           policy?.lateDeductionType === 'monthly-hours' &&
           att &&
-          att.status !== 'absent'
+          att.status !== 'absent' &&
+          !isMissingCheckoutAbsent
         ) {
           const isAlreadyDeductedHalfDay =
             (att.status === 'half-day' || att.status === 'halfday') &&

@@ -287,6 +287,46 @@ describe('HR Working Hours Policy Rules (Attendance & Payroll)', () => {
       expect(res.attendanceDeduction.toNumber()).toBe(1800);
     });
 
+    it('treats missing-checkout records as absent in payroll deductions until corrected via attendance request', async () => {
+      const policy = createOfficePolicy();
+      const attendances = [
+        {
+          date: new Date('2026-11-02T00:00:00.000Z'),
+          status: 'missing-checkout',
+          checkIn: new Date('2026-11-02T10:00:00.000Z'),
+          checkOut: null,
+          lateMinutes: 0,
+        },
+        {
+          date: new Date('2026-11-03T00:00:00.000Z'),
+          status: 'present',
+          checkIn: new Date('2026-11-03T10:00:00.000Z'),
+          checkOut: null, // open past 04:30 AM cutoff -> missing checkout -> absent
+          lateMinutes: 0,
+        },
+      ];
+      const service = makePayrollService(attendances) as any;
+      const effectiveStart = new Date(2026, 10, 1, 0, 0, 0, 0);
+      const effectiveEnd = new Date(2026, 10, 30, 23, 59, 59, 999);
+
+      const res = await service.calculateAttendanceDeductions(
+        { id: 'emp-1', leaveApplications: [], overtimeApplicable: true },
+        '11',
+        '2026',
+        policy,
+        [],
+        new Decimal(30000), // perDay = 1200
+        [],
+        effectiveStart,
+        effectiveEnd,
+        30,
+      );
+
+      expect(res.attendanceBreakup.absent.count).toBe(2);
+      expect(res.attendanceBreakup.absent.amount).toBe(2400);
+      expect(res.attendanceDeduction.toNumber()).toBe(2400);
+    });
+
     it('calculates monthly-hours shortfall and respects year-2000 recurring holidays', async () => {
       const shopPolicy = createOfficePolicy({
         id: 'policy-shop-1',
