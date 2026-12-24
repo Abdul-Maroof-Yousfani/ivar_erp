@@ -260,6 +260,110 @@ describe('AttendanceService - getMonthlySummary', () => {
     expect(records[1].checkIn).toBeNull();
     expect(records[1].checkInTime).toBeNull();
   });
+
+  it('returns currentStatus.isCheckedIn=true and canCheckOut=true at 1:00 AM PKT when yesterday has open or post-midnight check-in', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      prisma.employee.findUnique.mockResolvedValue({ id: employeeUuid });
+
+      const prevDate = new Date('2026-12-23T00:00:00.000Z');
+      const prevCheckIn = new Date('2026-12-23T10:00:00.000Z'); // 15:00 PKT Dec 23
+
+      prisma.attendance.findMany
+        .mockResolvedValueOnce([]) // range query for 2026-12-24
+        .mockResolvedValueOnce([
+          {
+            date: prevDate,
+            status: 'present',
+            checkIn: prevCheckIn,
+            checkOut: null,
+          },
+        ]);
+
+      const openRes: any = await service.getMonthlySummary({
+        employeeId: employeeUuid,
+        dateFrom: new Date('2026-12-24T00:00:00.000Z'),
+        dateTo: new Date('2026-12-24T00:00:00.000Z'),
+        currentTime: '2026-12-24T01:00:00+05:00',
+      });
+
+      expect(openRes.status).toBe(true);
+      expect(openRes.currentStatus).toEqual(
+        expect.objectContaining({
+          isCheckedIn: true,
+          canCheckOut: true,
+          isPostMidnightCarryover: true,
+          attendanceDate: '2026-12-23',
+          checkIn: prevCheckIn,
+          checkInTime: '03:00 PM',
+          checkOut: null,
+          checkOutTime: null,
+        }),
+      );
+
+      // Multiple check-out case: already checked out at 12:30 AM today, still before 04:30 AM -> canCheckOut remains true
+      const firstPostMidnightOut = new Date('2026-12-23T19:30:00.000Z'); // 00:30 PKT Dec 24
+      prisma.attendance.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          {
+            date: prevDate,
+            status: 'present',
+            checkIn: prevCheckIn,
+            checkOut: firstPostMidnightOut,
+          },
+        ]);
+
+      const multiOutRes: any = await service.getMonthlySummary({
+        employeeId: employeeUuid,
+        dateFrom: new Date('2026-12-24T00:00:00.000Z'),
+        dateTo: new Date('2026-12-24T00:00:00.000Z'),
+        currentTime: '2026-12-24T02:00:00+05:00',
+      });
+
+      expect(multiOutRes.currentStatus).toEqual(
+        expect.objectContaining({
+          isCheckedIn: true,
+          canCheckOut: true,
+          isPostMidnightCarryover: true,
+          attendanceDate: '2026-12-23',
+          checkOut: firstPostMidnightOut,
+          checkOutTime: '12:30 AM',
+        }),
+      );
+
+      // Past 04:30 AM cutoff (04:31 AM) -> carryover ends
+      prisma.attendance.findMany
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([
+          {
+            date: prevDate,
+            status: 'present',
+            checkIn: prevCheckIn,
+            checkOut: null,
+          },
+        ]);
+
+      const expiredRes: any = await service.getMonthlySummary({
+        employeeId: employeeUuid,
+        dateFrom: new Date('2026-12-24T00:00:00.000Z'),
+        dateTo: new Date('2026-12-24T00:00:00.000Z'),
+        currentTime: '2026-12-24T04:31:00+05:00',
+      });
+
+      expect(expiredRes.currentStatus).toEqual(
+        expect.objectContaining({
+          isCheckedIn: false,
+          canCheckOut: false,
+          isPostMidnightCarryover: false,
+          attendanceDate: '2026-12-24',
+        }),
+      );
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
+  });
 });
 
 describe('AttendanceService - list (single and multiple employees)', () => {

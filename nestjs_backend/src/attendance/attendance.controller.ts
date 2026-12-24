@@ -155,15 +155,22 @@ export class AttendanceController {
   @ApiQuery({ name: 'employeeId', required: true })
   @ApiQuery({ name: 'dateFrom', required: false })
   @ApiQuery({ name: 'dateTo', required: false })
+  @ApiQuery({
+    name: 'currentTime',
+    required: false,
+    description: 'Temporary testing ISO timestamp for post-midnight status',
+  })
   async getMonthlySummary(
     @Query('employeeId') employeeId: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
+    @Query('currentTime') currentTime?: string,
   ) {
     return this.service.getMonthlySummary({
       employeeId,
       dateFrom: dateFrom ? new Date(dateFrom) : undefined,
       dateTo: dateTo ? new Date(dateTo) : undefined,
+      currentTime,
     });
   }
 

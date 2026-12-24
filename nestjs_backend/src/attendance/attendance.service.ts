@@ -1117,6 +1117,28 @@ export class AttendanceService {
     };
   }
 
+  private formatTime12HourInTimezone(date: Date, timeZone: string): string {
+    const [hours24, minutes] = formatTimeInTimezone(date, timeZone)
+      .split(':')
+      .map(Number);
+    const period = hours24 >= 12 ? 'PM' : 'AM';
+    const hours12 = (hours24 % 12 || 12).toString().padStart(2, '0');
+    return `${hours12}:${String(minutes).padStart(2, '0')} ${period}`;
+  }
+
+  private canAttachPostMidnightCheckOut(
+    previousAtt: { checkIn?: Date | string | null; checkOut?: Date | string | null } | null | undefined,
+    referenceTime: Date,
+    timeZone: string,
+  ): boolean {
+    if (!previousAtt?.checkIn) return false;
+    if (!previousAtt.checkOut) return true;
+    return (
+      formatCalendarDateInTimezone(new Date(previousAtt.checkOut), timeZone) ===
+      formatCalendarDateInTimezone(referenceTime, timeZone)
+    );
+  }
+
   private mergeAttendanceNotes(
     existingNotes?: string | null,
     incomingNotes?: string,
@@ -1848,19 +1870,13 @@ export class AttendanceService {
           },
         });
 
-        const currentCalendarDate = formatCalendarDateInTimezone(
-          checkOutTime,
-          timeZone,
-        );
-        const canAttachToPreviousDay =
-          Boolean(previousExisting?.checkIn) &&
-          (!previousExisting?.checkOut ||
-            formatCalendarDateInTimezone(
-              new Date(previousExisting.checkOut),
-              timeZone,
-            ) === currentCalendarDate);
-
-        if (canAttachToPreviousDay) {
+        if (
+          this.canAttachPostMidnightCheckOut(
+            previousExisting,
+            checkOutTime,
+            timeZone,
+          )
+        ) {
           existing = previousExisting;
         }
       }
@@ -3698,6 +3714,7 @@ export class AttendanceService {
     employeeId: string;
     dateFrom?: Date;
     dateTo?: Date;
+    currentTime?: string;
   }) {
     try {
       const { employeeId } = filters;
@@ -3760,27 +3777,45 @@ export class AttendanceService {
         return day === 0 || day === 6;
       };
 
+      const timeZone = this.getAppTimezone();
+      const { now: effectiveNow, date: effectiveTodayDate } =
+        this.resolveTemporaryAttendanceDateAndTime(
+          undefined,
+          filters.currentTime,
+        );
+      const previousSessionDate = new Date(effectiveTodayDate);
+      previousSessionDate.setUTCDate(previousSessionDate.getUTCDate() - 1);
+
       // Get employee's attendance and leaves (efficient batch fetch)
-      const [attendances, leaveApplications] = await Promise.all([
-        this.prisma.attendance.findMany({
-          where: {
-            employeeId: employee.id,
-            date: {
-              gte: startDate,
-              lte: endDate,
+      const [attendances, leaveApplications, recentSessionRecords] =
+        await Promise.all([
+          this.prisma.attendance.findMany({
+            where: {
+              employeeId: employee.id,
+              date: {
+                gte: startDate,
+                lte: endDate,
+              },
             },
-          },
-          orderBy: { date: 'asc' },
-        }),
-        this.prisma.leaveApplication.findMany({
-          where: {
-            employeeId: employee.id,
-            status: 'approved',
-            fromDate: { lte: endDate },
-            toDate: { gte: startDate },
-          },
-        }),
-      ]);
+            orderBy: { date: 'asc' },
+          }),
+          this.prisma.leaveApplication.findMany({
+            where: {
+              employeeId: employee.id,
+              status: 'approved',
+              fromDate: { lte: endDate },
+              toDate: { gte: startDate },
+            },
+          }),
+          this.prisma.attendance.findMany({
+            where: {
+              employeeId: employee.id,
+              date: {
+                in: [effectiveTodayDate, previousSessionDate],
+              },
+            },
+          }),
+        ]);
 
       // Map leave applications by date
       const leaveMap = new Map<string, (typeof leaveApplications)[0]>();
@@ -3941,7 +3976,67 @@ export class AttendanceService {
         a.monthKey.localeCompare(b.monthKey),
       );
 
-      return { status: true, data };
+      const todayDateStr = effectiveTodayDate.toISOString().split('T')[0];
+      const yesterdayDateStr = previousSessionDate.toISOString().split('T')[0];
+      const findSessionRecord = (targetDateStr: string) =>
+        (recentSessionRecords || []).find(
+          (rec) =>
+            new Date(rec.date).toISOString().split('T')[0] === targetDateStr,
+        );
+
+      const todaySession = findSessionRecord(todayDateStr);
+      const yesterdaySession = findSessionRecord(yesterdayDateStr);
+
+      let activeSessionRecord: typeof todaySession | undefined;
+      let activeSessionDateStr = todayDateStr;
+      let isPostMidnightCarryover = false;
+
+      if (todaySession?.checkIn) {
+        activeSessionRecord = todaySession;
+      } else if (
+        isWithinPostMidnightCheckoutWindow(effectiveNow, timeZone) &&
+        this.canAttachPostMidnightCheckOut(
+          yesterdaySession,
+          effectiveNow,
+          timeZone,
+        )
+      ) {
+        activeSessionRecord = yesterdaySession;
+        activeSessionDateStr = yesterdayDateStr;
+        isPostMidnightCarryover = true;
+      }
+
+      const currentStatus = activeSessionRecord?.checkIn
+        ? {
+            isCheckedIn: true,
+            canCheckOut: true,
+            isPostMidnightCarryover,
+            attendanceDate: activeSessionDateStr,
+            checkIn: activeSessionRecord.checkIn,
+            checkInTime: this.formatTime12HourInTimezone(
+              new Date(activeSessionRecord.checkIn),
+              timeZone,
+            ),
+            checkOut: activeSessionRecord.checkOut || null,
+            checkOutTime: activeSessionRecord.checkOut
+              ? this.formatTime12HourInTimezone(
+                  new Date(activeSessionRecord.checkOut),
+                  timeZone,
+                )
+              : null,
+          }
+        : {
+            isCheckedIn: false,
+            canCheckOut: false,
+            isPostMidnightCarryover: false,
+            attendanceDate: todayDateStr,
+            checkIn: null,
+            checkInTime: null,
+            checkOut: null,
+            checkOutTime: null,
+          };
+
+      return { status: true, data, currentStatus };
     } catch (error: any) {
       return {
         status: false,
