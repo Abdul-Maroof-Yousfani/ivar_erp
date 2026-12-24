@@ -441,17 +441,18 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
     }
   });
 
-  it('ignores spoofed client date and checkInTime and enforces server time in business timezone', async () => {
+  it('accepts client date and checkInTime temporarily for testing when provided', async () => {
     // 2026-12-09 19:30:00 UTC === 2026-12-10 00:30:00 Asia/Karachi (+05:00)
     const serverNow = new Date('2026-12-09T19:30:00.000Z');
     jest.setSystemTime(serverNow);
     prisma.attendance.findUnique.mockResolvedValue(null);
 
+    const clientCheckInTime = '2026-12-01T08:00:00.000Z';
     const res = await service.checkIn(
       {
         employeeId: employeeUuid,
         date: '2026-12-01',
-        checkInTime: '2026-12-01T08:00:00.000Z',
+        checkInTime: clientCheckInTime,
       },
       { userId: 'user-1' },
     );
@@ -461,15 +462,15 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
       where: {
         employeeId_date: {
           employeeId: employeeUuid,
-          date: new Date('2026-12-10T00:00:00.000Z'),
+          date: new Date('2026-12-01T00:00:00.000Z'),
         },
       },
     });
     expect(service.create).toHaveBeenCalledWith(
       expect.objectContaining({
         employeeId: employeeUuid,
-        date: new Date('2026-12-10T00:00:00.000Z'),
-        checkIn: serverNow,
+        date: new Date('2026-12-01T00:00:00.000Z'),
+        checkIn: new Date(clientCheckInTime),
         status: 'present',
       }),
       { userId: 'user-1' },
@@ -519,8 +520,6 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
     const res = await service.checkIn(
       {
         employeeId: employeeUuid,
-        date: '2026-12-01',
-        checkInTime: '2026-12-01T08:00:00.000Z',
       },
       { userId: 'user-1' },
     );
@@ -536,26 +535,27 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
     );
   });
 
-  it('ignores spoofed client date and checkOutTime and enforces server time', async () => {
+  it('accepts client date and checkOutTime temporarily for testing when provided', async () => {
     const serverNow = new Date('2026-12-10T12:30:00.000Z');
-    const existingCheckIn = new Date('2026-12-10T04:00:00.000Z');
+    const existingCheckIn = new Date('2026-12-05T04:00:00.000Z');
     jest.setSystemTime(serverNow);
 
     prisma.attendance.findUnique.mockResolvedValue({
       id: 'att-1',
       employeeId: employeeUuid,
-      date: new Date('2026-12-10T00:00:00.000Z'),
+      date: new Date('2026-12-05T00:00:00.000Z'),
       checkIn: existingCheckIn,
       checkOut: null,
       location: null,
       notes: null,
     });
 
+    const clientCheckOutTime = '2026-12-05T13:00:00.000Z';
     const res = await service.checkOut(
       {
         employeeId: employeeUuid,
         date: '2026-12-05',
-        checkOutTime: '2026-12-10T20:00:00.000Z',
+        checkOutTime: clientCheckOutTime,
       },
       { userId: 'user-1' },
     );
@@ -565,7 +565,7 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
       where: {
         employeeId_date: {
           employeeId: employeeUuid,
-          date: new Date('2026-12-10T00:00:00.000Z'),
+          date: new Date('2026-12-05T00:00:00.000Z'),
         },
       },
     });
@@ -573,10 +573,68 @@ describe('AttendanceService - Server-Time Enforcement (checkIn / checkOut)', () 
       'att-1',
       expect.objectContaining({
         checkIn: existingCheckIn,
-        checkOut: serverNow,
+        checkOut: new Date(clientCheckOutTime),
       }),
       { userId: 'user-1' },
     );
+  });
+
+  it('links client-supplied post-midnight checkOutTime (12:30 AM) to previous day open check-in', async () => {
+    const originalTz = process.env.APP_TIMEZONE;
+    process.env.APP_TIMEZONE = 'Asia/Karachi';
+    try {
+      const prevCheckIn = new Date('2026-12-23T10:00:00.000Z'); // 15:00 PKT Dec 23
+      const clientCheckOut = '2026-12-24T00:30:00+05:00'; // 12:30 AM PKT Dec 24
+
+      prisma.attendance.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({
+          id: 'att-prev-client',
+          employeeId: employeeUuid,
+          date: new Date('2026-12-23T00:00:00.000Z'),
+          checkIn: prevCheckIn,
+          checkOut: null,
+          location: null,
+          notes: null,
+        });
+
+      const res = await service.checkOut(
+        {
+          employeeId: employeeUuid,
+          date: '2026-12-23T19:30:00.000Z',
+          checkOutTime: '2026-12-23T19:30:00.000Z',
+        },
+        { userId: 'user-1' },
+      );
+
+      expect(res.status).toBe(true);
+      expect(prisma.attendance.findUnique).toHaveBeenNthCalledWith(1, {
+        where: {
+          employeeId_date: {
+            employeeId: employeeUuid,
+            date: new Date('2026-12-24T00:00:00.000Z'),
+          },
+        },
+      });
+      expect(prisma.attendance.findUnique).toHaveBeenNthCalledWith(2, {
+        where: {
+          employeeId_date: {
+            employeeId: employeeUuid,
+            date: new Date('2026-12-23T00:00:00.000Z'),
+          },
+        },
+      });
+      expect(service.update).toHaveBeenCalledWith(
+        'att-prev-client',
+        expect.objectContaining({
+          checkIn: prevCheckIn,
+          checkOut: new Date('2026-12-23T19:30:00.000Z'),
+        }),
+        { userId: 'user-1' },
+      );
+    } finally {
+      process.env.APP_TIMEZONE = originalTz;
+    }
   });
 
   it('rejects checkOut when today record has no checkIn yet', async () => {
