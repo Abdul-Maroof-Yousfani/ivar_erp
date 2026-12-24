@@ -1070,73 +1070,6 @@ export class AttendanceService {
     return { now, date };
   }
 
-  /**
-   * TEMPORARY FOR TESTING: Use client-supplied date / checkInTime / checkOutTime when provided,
-   * falling back to server date & time when omitted. Revert to getServerAttendanceDateAndTime()
-   * after mobile post-midnight testing is complete.
-   */
-  private resolveTemporaryAttendanceDateAndTime(
-    clientDate?: string | Date,
-    clientTime?: string | Date,
-  ): { now: Date; date: Date } {
-    const server = this.getServerAttendanceDateAndTime();
-    const timeZone = this.getAppTimezone();
-
-    let parsedTime: Date | null = null;
-    if (clientTime instanceof Date && !isNaN(clientTime.getTime())) {
-      parsedTime = clientTime;
-    } else if (typeof clientTime === 'string' && clientTime.trim()) {
-      const trimmed = clientTime.trim();
-      if (/(Z|[+-]\d{2}:?\d{2})$/i.test(trimmed)) {
-        const dt = new Date(trimmed);
-        if (!isNaN(dt.getTime())) parsedTime = dt;
-      } else {
-        const baseForDate =
-          (clientDate ? parseAttendanceDate(clientDate) : null) || server.date;
-        const parsed = parseAttendanceTimeOrDateTime(
-          trimmed,
-          baseForDate,
-          timeZone,
-        );
-        if (parsed?.date) {
-          parsedTime = parsed.date;
-        } else {
-          const dt = new Date(trimmed);
-          if (!isNaN(dt.getTime())) parsedTime = dt;
-        }
-      }
-    }
-
-    let resolvedDate = server.date;
-    if (clientDate) {
-      const clientDateStr =
-        typeof clientDate === 'string' ? clientDate.trim() : '';
-      const hasOffset =
-        clientDate instanceof Date ||
-        /(Z|[+-]\d{2}:?\d{2})$/i.test(clientDateStr);
-      if (hasOffset) {
-        const dt = new Date(clientDate);
-        if (!isNaN(dt.getTime())) {
-          const dateStr = formatCalendarDateInTimezone(dt, timeZone);
-          resolvedDate = new Date(`${dateStr}T00:00:00.000Z`);
-        }
-      } else {
-        const parsedDate = parseAttendanceDate(clientDate);
-        if (parsedDate) {
-          resolvedDate = parsedDate;
-        }
-      }
-    } else if (parsedTime) {
-      const dateStr = formatCalendarDateInTimezone(parsedTime, timeZone);
-      resolvedDate = new Date(`${dateStr}T00:00:00.000Z`);
-    }
-
-    return {
-      now: parsedTime || server.now,
-      date: resolvedDate,
-    };
-  }
-
   private formatTime12HourInTimezone(date: Date, timeZone: string): string {
     const [hours24, minutes] = formatTimeInTimezone(date, timeZone)
       .split(':')
@@ -1786,9 +1719,8 @@ export class AttendanceService {
         };
       }
 
-      // TEMPORARY FOR TESTING: honor client-supplied date/checkInTime if provided
-      const { now: checkInTime, date } =
-        this.resolveTemporaryAttendanceDateAndTime(body.date, body.checkInTime);
+      // Always enforce server date and time; ignore any client-supplied date/checkInTime
+      const { now: checkInTime, date } = this.getServerAttendanceDateAndTime();
       const timeZone = this.getAppTimezone();
 
       const existing = await this.prisma.attendance.findUnique({
@@ -1895,9 +1827,8 @@ export class AttendanceService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
-      // TEMPORARY FOR TESTING: honor client-supplied date/checkOutTime if provided
-      const { now: checkOutTime, date } =
-        this.resolveTemporaryAttendanceDateAndTime(body.date, body.checkOutTime);
+      // Always enforce server date and time; ignore any client-supplied date/checkOutTime
+      const { now: checkOutTime, date } = this.getServerAttendanceDateAndTime();
       const timeZone = this.getAppTimezone();
 
       const todayExisting = await this.prisma.attendance.findUnique({
@@ -3793,7 +3724,6 @@ export class AttendanceService {
     employeeId: string;
     dateFrom?: Date;
     dateTo?: Date;
-    currentTime?: string;
   }) {
     try {
       const { employeeId } = filters;
@@ -3858,10 +3788,7 @@ export class AttendanceService {
 
       const timeZone = this.getAppTimezone();
       const { now: effectiveNow, date: effectiveTodayDate } =
-        this.resolveTemporaryAttendanceDateAndTime(
-          undefined,
-          filters.currentTime,
-        );
+        this.getServerAttendanceDateAndTime();
       const previousSessionDate = new Date(effectiveTodayDate);
       previousSessionDate.setUTCDate(previousSessionDate.getUTCDate() - 1);
 
