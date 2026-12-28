@@ -255,11 +255,6 @@ export function PrintReceipt({
         const dataUrl = await htmlToImage.toPng(reportRef.current, {
           backgroundColor: "#ffffff",
           pixelRatio: 2,
-          style: {
-            position: "relative",
-            left: "0",
-            top: "0",
-          },
         });
 
         const imgProps = new jsPDF().getImageProperties(dataUrl);
@@ -673,11 +668,19 @@ export function PrintReceipt({
                     : "w-full max-w-[210mm] h-fit shadow-lg border rounded-sm overflow-hidden bg-white"
                 }
               >
-                {layout === "thermal" ? (
-                  <ReceiptBody {...bodyProps} />
-                ) : (
-                  <A4InvoiceBody {...bodyProps} />
-                )}
+                <div
+                  ref={reportRef}
+                  className={cn(
+                    "bg-white text-black",
+                    layout === "thermal" ? "p-2" : "",
+                  )}
+                >
+                  {layout === "thermal" ? (
+                    <ReceiptBody {...bodyProps} />
+                  ) : (
+                    <A4InvoiceBody {...bodyProps} />
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -728,7 +731,6 @@ export function PrintReceipt({
         createPortal(
           <div
             id="receipt-print-root"
-            ref={reportRef}
             style={{
               position: "fixed",
               left: "-9999px",
