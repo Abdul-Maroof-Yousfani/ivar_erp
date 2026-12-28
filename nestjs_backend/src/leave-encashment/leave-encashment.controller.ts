@@ -58,7 +58,7 @@ export class LeaveEncashmentController {
   // ---------------------------------------------------------------------
 
   @Get('leave-encashments/my/eligibility')
-  @Permissions('hr.leave-encashment.request')
+  @Permissions('hr.leave-encashment.request', 'hr.leave-encashment.create')
   @ApiOperation({
     summary:
       '[Mobile] My leave balances available for encashment + per day amount',
@@ -68,7 +68,11 @@ export class LeaveEncashmentController {
   }
 
   @Get('leave-encashments/my')
-  @Permissions('hr.leave-encashment.request')
+  @Permissions(
+    'hr.leave-encashment.request',
+    'hr.leave-encashment.read',
+    'hr.leave-encashment.create',
+  )
   @ApiOperation({ summary: '[Mobile] List my leave encashment requests' })
   async listMy(@Req() req: any, @Query() query: ListMyLeaveEncashmentQueryDto) {
     return this.service.listMy(buildCtx(req).userId, {
@@ -79,7 +83,7 @@ export class LeaveEncashmentController {
   }
 
   @Post('leave-encashments/my')
-  @Permissions('hr.leave-encashment.request')
+  @Permissions('hr.leave-encashment.request', 'hr.leave-encashment.create')
   @ApiOperation({
     summary:
       '[Mobile] Submit my leave encashment request (amount is calculated on server)',
@@ -90,7 +94,11 @@ export class LeaveEncashmentController {
   }
 
   @Get('leave-encashments/my/:id')
-  @Permissions('hr.leave-encashment.request')
+  @Permissions(
+    'hr.leave-encashment.request',
+    'hr.leave-encashment.read',
+    'hr.leave-encashment.create',
+  )
   @ApiOperation({
     summary: '[Mobile] My request detail with remarks timeline',
   })
@@ -99,7 +107,7 @@ export class LeaveEncashmentController {
   }
 
   @Post('leave-encashments/my/:id/cancel')
-  @Permissions('hr.leave-encashment.request')
+  @Permissions('hr.leave-encashment.request', 'hr.leave-encashment.create')
   @ApiOperation({
     summary: '[Mobile] Cancel my request (only before the approver decides)',
   })

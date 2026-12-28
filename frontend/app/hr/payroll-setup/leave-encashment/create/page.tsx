@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import {
-  getEmployeesForDropdown,
+  getAllEmployeesForDropdown,
   getEmployeeById,
   type EmployeeDropdownOption,
 } from "@/lib/actions/employee";
@@ -138,7 +138,7 @@ export default function CreateLeaveEncashmentPage() {
   useEffect(() => {
     const fetchEmployees = async () => {
       try {
-        const result = await getEmployeesForDropdown();
+        const result = await getAllEmployeesForDropdown();
         if (result.status && result.data) {
           setEmployees(result.data);
         } else {
@@ -237,9 +237,40 @@ export default function CreateLeaveEncashmentPage() {
 
     setIsSearching(true);
     try {
-      const selectedEmployees = filters.employeeId
+      let selectedEmployees = filters.employeeId
         ? filteredEmployees.filter((e) => e.id === filters.employeeId)
         : filteredEmployees;
+
+      // Fallback when a specific employee (e.g. logged-in user) isn't in the dropdown list
+      if (selectedEmployees.length === 0 && filters.employeeId) {
+        const fromAll = employees.find((e) => e.id === filters.employeeId);
+        if (fromAll) {
+          selectedEmployees = [fromAll];
+        } else if (filters.employeeId === loginId && user?.employee) {
+          selectedEmployees = [
+            {
+              id: filters.employeeId,
+              employeeId: user.employee.employeeId || "",
+              employeeName: `${user.firstName || ""} ${user.lastName || ""}`.trim() || "Employee",
+              departmentId: "",
+              departmentName: user.employee.department?.name || "",
+              subDepartmentId: "",
+              subDepartmentName: "",
+              designationName: user.employee.designation?.name || "",
+            } as EmployeeDropdownOption,
+          ];
+        } else {
+          selectedEmployees = [
+            {
+              id: filters.employeeId,
+              employeeId: "",
+              employeeName: "",
+              departmentId: "",
+              subDepartmentId: "",
+            } as EmployeeDropdownOption,
+          ];
+        }
+      }
 
       if (selectedEmployees.length === 0) {
         toast.error("No employees found for the selected filters");
@@ -272,16 +303,16 @@ export default function CreateLeaveEncashmentPage() {
             return {
               id: emp.id,
               employeeId: emp.id,
-              employeeCode: emp.employeeId,
-              employeeName: emp.employeeName,
+              employeeCode: employeeData?.employeeId || emp.employeeId,
+              employeeName: employeeData?.employeeName || emp.employeeName,
               country: employeeData?.countryName || "—",
               province: employeeData?.provinceName || "—",
               city: employeeData?.cityName || "—",
               area: employeeData?.locationName || "—",
               station: employeeData?.locationName || "—",
-              department: emp.departmentName || "—",
-              subDepartment: emp.subDepartmentName || "—",
-              designation: emp.designationName || "—",
+              department: employeeData?.departmentName || emp.departmentName || "—",
+              subDepartment: employeeData?.subDepartmentName || emp.subDepartmentName || "—",
+              designation: employeeData?.designationName || emp.designationName || "—",
               encashmentDate: filters.encashmentDate,
               leaveTypeId: defaultBal?.leaveTypeId || "",
               leaveBalances,
