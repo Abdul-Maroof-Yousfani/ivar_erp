@@ -821,6 +821,11 @@ export const PERMISSIONS = [
     name: 'hr.leave-encashment.approve',
     description: 'Approve Leave Encashment',
   },
+  {
+    name: 'hr.leave-encashment.request',
+    description:
+      'Request Leave Encashment (self-service / mobile: submit, view and cancel own requests)',
+  },
 
   // Advance Salary
   {

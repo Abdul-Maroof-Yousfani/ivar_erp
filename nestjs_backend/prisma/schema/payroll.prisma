@@ -204,7 +204,13 @@ model LeaveEncashment {
   updatedById      String?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
+  leaveTypeId      String?
+  employeeNote     String?
+  source           String    @default("web")
+  reviewStartedAt  DateTime?
+  reviewStartedById String?
   employee         Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  actions          LeaveEncashmentAction[]
 
   @@index([employeeId])
   @@index([paymentMonth, paymentYear])
@@ -212,6 +218,24 @@ model LeaveEncashment {
   @@index([approvalStatus])
   @@index([status])
   @@index([encashmentDate])
+  @@index([leaveTypeId])
+}
+
+// Remarks / audit timeline for each leave encashment request
+model LeaveEncashmentAction {
+  id           String          @id @default(uuid())
+  encashmentId String
+  level        Int?
+  action       String
+  remarks      String?
+  actorUserId  String
+  actorName    String
+  actorRole    String
+  details      Json?
+  createdAt    DateTime        @default(now())
+  encashment   LeaveEncashment @relation(fields: [encashmentId], references: [id], onDelete: Cascade)
+
+  @@index([encashmentId])
 }
 
 model Payroll {

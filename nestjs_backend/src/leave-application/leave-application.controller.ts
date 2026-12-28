@@ -31,7 +31,11 @@ export class LeaveApplicationController {
   constructor(private service: LeaveApplicationService,) {}
 
   @Get('leave-applications/balance/:employeeId')
-  @Permissions('hr.leave.read')
+  @Permissions(
+    'hr.leave.read',
+    'hr.leave-encashment.create',
+    'hr.leave-encashment.request',
+  )
   @ApiOperation({ summary: 'Get leave balance for employee' })
   async getLeaveBalance(@Param('employeeId') employeeId: string) {
     return this.service.getLeaveBalance(employeeId);

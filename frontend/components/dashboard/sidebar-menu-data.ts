@@ -1350,6 +1350,7 @@ export const menuData: MenuItem[] = [
       "hr.provident-fund.create",
       "hr.leave-encashment.read",
       "hr.leave-encashment.create",
+      "hr.leave-encashment.approve",
     ],
     children: [
       {
@@ -1513,28 +1514,27 @@ export const menuData: MenuItem[] = [
       //     },
       //   ],
       // },
-      // {
-      //   title: "Leave Encashment",
-      //   icon: Coins,
-      //   permissions: ["hr.leave-encashment.read", "hr.leave-encashment.create"],
-      //   children: [
-      //     {
-      //       title: "Create",
-      //       href: "/hr/payroll-setup/leave-encashment/create",
-      //       permissions: ["hr.leave-encashment.create"],
-      //     },
-      //     {
-      //       title: "List",
-      //       href: "/hr/payroll-setup/leave-encashment/list",
-      //       permissions: ["hr.leave-encashment.read"],
-      //     },
-      //     {
-      //       title: "Request Forwarding",
-      //       href: "/hr/request-forwarding?type=leave-encashment",
-      //       permissions: ["hr.request-forwarding.leave-encashment"],
-      //     },
-      //   ],
-      // },
+      {
+        title: "Leave Encashment",
+        icon: Coins,
+        permissions: [
+          "hr.leave-encashment.read",
+          "hr.leave-encashment.create",
+          "hr.leave-encashment.approve",
+        ],
+        children: [
+          {
+            title: "Create",
+            href: "/hr/payroll-setup/leave-encashment/create",
+            permissions: ["hr.leave-encashment.create"],
+          },
+          {
+            title: "List",
+            href: "/hr/payroll-setup/leave-encashment/list",
+            permissions: ["hr.leave-encashment.read", "hr.leave-encashment.approve"],
+          },
+        ],
+      },
 
       {
         title: "PF for Employee",

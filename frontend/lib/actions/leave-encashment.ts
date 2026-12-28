@@ -1,11 +1,35 @@
 "use server";
 import { authFetch } from "@/lib/auth";
+import { revalidatePath } from "next/cache";
+
+export type EncashmentWorkflowStatus =
+  | "submitted"
+  | "pending_hr_admin"
+  | "pending_ceo"
+  | "completed"
+  | "rejected"
+  | "cancelled";
+
+export interface LeaveEncashmentActionItem {
+  id: string;
+  action: string;
+  level?: number | null;
+  actorName: string;
+  actorRole: string;
+  remarks?: string | null;
+  details?: {
+    before?: { days?: number; amount?: number; paymentMonthYear?: string };
+    after?: { days?: number; amount?: number; paymentMonthYear?: string };
+  } | null;
+  at: string;
+}
 
 export interface LeaveEncashment {
   id: string;
   employeeId: string;
   employee?: {
     id: string;
+    userId?: string | null;
     employeeId: string;
     employeeName: string;
     department?: {
@@ -17,6 +41,10 @@ export interface LeaveEncashment {
       name: string;
     };
   };
+  leaveTypeId?: string | null;
+  leaveTypeName?: string | null;
+  employeeNote?: string | null;
+  source?: string;
   encashmentDate: string;
   encashmentDays: number | string;
   encashmentAmount: number | string;
@@ -26,7 +54,17 @@ export interface LeaveEncashment {
   grossSalary?: number | string | null;
   annualSalary?: number | string | null;
   perDayAmount?: number | string | null;
-  approvalStatus: string; // pending, approved, rejected
+  approval1?: string | null;
+  approval1Status?: string | null;
+  approval1Date?: string | null;
+  approval2?: string | null;
+  approval2Status?: string | null;
+  approval2Date?: string | null;
+  reviewStartedAt?: string | null;
+  workflowStatus?: EncashmentWorkflowStatus;
+  workflowLabel?: string;
+  timeline?: LeaveEncashmentActionItem[];
+  approvalStatus: string; // pending, approved, rejected, cancelled
   approvedById?: string;
   approvedBy?: {
     id: string;
@@ -116,10 +154,11 @@ export async function createLeaveEncashment(data: {
     grossSalary?: number;
     annualSalary?: number;
     perDayAmount?: number;
+    leaveTypeId?: string;
+    employeeNote?: string;
   }>;
 }): Promise<{ status: boolean; data?: LeaveEncashment[]; message?: string }> {
   try {
-    // Parse paymentMonthYear (format: "YYYY-MM")
     const leaveEncashments = data.leaveEncashments.map((item) => {
       const [year, month] = item.paymentMonthYear.split("-");
       return {
@@ -133,6 +172,8 @@ export async function createLeaveEncashment(data: {
         grossSalary: item.grossSalary,
         annualSalary: item.annualSalary,
         perDayAmount: item.perDayAmount,
+        ...(item.leaveTypeId ? { leaveTypeId: item.leaveTypeId } : {}),
+        ...(item.employeeNote ? { employeeNote: item.employeeNote } : {}),
       };
     });
     const res = await authFetch(`/leave-encashments`, {
@@ -144,6 +185,9 @@ export async function createLeaveEncashment(data: {
     if (!res.ok) {
       const errorData = res.data || { message: "Failed to create leave encashment" };
       return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    if (res.data?.status) {
+      revalidatePath("/hr/payroll-setup/leave-encashment/list");
     }
     return res.data;
   } catch (error) {
@@ -189,6 +233,9 @@ export async function updateLeaveEncashment(
       const errorData = res.data || { message: "Failed to update leave encashment" };
       return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
     }
+    if (res.data?.status) {
+      revalidatePath("/hr/payroll-setup/leave-encashment/list");
+    }
     return res.data;
   } catch (error) {
     console.error("Error updating leave encashment:", error);
@@ -196,16 +243,53 @@ export async function updateLeaveEncashment(
   }
 }
 
-// Approve leave encashment
-export async function approveLeaveEncashment(id: string): Promise<{ status: boolean; data?: LeaveEncashment; message?: string }> {
+// Start review (HR Admin moves Submitted -> Pending at HR Admin)
+export async function startLeaveEncashmentReview(
+  id: string
+): Promise<{ status: boolean; data?: LeaveEncashment; message?: string }> {
   try {
-    const res = await authFetch(`/leave-encashments/${id}/approve`, {
+    const res = await authFetch(`/leave-encashments/${id}/start-review`, {
       method: "POST",
       body: JSON.stringify({}),
     });
     if (!res.ok) {
+      const errorData = res.data || { message: "Failed to start review" };
+      return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    if (res.data?.status) {
+      revalidatePath("/hr/payroll-setup/leave-encashment/list");
+      revalidatePath(`/hr/payroll-setup/leave-encashment/view/${id}`);
+    }
+    return res.data;
+  } catch (error) {
+    console.error("Error starting leave encashment review:", error);
+    return { status: false, message: error instanceof Error ? error.message : "Failed to start review" };
+  }
+}
+
+// Approve leave encashment
+export async function approveLeaveEncashment(
+  id: string,
+  payload?: {
+    remarks?: string;
+    days?: number;
+    amount?: number;
+    paymentMonth?: string;
+    paymentYear?: string;
+  }
+): Promise<{ status: boolean; data?: LeaveEncashment; message?: string }> {
+  try {
+    const res = await authFetch(`/leave-encashments/${id}/approve`, {
+      method: "POST",
+      body: JSON.stringify(payload || {}),
+    });
+    if (!res.ok) {
       const errorData = res.data || { message: "Failed to approve leave encashment" };
       return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    if (res.data?.status) {
+      revalidatePath("/hr/payroll-setup/leave-encashment/list");
+      revalidatePath(`/hr/payroll-setup/leave-encashment/view/${id}`);
     }
     return res.data;
   } catch (error) {
@@ -215,15 +299,29 @@ export async function approveLeaveEncashment(id: string): Promise<{ status: bool
 }
 
 // Reject leave encashment
-export async function rejectLeaveEncashment(id: string, rejectionReason?: string): Promise<{ status: boolean; data?: LeaveEncashment; message?: string }> {
+export async function rejectLeaveEncashment(
+  id: string,
+  reasonOrPayload: string | { remarks?: string; rejectionReason?: string }
+): Promise<{ status: boolean; data?: LeaveEncashment; message?: string }> {
   try {
+    const body =
+      typeof reasonOrPayload === "string"
+        ? { remarks: reasonOrPayload, rejectionReason: reasonOrPayload }
+        : {
+            remarks: reasonOrPayload?.remarks || reasonOrPayload?.rejectionReason,
+            rejectionReason: reasonOrPayload?.rejectionReason || reasonOrPayload?.remarks,
+          };
     const res = await authFetch(`/leave-encashments/${id}/reject`, {
       method: "POST",
-      body: JSON.stringify({ rejectionReason }),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
       const errorData = res.data || { message: "Failed to reject leave encashment" };
       return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    if (res.data?.status) {
+      revalidatePath("/hr/payroll-setup/leave-encashment/list");
+      revalidatePath(`/hr/payroll-setup/leave-encashment/view/${id}`);
     }
     return res.data;
   } catch (error) {
@@ -241,6 +339,9 @@ export async function deleteLeaveEncashment(id: string): Promise<{ status: boole
     if (!res.ok) {
       const errorData = res.data || { message: "Failed to delete leave encashment" };
       return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    if (res.data?.status) {
+      revalidatePath("/hr/payroll-setup/leave-encashment/list");
     }
     return res.data;
   } catch (error) {

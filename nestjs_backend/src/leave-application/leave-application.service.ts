@@ -146,6 +146,33 @@ export class LeaveApplicationService {
         },
       });
 
+      // Leave encashments (only those linked to a leave type are deducted).
+      // - approved  => encashed (permanently deducted)
+      // - pending   => reserved (cannot be taken or encashed twice)
+      // Legacy web records without leaveTypeId are intentionally ignored.
+      const encashments = await this.prisma.leaveEncashment.findMany({
+        where: {
+          employeeId,
+          leaveTypeId: { not: null },
+          approvalStatus: { in: ['approved', 'pending'] },
+          NOT: { status: 'cancelled' },
+        },
+        select: {
+          leaveTypeId: true,
+          encashmentDays: true,
+          approvalStatus: true,
+        },
+      });
+      const encashedMap = new Map<string, number>();
+      const pendingEncashMap = new Map<string, number>();
+      encashments.forEach((enc) => {
+        const key = enc.leaveTypeId as string;
+        const days = Number(enc.encashmentDays);
+        const target =
+          enc.approvalStatus === 'approved' ? encashedMap : pendingEncashMap;
+        target.set(key, (target.get(key) || 0) + days);
+      });
+
       // Fetch LeaveType names from Master DB
       const leaveTypeIds = [
         ...new Set([
@@ -189,7 +216,18 @@ export class LeaveApplicationService {
       const leaveBalances = leavesPolicy.leaveTypes.map((policyLeaveType) => {
         const totalLeaves = policyLeaveType.numberOfLeaves;
         const usedLeaves = usedLeavesMap.get(policyLeaveType.leaveTypeId) || 0;
-        const remainingLeaves = Math.max(0, totalLeaves - usedLeaves);
+        const encashedLeaves =
+          encashedMap.get(policyLeaveType.leaveTypeId) || 0;
+        const pendingEncashmentLeaves =
+          pendingEncashMap.get(policyLeaveType.leaveTypeId) || 0;
+        const remainingLeaves = Math.max(
+          0,
+          totalLeaves - usedLeaves - encashedLeaves,
+        );
+        const availableLeaves = Math.max(
+          0,
+          remainingLeaves - pendingEncashmentLeaves,
+        );
         const leaveType = leaveTypeMap.get(policyLeaveType.leaveTypeId);
 
         return {
@@ -199,6 +237,11 @@ export class LeaveApplicationService {
           totalLeaves,
           usedLeaves: Math.round(usedLeaves * 100) / 100, // Round to 2 decimal places
           remainingLeaves: Math.round(remainingLeaves * 100) / 100,
+          encashedLeaves: Math.round(encashedLeaves * 100) / 100,
+          pendingEncashmentLeaves:
+            Math.round(pendingEncashmentLeaves * 100) / 100,
+          // remaining minus days reserved by pending encashment requests
+          availableLeaves: Math.round(availableLeaves * 100) / 100,
         };
       });
 
@@ -290,7 +333,7 @@ export class LeaveApplicationService {
         (bal: any) => bal.leaveTypeId === body.leaveTypeId,
       );
 
-      if (!leaveBalance || leaveBalance.remainingLeaves <= 0) {
+      if (!leaveBalance || leaveBalance.availableLeaves <= 0) {
         return { status: false, message: 'Insufficient leave balance' };
       }
 
@@ -331,7 +374,7 @@ export class LeaveApplicationService {
         daysToDeduct = diffDays * 0.25;
       }
 
-      if (daysToDeduct > leaveBalance.remainingLeaves) {
+      if (daysToDeduct > leaveBalance.availableLeaves) {
         return {
           status: false,
           message: 'Requested days exceed remaining leave balance',

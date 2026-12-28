@@ -6,6 +6,7 @@ import {
   mixin,
   Type,
 } from '@nestjs/common';
+import { formatPermissionDeniedMessage } from '../utils/permission-error.util';
 
 /**
  * PermissionGuard Factory
@@ -20,13 +21,15 @@ export const PermissionGuard = (
     canActivate(context: ExecutionContext): boolean {
       const { user } = context.switchToHttp().getRequest();
 
-      if (!user || !user.permissions) {
-        throw new ForbiddenException('User permissions not found in token');
-      }
-
       const permissionsArray = Array.isArray(requiredPermissions)
         ? requiredPermissions
         : [requiredPermissions];
+
+      if (!user || !user.permissions) {
+        throw new ForbiddenException(
+          formatPermissionDeniedMessage(permissionsArray),
+        );
+      }
 
       // If user has '*' permission, they are super admin/admin and bypass checks
       if (user.permissions.includes('*')) {
@@ -39,7 +42,7 @@ export const PermissionGuard = (
 
       if (!hasPermission) {
         throw new ForbiddenException(
-          `Missing required permission(s): ${permissionsArray.join(', ')}`,
+          formatPermissionDeniedMessage(permissionsArray),
         );
       }
 

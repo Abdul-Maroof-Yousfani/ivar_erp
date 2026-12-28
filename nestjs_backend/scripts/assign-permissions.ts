@@ -110,7 +110,7 @@ async function main() {
             // Loan / Advance
             'hr.loan-request.create', 'hr.loan-request.read',
             'hr.advance-salary.create', 'hr.advance-salary.read',
-            'hr.leave-encashment.create', 'hr.leave-encashment.read',
+            'hr.leave-encashment.request',
             // General Info
             'hr.holiday.read',
             'hr.working-hour-policy.read',

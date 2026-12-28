@@ -21,37 +21,111 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { EllipsisIcon, Eye, Loader2, Pencil, Trash2, CheckCircle2, XCircle } from "lucide-react";
+import {
+  EllipsisIcon,
+  Eye,
+  Loader2,
+  Trash2,
+  CheckCircle2,
+  XCircle,
+  PlayCircle,
+} from "lucide-react";
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import Link from "next/link";
 import { format } from "date-fns";
-import { deleteLeaveEncashment, approveLeaveEncashment, rejectLeaveEncashment } from "@/lib/actions/leave-encashment";
+import {
+  deleteLeaveEncashment,
+  approveLeaveEncashment,
+  rejectLeaveEncashment,
+  startLeaveEncashmentReview,
+  type EncashmentWorkflowStatus,
+  type LeaveEncashmentActionItem,
+} from "@/lib/actions/leave-encashment";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useAuth } from "@/components/providers/auth-provider";
+
+const PAYMENT_MONTHS = [
+  { value: "01", label: "January" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
+];
 
 export type LeaveEncashmentRow = {
   id: string;
   sNo: number;
   employeeId: string;
+  employeeUserId?: string | null;
   employeeName: string;
   employeeCode: string;
+  leaveTypeId?: string | null;
+  leaveTypeName?: string | null;
   encashmentDate: string;
   encashmentDays: number;
   encashmentAmount: number;
+  perDayAmount?: number | null;
+  paymentMonth: string;
+  paymentYear: string;
+  paymentMonthYear: string;
   approvalStatus: string;
+  approval1?: string | null;
+  approval1Status?: string | null;
+  approval2?: string | null;
+  approval2Status?: string | null;
+  workflowStatus: EncashmentWorkflowStatus;
+  workflowLabel: string;
+  rejectionReason?: string | null;
+  employeeNote?: string | null;
+  source?: string;
   status: string;
   createdAt: string;
   createdById?: string;
+  timeline?: LeaveEncashmentActionItem[];
 };
 
-const approvalStatusVariant = (status: string) => {
-  if (status === "approved") return "default";
-  if (status === "rejected") return "destructive";
+const workflowBadgeVariant = (status: EncashmentWorkflowStatus) => {
+  if (status === "completed") return "default";
+  if (status === "rejected" || status === "cancelled") return "destructive";
+  if (status === "pending_ceo" || status === "pending_hr_admin") return "outline";
   return "secondary";
 };
+
+function getPendingLevel(row: LeaveEncashmentRow): 1 | 2 | null {
+  if (
+    row.approvalStatus === "approved" ||
+    row.approvalStatus === "rejected" ||
+    row.approvalStatus === "cancelled" ||
+    row.status === "cancelled"
+  ) {
+    return null;
+  }
+  if (row.approval1Status !== "approved" && row.approval1Status !== "auto-approved") {
+    return 1;
+  }
+  if (row.approval2 && row.approval2Status !== "approved") {
+    return 2;
+  }
+  return null;
+}
 
 export const columns: ColumnDef<LeaveEncashmentRow>[] = [
   {
@@ -89,12 +163,27 @@ export const columns: ColumnDef<LeaveEncashmentRow>[] = [
     accessorKey: "employeeName",
     size: 200,
     enableSorting: true,
-    cell: ({ row }) => <HighlightText text={row.original.employeeName} />,
+    cell: ({ row }) => (
+      <div>
+        <HighlightText text={row.original.employeeName} />
+        <div className="text-xs text-muted-foreground">
+          {row.original.employeeCode}
+          {row.original.source === "mobile" ? " • Mobile" : ""}
+        </div>
+      </div>
+    ),
+  },
+  {
+    header: "Leave Type",
+    accessorKey: "leaveTypeName",
+    size: 140,
+    enableSorting: true,
+    cell: ({ row }) => row.original.leaveTypeName || "—",
   },
   {
     header: "Encashment Date",
     accessorKey: "encashmentDate",
-    size: 150,
+    size: 130,
     enableSorting: true,
     cell: ({ row }) => {
       const date = row.original.encashmentDate;
@@ -107,16 +196,16 @@ export const columns: ColumnDef<LeaveEncashmentRow>[] = [
     },
   },
   {
-    header: "Encashment Days",
+    header: "Days",
     accessorKey: "encashmentDays",
-    size: 150,
+    size: 80,
     enableSorting: true,
     cell: ({ row }) => row.original.encashmentDays.toFixed(1),
   },
   {
-    header: "Encashment Amount",
+    header: "Amount",
     accessorKey: "encashmentAmount",
-    size: 180,
+    size: 130,
     enableSorting: true,
     cell: ({ row }) =>
       row.original.encashmentAmount.toLocaleString("en-US", {
@@ -125,13 +214,20 @@ export const columns: ColumnDef<LeaveEncashmentRow>[] = [
       }),
   },
   {
-    header: "Approval 1",
-    accessorKey: "approvalStatus",
-    size: 130,
+    header: "Pay Month",
+    accessorKey: "paymentMonthYear",
+    size: 110,
+    enableSorting: true,
+    cell: ({ row }) => row.original.paymentMonthYear || "—",
+  },
+  {
+    header: "Status",
+    accessorKey: "workflowLabel",
+    size: 160,
     enableSorting: true,
     cell: ({ row }) => (
-      <Badge variant={approvalStatusVariant(row.original.approvalStatus)}>
-        {row.original.approvalStatus.charAt(0).toUpperCase() + row.original.approvalStatus.slice(1)}
+      <Badge variant={workflowBadgeVariant(row.original.workflowStatus)}>
+        {row.original.workflowLabel}
       </Badge>
     ),
   },
@@ -156,10 +252,55 @@ function RowActions({ row }: RowActionsProps) {
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [approveDialog, setApproveDialog] = useState(false);
   const [rejectDialog, setRejectDialog] = useState(false);
+
+  const [remarks, setRemarks] = useState("");
+  const [daysInput, setDaysInput] = useState(record.encashmentDays.toString());
+  const [amountInput, setAmountInput] = useState(record.encashmentAmount.toString());
+  const [paymentMonthYear, setPaymentMonthYear] = useState(
+    record.paymentMonthYear || format(new Date(), "yyyy-MM")
+  );
   const [rejectionReason, setRejectionReason] = useState("");
 
-  // Check if current user created this request
-  const isCreatedByCurrentUser = record.createdById === user?.id;
+  const currentUserId = user?.id;
+  const pendingLevel = getPendingLevel(record);
+  const isOwnEmployeeRequest =
+    !!currentUserId && record.employeeUserId === currentUserId;
+  const isAssignedApprover =
+    !!currentUserId &&
+    ((pendingLevel === 1 && record.approval1 === currentUserId) ||
+      (pendingLevel === 2 && record.approval2 === currentUserId));
+  const canAct = isAssignedApprover && !isOwnEmployeeRequest;
+  const canStartReview =
+    canAct && pendingLevel === 1 && record.workflowStatus === "submitted";
+  const canDelete = record.approvalStatus !== "approved";
+
+  const handleOpenApprove = () => {
+    setDaysInput(record.encashmentDays.toString());
+    setAmountInput(record.encashmentAmount.toString());
+    setPaymentMonthYear(record.paymentMonthYear || format(new Date(), "yyyy-MM"));
+    setRemarks("");
+    setApproveDialog(true);
+  };
+
+  const handleDaysEdit = (val: string) => {
+    setDaysInput(val);
+    const parsedDays = parseFloat(val);
+    if (!Number.isNaN(parsedDays) && parsedDays > 0 && record.perDayAmount) {
+      setAmountInput((Math.round(parsedDays * record.perDayAmount * 100) / 100).toString());
+    }
+  };
+
+  const handleStartReview = () => {
+    startTransition(async () => {
+      const result = await startLeaveEncashmentReview(record.id);
+      if (result.status) {
+        toast.success("Review started (Pending at HR Admin)");
+        router.refresh();
+      } else {
+        toast.error(result.message || "Failed to start review");
+      }
+    });
+  };
 
   const handleDeleteConfirm = async () => {
     startTransition(async () => {
@@ -175,8 +316,42 @@ function RowActions({ row }: RowActionsProps) {
   };
 
   const handleApproveConfirm = async () => {
+    const parsedDays = parseFloat(daysInput);
+    const parsedAmount = parseFloat(amountInput);
+    if (Number.isNaN(parsedDays) || parsedDays <= 0) {
+      toast.error("Please enter valid encashment days");
+      return;
+    }
+    const [year, month] = (paymentMonthYear || "").split("-");
+    if (pendingLevel === 1 && (!year || !month)) {
+      toast.error("Please select payment month");
+      return;
+    }
+
     startTransition(async () => {
-      const result = await approveLeaveEncashment(record.id);
+      const payload: {
+        remarks?: string;
+        days?: number;
+        amount?: number;
+        paymentMonth?: string;
+        paymentYear?: string;
+      } = {};
+      if (remarks.trim()) payload.remarks = remarks.trim();
+      if (Math.abs(parsedDays - record.encashmentDays) > 1e-6) {
+        payload.days = parsedDays;
+      }
+      if (
+        !Number.isNaN(parsedAmount) &&
+        Math.abs(parsedAmount - record.encashmentAmount) > 1e-6
+      ) {
+        payload.amount = parsedAmount;
+      }
+      if (year && month) {
+        payload.paymentYear = year;
+        payload.paymentMonth = month.padStart(2, "0");
+      }
+
+      const result = await approveLeaveEncashment(record.id, payload);
       if (result.status) {
         toast.success(result.message || "Leave encashment approved successfully");
         setApproveDialog(false);
@@ -188,8 +363,16 @@ function RowActions({ row }: RowActionsProps) {
   };
 
   const handleRejectConfirm = async () => {
+    const reason = rejectionReason.trim();
+    if (!reason) {
+      toast.error("Rejection reason is required");
+      return;
+    }
     startTransition(async () => {
-      const result = await rejectLeaveEncashment(record.id, rejectionReason || undefined);
+      const result = await rejectLeaveEncashment(record.id, {
+        remarks: reason,
+        rejectionReason: reason,
+      });
       if (result.status) {
         toast.success(result.message || "Leave encashment rejected successfully");
         setRejectDialog(false);
@@ -200,8 +383,6 @@ function RowActions({ row }: RowActionsProps) {
       }
     });
   };
-
-  const isPendingStatus = record.approvalStatus === "pending";
 
   return (
     <>
@@ -217,30 +398,26 @@ function RowActions({ row }: RowActionsProps) {
           <DropdownMenuItem asChild>
             <Link href={`/hr/payroll-setup/leave-encashment/view/${record.id}`}>
               <Eye className="h-4 w-4 mr-2" />
-              View
+              View & Timeline
             </Link>
           </DropdownMenuItem>
-          {isPendingStatus && (
-            <DropdownMenuItem asChild>
-              <Link href={`/hr/payroll-setup/leave-encashment/edit/${record.id}`}>
-                <Pencil className="h-4 w-4 mr-2" />
-                Edit
-              </Link>
+          {canStartReview && (
+            <DropdownMenuItem onClick={handleStartReview} disabled={isPending}>
+              <PlayCircle className="h-4 w-4 mr-2" />
+              Start Review
             </DropdownMenuItem>
           )}
-          {isPendingStatus && (
+          {canAct && (
             <>
               <DropdownMenuItem
-                onClick={() => setApproveDialog(true)}
-                disabled={isCreatedByCurrentUser}
+                onClick={handleOpenApprove}
                 className="text-green-600 focus:text-green-600"
               >
                 <CheckCircle2 className="h-4 w-4 mr-2" />
-                Approve
+                Approve {pendingLevel === 1 ? "(HR Admin)" : "(CEO)"}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onClick={() => setRejectDialog(true)}
-                disabled={isCreatedByCurrentUser}
                 className="text-destructive focus:text-destructive"
               >
                 <XCircle className="h-4 w-4 mr-2" />
@@ -248,13 +425,15 @@ function RowActions({ row }: RowActionsProps) {
               </DropdownMenuItem>
             </>
           )}
-          <DropdownMenuItem
-            onClick={() => setDeleteDialog(true)}
-            className="text-destructive focus:text-destructive"
-          >
-            <Trash2 className="h-4 w-4 mr-2" />
-            Delete
-          </DropdownMenuItem>
+          {canDelete && (
+            <DropdownMenuItem
+              onClick={() => setDeleteDialog(true)}
+              className="text-destructive focus:text-destructive"
+            >
+              <Trash2 className="h-4 w-4 mr-2" />
+              Delete
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -283,22 +462,117 @@ function RowActions({ row }: RowActionsProps) {
       <AlertDialog open={approveDialog} onOpenChange={setApproveDialog}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Approve Leave Encashment</AlertDialogTitle>
+            <AlertDialogTitle>
+              Approve Leave Encashment {pendingLevel === 1 ? "(HR Admin)" : "(CEO)"}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to approve leave encashment for &quot;{record.employeeName}&quot;?
-              <br />
-              <span className="font-semibold mt-2 block">
-                Amount: {record.encashmentAmount.toLocaleString("en-US")} PKR
-              </span>
-              <span className="font-semibold">
-                Days: {record.encashmentDays}
-              </span>
+              Review encashment for &quot;{record.employeeName}&quot;
+              {record.leaveTypeName ? ` (${record.leaveTypeName})` : ""}.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <Label htmlFor={`days-${record.id}`}>Days</Label>
+                <Input
+                  id={`days-${record.id}`}
+                  type="number"
+                  step="0.5"
+                  min="0.01"
+                  value={daysInput}
+                  onChange={(e) => handleDaysEdit(e.target.value)}
+                  className="mt-1"
+                />
+              </div>
+              <div>
+                <Label htmlFor={`amount-${record.id}`}>Amount (PKR)</Label>
+                <Input
+                  id={`amount-${record.id}`}
+                  type="number"
+                  min="0"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(e.target.value)}
+                  className="mt-1"
+                />
+              </div>
+            </div>
+            <div>
+              <Label>
+                Payment Month {pendingLevel === 1 && <span className="text-destructive">*</span>}
+              </Label>
+              {(() => {
+                const [selectedYear = format(new Date(), "yyyy"), selectedMonth = format(new Date(), "MM")] =
+                  (paymentMonthYear || format(new Date(), "yyyy-MM")).split("-");
+                const currentYear = new Date().getFullYear();
+                const yearOptions = Array.from(
+                  new Set([
+                    currentYear - 1,
+                    currentYear,
+                    currentYear + 1,
+                    currentYear + 2,
+                    Number(selectedYear) || currentYear,
+                  ])
+                ).sort((a, b) => a - b);
+
+                return (
+                  <div className="mt-1 grid grid-cols-2 gap-3">
+                    <Select
+                      value={selectedMonth.padStart(2, "0")}
+                      onValueChange={(m) =>
+                        setPaymentMonthYear(`${selectedYear}-${m}`)
+                      }
+                    >
+                      <SelectTrigger id={`paymonth-${record.id}`} className="w-full">
+                        <SelectValue placeholder="Select Month" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PAYMENT_MONTHS.map((m) => (
+                          <SelectItem key={m.value} value={m.value}>
+                            {m.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={selectedYear}
+                      onValueChange={(y) =>
+                        setPaymentMonthYear(`${y}-${selectedMonth.padStart(2, "0")}`)
+                      }
+                    >
+                      <SelectTrigger id={`payyear-${record.id}`} className="w-full">
+                        <SelectValue placeholder="Select Year" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {yearOptions.map((y) => (
+                          <SelectItem key={y} value={y.toString()}>
+                            {y}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                );
+              })()}
+            </div>
+            <div>
+              <Label htmlFor={`remarks-${record.id}`}>Remarks (Optional)</Label>
+              <Textarea
+                id={`remarks-${record.id}`}
+                value={remarks}
+                onChange={(e) => setRemarks(e.target.value)}
+                placeholder="Enter approval remarks..."
+                className="mt-1"
+                rows={3}
+              />
+            </div>
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleApproveConfirm}
+              onClick={(e) => {
+                e.preventDefault();
+                handleApproveConfirm();
+              }}
               disabled={isPending}
               className="bg-green-600 text-white hover:bg-green-700"
             >
@@ -314,24 +588,30 @@ function RowActions({ row }: RowActionsProps) {
           <AlertDialogHeader>
             <AlertDialogTitle>Reject Leave Encashment</AlertDialogTitle>
             <AlertDialogDescription>
-              Are you sure you want to reject leave encashment for &quot;{record.employeeName}&quot;?
+              Please provide a reason for rejecting &quot;{record.employeeName}&quot;&apos;s request.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="py-4">
-            <Label htmlFor="rejectionReason">Rejection Reason (Optional)</Label>
-            <Input
-              id="rejectionReason"
+          <div className="py-2">
+            <Label htmlFor={`reject-${record.id}`}>
+              Rejection Reason <span className="text-destructive">*</span>
+            </Label>
+            <Textarea
+              id={`reject-${record.id}`}
               value={rejectionReason}
               onChange={(e) => setRejectionReason(e.target.value)}
-              placeholder="Enter reason for rejection..."
+              placeholder="Enter mandatory reason for rejection..."
               className="mt-2"
+              rows={3}
             />
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel onClick={() => setRejectionReason("")}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              onClick={handleRejectConfirm}
-              disabled={isPending}
+              onClick={(e) => {
+                e.preventDefault();
+                handleRejectConfirm();
+              }}
+              disabled={isPending || !rejectionReason.trim()}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
@@ -343,4 +623,3 @@ function RowActions({ row }: RowActionsProps) {
     </>
   );
 }
-

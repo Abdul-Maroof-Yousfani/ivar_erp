@@ -6,6 +6,9 @@ import {
   IsDateString,
   IsArray,
   ValidateNested,
+  Min,
+  MaxLength,
+  IsIn,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -60,6 +63,21 @@ export class CreateLeaveEncashmentItemDto {
   @IsOptional()
   @IsNumber()
   perDayAmount?: number; // Per day amount calculated
+
+  @ApiPropertyOptional({
+    example: 'leave-type-uuid',
+    description:
+      'When provided, balance is validated and amount is calculated on the server',
+  })
+  @IsOptional()
+  @IsString()
+  leaveTypeId?: string;
+
+  @ApiPropertyOptional({ example: 'Need cash for family expense' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  employeeNote?: string;
 }
 
 export class CreateLeaveEncashmentDto {
@@ -144,4 +162,105 @@ export class ApproveLeaveEncashmentDto {
   @IsOptional()
   @IsString()
   rejectionReason?: string;
+
+  @ApiPropertyOptional({
+    example: 'Leave balance verified',
+    description: 'Remarks of the approver (mandatory when rejecting)',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  remarks?: string;
+
+  @ApiPropertyOptional({
+    example: 4,
+    description: 'Approver may reduce/change the days (amount recalculated)',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0.01)
+  days?: number;
+
+  @ApiPropertyOptional({
+    example: 13000,
+    description: 'Approver may override the final amount',
+  })
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  amount?: number;
+
+  @ApiPropertyOptional({
+    example: '02',
+    description:
+      'Payroll month (01-12). Required for HR Admin approval of mobile requests',
+  })
+  @IsOptional()
+  @IsString()
+  paymentMonth?: string;
+
+  @ApiPropertyOptional({ example: '2027' })
+  @IsOptional()
+  @IsString()
+  paymentYear?: string;
+}
+
+/** Mobile / self-service: employee submits his own encashment request */
+export class CreateMyLeaveEncashmentDto {
+  @ApiProperty({ example: 'leave-type-uuid' })
+  @IsNotEmpty()
+  @IsString()
+  leaveTypeId: string;
+
+  @ApiProperty({ example: 5, description: 'Number of leave days to encash' })
+  @IsNotEmpty()
+  @IsNumber()
+  @Min(0.01)
+  days: number;
+
+  @ApiPropertyOptional({ example: 'Need cash for family expense' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  note?: string;
+}
+
+export class CancelLeaveEncashmentDto {
+  @ApiPropertyOptional({ example: 'Applied by mistake' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  remarks?: string;
+}
+
+export class ListMyLeaveEncashmentQueryDto {
+  @ApiPropertyOptional({
+    enum: [
+      'submitted',
+      'pending_hr_admin',
+      'pending_ceo',
+      'completed',
+      'rejected',
+      'cancelled',
+    ],
+  })
+  @IsOptional()
+  @IsString()
+  @IsIn([
+    'submitted',
+    'pending_hr_admin',
+    'pending_ceo',
+    'completed',
+    'rejected',
+    'cancelled',
+  ])
+  workflowStatus?: string;
+
+  @ApiPropertyOptional({ example: 1 })
+  @IsOptional()
+  page?: number;
+
+  @ApiPropertyOptional({ example: 20 })
+  @IsOptional()
+  limit?: number;
 }

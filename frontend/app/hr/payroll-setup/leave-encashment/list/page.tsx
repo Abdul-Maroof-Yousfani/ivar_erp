@@ -7,7 +7,15 @@ export const dynamic = "force-dynamic";
 export default async function LeaveEncashmentListPage() {
   try {
     const result = await getLeaveEncashments();
-    const initialData = result.status && result.data ? result.data : [];
+    if (!result.status) {
+      return (
+        <ListError
+          title="Failed to load leave encashment records"
+          message={result.message || "Unable to fetch leave encashments."}
+        />
+      );
+    }
+    const initialData = result.data || [];
 
     return <LeaveEncashmentList initialData={initialData} />;
   } catch (error) {
