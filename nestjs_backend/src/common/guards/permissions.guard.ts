@@ -3,12 +3,14 @@ import {
   CanActivate,
   ExecutionContext,
   Inject,
+  ForbiddenException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { PERMISSIONS_KEY } from '../decorators/permissions.decorator';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import type { Cache } from 'cache-manager';
 import { PrismaMasterService } from '../../database/prisma-master.service';
+import { formatPermissionDeniedMessage } from '../utils/permission-error.util';
 
 @Injectable()
 export class PermissionsGuard implements CanActivate {
@@ -30,13 +32,23 @@ export class PermissionsGuard implements CanActivate {
 
     const { user } = context.switchToHttp().getRequest();
     if (!user) {
-      return false;
+      throw new ForbiddenException(
+        formatPermissionDeniedMessage(requiredPermissions),
+      );
     }
 
     // Fast path: JwtAuthGuard already resolved permissions onto req.user
     if (Array.isArray(user.permissions)) {
       if (user.permissions.includes('*')) return true;
-      return requiredPermissions.some((p) => user.permissions.includes(p));
+      const hasPermission = requiredPermissions.some((p) =>
+        user.permissions.includes(p),
+      );
+      if (!hasPermission) {
+        throw new ForbiddenException(
+          formatPermissionDeniedMessage(requiredPermissions),
+        );
+      }
+      return true;
     }
 
     // Fallback: resolve from DB via userId or roleId (legacy path)
@@ -48,16 +60,25 @@ export class PermissionsGuard implements CanActivate {
     } else if (user.roleId) {
       userPermissions = await this.getUserPermissions(user.roleId);
     } else {
-      return false;
+      throw new ForbiddenException(
+        formatPermissionDeniedMessage(requiredPermissions),
+      );
     }
 
     if (userPermissions.includes('*')) {
       return true;
     }
 
-    return requiredPermissions.some((permission) =>
+    const hasPermission = requiredPermissions.some((permission) =>
       userPermissions.includes(permission),
     );
+    if (!hasPermission) {
+      throw new ForbiddenException(
+        formatPermissionDeniedMessage(requiredPermissions),
+      );
+    }
+
+    return true;
   }
 
   private async resolveUserPermissions(userId: string): Promise<string[]> {
