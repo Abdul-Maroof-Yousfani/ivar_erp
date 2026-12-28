@@ -35,6 +35,17 @@ import {
   type SubDepartment,
 } from "@/lib/actions/department";
 import { createLeaveEncashment } from "@/lib/actions/leave-encashment";
+import {
+  getEmployeeLeaveBalance,
+  type LeaveBalance,
+} from "@/lib/actions/leave-application";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import DataTable, { HighlightText } from "@/components/common/data-table";
@@ -55,7 +66,9 @@ export default function CreateLeaveEncashmentPage() {
 
   // Check if user has permission to create leave encashment
   const hasCreatePermission = hasPermission("hr.leave-encashment.create");
-  const isRestrictedToOwnEmployee = !hasCreatePermission && user?.employee?.id;
+  const isRestrictedToOwnEmployee = Boolean(
+    !hasCreatePermission && user?.employee?.id
+  );
 
   // Sample data structure for results
   interface LeaveEncashmentResult {
@@ -72,6 +85,10 @@ export default function CreateLeaveEncashmentPage() {
     subDepartment?: string;
     designation?: string;
     encashmentDate: string;
+    leaveTypeId: string;
+    leaveBalances: LeaveBalance[];
+    availableLeaves: number;
+    employeeNote: string;
     encashmentDays: number;
     gross: number;
     annual: number;
@@ -230,12 +247,23 @@ export default function CreateLeaveEncashmentPage() {
         return;
       }
 
-      // Fetch employee details including salary
+      // Fetch employee details including salary and leave balances
       const results: LeaveEncashmentResult[] = await Promise.all(
         selectedEmployees.map(async (emp) => {
           try {
-            const empResult = await getEmployeeById(emp.id);
+            const [empResult, balResult] = await Promise.all([
+              getEmployeeById(emp.id),
+              getEmployeeLeaveBalance(emp.id),
+            ]);
             const employeeData = empResult.data;
+            const leaveBalances =
+              balResult.status && balResult.data
+                ? balResult.data.leaveBalances
+                : [];
+            const defaultBal =
+              leaveBalances.find(
+                (b) => (b.availableLeaves ?? b.remainingLeaves) > 0
+              ) || leaveBalances[0];
 
             const grossSalary = employeeData?.employeeSalary || 0;
             const annualSalary = grossSalary * 12;
@@ -255,6 +283,12 @@ export default function CreateLeaveEncashmentPage() {
               subDepartment: emp.subDepartmentName || "—",
               designation: emp.designationName || "—",
               encashmentDate: filters.encashmentDate,
+              leaveTypeId: defaultBal?.leaveTypeId || "",
+              leaveBalances,
+              availableLeaves: defaultBal
+                ? (defaultBal.availableLeaves ?? defaultBal.remainingLeaves)
+                : 0,
+              employeeNote: "",
               encashmentDays: 0,
               gross: grossSalary,
               annual: annualSalary,
@@ -277,6 +311,10 @@ export default function CreateLeaveEncashmentPage() {
               subDepartment: emp.subDepartmentName || "—",
               designation: "—",
               encashmentDate: filters.encashmentDate,
+              leaveTypeId: "",
+              leaveBalances: [],
+              availableLeaves: 0,
+              employeeNote: "",
               encashmentDays: 0,
               gross: 0,
               annual: 0,
@@ -297,11 +335,39 @@ export default function CreateLeaveEncashmentPage() {
     }
   };
 
+  const handleLeaveTypeChangeById = (id: string, leaveTypeId: string) => {
+    setSearchResults((prev) =>
+      prev.map((r) => {
+        if (r.id !== id) return r;
+        const bal = r.leaveBalances.find(
+          (b: LeaveBalance) => b.leaveTypeId === leaveTypeId
+        );
+        const avail = bal ? (bal.availableLeaves ?? bal.remainingLeaves) : 0;
+        const cappedDays = Math.min(r.encashmentDays, avail);
+        const newTotal = r.perDay > 0 ? cappedDays * r.perDay : r.totalEncashment;
+        return {
+          ...r,
+          leaveTypeId,
+          availableLeaves: avail,
+          encashmentDays: cappedDays,
+          totalEncashment: newTotal,
+        };
+      })
+    );
+  };
+
+  const handleNoteChangeById = (id: string, value: string) => {
+    setSearchResults((prev) =>
+      prev.map((r) => (r.id === id ? { ...r, employeeNote: value } : r))
+    );
+  };
+
   const handleEncashmentDaysChangeById = (id: string, delta: number) => {
     setSearchResults((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
-        const newDays = Math.max(0, r.encashmentDays + delta);
+        const maxDays = r.leaveTypeId ? r.availableLeaves : Infinity;
+        const newDays = Math.min(maxDays, Math.max(0, r.encashmentDays + delta));
         const newTotal = r.perDay > 0 ? newDays * r.perDay : r.totalEncashment;
         return { ...r, encashmentDays: newDays, totalEncashment: newTotal };
       })
@@ -309,10 +375,13 @@ export default function CreateLeaveEncashmentPage() {
   };
 
   const handleEncashmentDaysInputChangeById = (id: string, value: string) => {
-    const days = Math.max(0, parseFloat(value) || 0);
+    const rawDays = Math.max(0, parseFloat(value) || 0);
     setSearchResults((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
+        const days = r.leaveTypeId
+          ? Math.min(r.availableLeaves, rawDays)
+          : rawDays;
         const newTotal = r.perDay > 0 ? days * r.perDay : r.totalEncashment;
         return { ...r, encashmentDays: days, totalEncashment: newTotal };
       })
@@ -339,11 +408,19 @@ export default function CreateLeaveEncashmentPage() {
 
     // Validate all records have required data
     const invalidRecords = searchResults.filter(
-      (r) => !r.encashmentDays || r.encashmentDays <= 0 || !r.totalEncashment || r.totalEncashment <= 0
+      (r) =>
+        !r.leaveTypeId ||
+        !r.encashmentDays ||
+        r.encashmentDays <= 0 ||
+        r.encashmentDays > r.availableLeaves ||
+        !r.totalEncashment ||
+        r.totalEncashment <= 0
     );
 
     if (invalidRecords.length > 0) {
-      toast.error("Please fill in all encashment days and amounts");
+      toast.error(
+        "Please select a leave type and enter valid encashment days within available balance"
+      );
       return;
     }
 
@@ -357,6 +434,8 @@ export default function CreateLeaveEncashmentPage() {
 
       const leaveEncashments = searchResults.map((r) => ({
         employeeId: r.employeeId,
+        leaveTypeId: r.leaveTypeId,
+        employeeNote: r.employeeNote?.trim() || undefined,
         encashmentDate: r.encashmentDate,
         encashmentDays: r.encashmentDays,
         encashmentAmount: r.totalEncashment,
@@ -494,6 +573,64 @@ export default function CreateLeaveEncashmentPage() {
             ? format(new Date(row.original.encashmentDate), "dd-MMM-yyyy")
             : "—"
           }`,
+      },
+      {
+        header: "Leave Type & Balance",
+        accessorKey: "leaveTypeId",
+        size: 220,
+        enableSorting: false,
+        cell: ({ row }) => {
+          const balances: LeaveBalance[] = row.original.leaveBalances || [];
+          const selected = balances.find(
+            (b) => b.leaveTypeId === row.original.leaveTypeId
+          );
+          return (
+            <div className="space-y-1.5 min-w-[180px]">
+              <Select
+                value={row.original.leaveTypeId || ""}
+                onValueChange={(val) =>
+                  handleLeaveTypeChangeById(row.original.id, val)
+                }
+                disabled={balances.length === 0}
+              >
+                <SelectTrigger className="h-8 text-xs">
+                  <SelectValue
+                    placeholder={
+                      balances.length === 0
+                        ? "No leave policy"
+                        : "Select Leave Type"
+                    }
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  {balances.map((b) => (
+                    <SelectItem key={b.leaveTypeId} value={b.leaveTypeId}>
+                      {b.leaveTypeName} (Avail:{" "}
+                      {b.availableLeaves ?? b.remainingLeaves})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              {selected && (
+                <div className="text-[11px] text-muted-foreground">
+                  Total: {selected.totalLeaves} | Used: {selected.usedLeaves} |
+                  Avail:{" "}
+                  <span className="font-medium text-foreground">
+                    {selected.availableLeaves ?? selected.remainingLeaves}
+                  </span>
+                </div>
+              )}
+              <Input
+                value={row.original.employeeNote || ""}
+                onChange={(e) =>
+                  handleNoteChangeById(row.original.id, e.target.value)
+                }
+                placeholder="Note (optional)"
+                className="h-7 text-xs"
+              />
+            </div>
+          );
+        },
       },
       {
         header: "Encashment Days",

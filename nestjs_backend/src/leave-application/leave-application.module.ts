@@ -15,5 +15,6 @@ import { NotificationsModule } from '../notifications/notifications.module';
   ],
   controllers: [LeaveApplicationController],
   providers: [LeaveApplicationService],
+  exports: [LeaveApplicationService],
 })
 export class LeaveApplicationModule {}

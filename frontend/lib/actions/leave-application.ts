@@ -8,7 +8,10 @@ export interface LeaveBalance {
   leaveTypeName: string;
   totalLeaves: number;
   usedLeaves: number;
+  encashedLeaves?: number;
+  pendingEncashmentLeaves?: number;
   remainingLeaves: number;
+  availableLeaves?: number;
 }
 
 export interface EmployeeLeaveInfo {

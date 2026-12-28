@@ -383,6 +383,14 @@ export function RequestForwardingForm({
           <CardDescription>{description}</CardDescription>
         </CardHeader>
         <CardContent className="space-y-6 ">
+          {requestType === "leave-encashment" && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-sm text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200">
+              <span className="font-semibold">IVAR Workflow Tip:</span> Select{" "}
+              <span className="font-medium">Multi-Level</span> and configure{" "}
+              <span className="font-medium">Level 1: Specific Employee (HR Admin)</span>{" "}
+              and <span className="font-medium">Level 2: Specific Employee (CEO)</span>.
+            </div>
+          )}
           {/* Approval Flow Selection */}
           <div className="space-y-4">
             <div className="flex items-center justify-between">
