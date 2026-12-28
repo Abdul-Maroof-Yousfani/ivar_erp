@@ -328,11 +328,15 @@ export function PrintReceipt({
     (typeof user?.terminal?.code === "string" ? user.terminal.code : "") ||
     "";
 
+  const isSavedOrder = !!(order && order.id);
+
   const cashierName =
     order?.cashierName ||
     order?.cashier?.name ||
     order?.cashierUser?.name ||
-    (user ? `${user.firstName} ${user.lastName}`.trim() : "");
+    (!isSavedOrder && user
+      ? `${user.firstName} ${user.lastName}`.trim()
+      : "");
 
   // ── Normalise items ───────────────────────────────────────────────
   // Always prefer order.items (from database) over propCartItems (from cart)
@@ -373,8 +377,6 @@ export function PrintReceipt({
   // ── Totals ────────────────────────────────────────────────────────
   // Subtotal should be sum of WOST (not retail price × quantity)
   // Always calculate from items, don't trust backend subtotal
-  const isSavedOrder = !!(order && order.id);
-
   const subtotal = isSavedOrder
     ? Number(order.subtotal)
     : items.reduce((s, i) => {

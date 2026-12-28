@@ -1052,6 +1052,11 @@ export class PosSalesService implements OnModuleInit {
               creditVouchers.length > 0 ? creditVouchers : undefined,
             fbrSynced: false,
             locationName: location?.name,
+            cashier: null as {
+              name: string;
+              empCode: string | null;
+              email: string | null;
+            } | null,
           },
           message:
             creditVouchers.length > 0
@@ -1086,6 +1091,13 @@ export class PosSalesService implements OnModuleInit {
         result.data.fbrSynced = false;
         result.data.fbrError = fbrErr?.message;
       }
+
+      const cashierMap = await this.resolveCashiersMap([
+        result.data.cashierUserId,
+      ]);
+      result.data.cashier = result.data.cashierUserId
+        ? (cashierMap.get(result.data.cashierUserId) ?? null)
+        : null;
 
       runInBackground(
         'Create POS Order',
@@ -1363,6 +1375,75 @@ export class PosSalesService implements OnModuleInit {
     }
   }
 
+  // ─── Resolve cashier display details (Employee name preferred over User name) ───
+  private async resolveCashiersMap(
+    cashierUserIds: (string | null | undefined)[],
+  ): Promise<
+    Map<string, { name: string; empCode: string | null; email: string | null }>
+  > {
+    const map = new Map<
+      string,
+      { name: string; empCode: string | null; email: string | null }
+    >();
+    const ids = [
+      ...new Set(cashierUserIds.filter((id): id is string => Boolean(id))),
+    ];
+    if (ids.length === 0) return map;
+
+    try {
+      const users = await this.prismaMaster.user.findMany({
+        where: { id: { in: ids } },
+        select: {
+          id: true,
+          firstName: true,
+          lastName: true,
+          email: true,
+          employeeId: true,
+        },
+      });
+
+      const userEmployeeIds = users
+        .map((u) => u.employeeId)
+        .filter((id): id is string => Boolean(id));
+
+      const employees = await this.prisma.employee.findMany({
+        where: {
+          OR: [
+            { userId: { in: ids } },
+            { id: { in: [...new Set([...ids, ...userEmployeeIds])] } },
+            { employeeId: { in: ids } },
+          ],
+        },
+        select: { id: true, employeeName: true, employeeId: true, userId: true },
+      });
+
+      for (const cid of ids) {
+        const user = users.find((u) => u.id === cid);
+        const emp = employees.find(
+          (e) =>
+            e.userId === cid ||
+            e.id === cid ||
+            e.employeeId === cid ||
+            (user?.employeeId && e.id === user.employeeId),
+        );
+
+        if (emp || user) {
+          map.set(cid, {
+            name:
+              emp?.employeeName ||
+              (user ? `${user.firstName} ${user.lastName}`.trim() : 'Unknown'),
+            empCode: emp?.employeeId || null,
+            email: user?.email || null,
+          });
+        }
+      }
+    } catch (err: any) {
+      this.logger.error(`Failed to resolve cashier details: ${err?.message}`);
+    }
+
+    return map;
+  }
+
   // ─── Retry FBR sync for an existing order ─────────────────────────
   async retryFbrSync(orderId: string) {
     const order = await this.prisma.salesOrder.findUnique({
@@ -1376,11 +1457,16 @@ export class PosSalesService implements OnModuleInit {
       return { status: false, message: 'Sales order not found' };
     }
 
+    const cashierMap = await this.resolveCashiersMap([order.cashierUserId]);
+    const cashier = order.cashierUserId
+      ? (cashierMap.get(order.cashierUserId) ?? null)
+      : null;
+
     if (order.fbrInvoiceNumber && order.fbrStatus === 'SYNCED') {
       return {
         status: true,
         message: 'Order is already synced with FBR',
-        data: order,
+        data: { ...order, cashier },
       };
     }
 
@@ -1446,13 +1532,13 @@ export class PosSalesService implements OnModuleInit {
       return {
         status: true,
         message: 'FBR invoice submitted successfully',
-        data: updatedOrder,
+        data: updatedOrder ? { ...updatedOrder, cashier } : updatedOrder,
       };
     } else {
       return {
         status: false,
         message: fbrResult.error || 'FBR fiscalization failed',
-        data: order,
+        data: { ...order, cashier },
       };
     }
   }
@@ -2512,6 +2598,11 @@ export class PosSalesService implements OnModuleInit {
       claimsMap.get(claim.salesOrderId)!.push(claim);
     }
 
+    // ── Resolve cashier details for all orders ──
+    const listCashierMap = await this.resolveCashiersMap(
+      rawOrders.map((o) => o.cashierUserId),
+    );
+
     // Reconstruct tenders and attach returnedQty and claimedQty to each order item
     const orders = rawOrders.map((order) => {
       const tenders: {
@@ -2678,6 +2769,9 @@ export class PosSalesService implements OnModuleInit {
         hasReturn: returnFlags.hasReturn,
         hasRefund: returnFlags.hasRefund,
         hasIssuedVoucher: issuedVouchersSet.has(order.id),
+        cashier: order.cashierUserId
+          ? (listCashierMap.get(order.cashierUserId) ?? null)
+          : null,
       };
     });
 
@@ -3684,38 +3778,10 @@ export class PosSalesService implements OnModuleInit {
     });
     if (!order) return { status: false, message: 'Order not found' };
 
-    let cashier: {
-      name: string;
-      empCode: string | null;
-      email: string | null;
-    } | null = null;
-    if (order.cashierUserId) {
-      try {
-        const emp = await this.prisma.employee.findFirst({
-          where: {
-            OR: [{ userId: order.cashierUserId }, { id: order.cashierUserId }],
-          },
-          select: { id: true, employeeName: true, employeeId: true },
-        });
-
-        const user = await this.prismaMaster.user.findUnique({
-          where: { id: order.cashierUserId },
-          select: { id: true, firstName: true, lastName: true, email: true },
-        });
-
-        if (emp || user) {
-          cashier = {
-            name:
-              emp?.employeeName ||
-              (user ? `${user.firstName} ${user.lastName}`.trim() : 'Unknown'),
-            empCode: emp?.employeeId || null,
-            email: user?.email || null,
-          };
-        }
-      } catch (err) {
-        this.logger.error(`Failed to fetch cashier details: ${err.message}`);
-      }
-    }
+    const orderCashierMap = await this.resolveCashiersMap([order.cashierUserId]);
+    const cashier = order.cashierUserId
+      ? (orderCashierMap.get(order.cashierUserId) ?? null)
+      : null;
 
     // Fetch returned quantities for this order
     const returnEntries = await this.prisma.stockLedger.findMany({

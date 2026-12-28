@@ -886,6 +886,7 @@ export default function CheckoutPage() {
                 isCreditSale: true,
                 creditAmount: balanceDue,
                 isGiftReceipt,
+                cashierUserId: selectedCashierId || null,
             };
 
             if (holdOrderId) body.holdOrderId = holdOrderId;
@@ -935,7 +936,7 @@ export default function CheckoutPage() {
     }, [
         cartItems, tenders, discountMode, selectedPromo, promoScopeAll, promoScopedItems,
         appliedCoupon, selectedAlliance, allianceMeta, manualDiscountType, manualDiscountValue,
-        manualDiscountNote, orderDiscount, grandTotal, balanceDue, selectedCustomer, holdOrderId, isGiftReceipt,
+        manualDiscountNote, orderDiscount, grandTotal, balanceDue, selectedCustomer, selectedCashierId, holdOrderId, isGiftReceipt,
         selectedMerchant,
     ]);
 
@@ -1411,7 +1412,7 @@ export default function CheckoutPage() {
                 onOpenChange={setShowFbrRetryModal}
                 order={pendingFbrOrder}
                 onRetrySuccess={(updatedOrder) => {
-                    setCompletedOrder(updatedOrder);
+                    setCompletedOrder({ ...(pendingFbrOrder || {}), ...updatedOrder });
                     setPendingFbrOrder(null);
                 }}
                 onSkip={() => {
@@ -1427,6 +1428,11 @@ export default function CheckoutPage() {
                         ...completedOrder,
                         fbrPosFee: activeFbrFee,
                         isGiftReceipt: false,
+                        cashierName:
+                            completedOrder.cashier?.name ||
+                            completedOrder.cashierName ||
+                            cashiers.find((c: any) => c.userId === (completedOrder.cashierUserId || selectedCashierId))?.name ||
+                            "",
                         customer: completedOrder.customer || selectedCustomer || undefined,
                         customerName: completedOrder.customer?.name || selectedCustomer?.name || undefined,
                         customerPhone: (completedOrder.customer as any)?.phone || (selectedCustomer as any)?.phone || undefined,
@@ -1457,6 +1463,11 @@ export default function CheckoutPage() {
                         ...completedOrder,
                         fbrPosFee: activeFbrFee,
                         isGiftReceipt: true,
+                        cashierName:
+                            completedOrder.cashier?.name ||
+                            completedOrder.cashierName ||
+                            cashiers.find((c: any) => c.userId === (completedOrder.cashierUserId || selectedCashierId))?.name ||
+                            "",
                         customer: completedOrder.customer || selectedCustomer || undefined,
                         customerName: completedOrder.customer?.name || selectedCustomer?.name || undefined,
                         customerPhone: (completedOrder.customer as any)?.phone || (selectedCustomer as any)?.phone || undefined,
