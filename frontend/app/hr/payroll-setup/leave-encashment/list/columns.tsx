@@ -46,7 +46,29 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { useAuth } from "@/components/providers/auth-provider";
+
+const PAYMENT_MONTHS = [
+  { value: "01", label: "January" },
+  { value: "02", label: "February" },
+  { value: "03", label: "March" },
+  { value: "04", label: "April" },
+  { value: "05", label: "May" },
+  { value: "06", label: "June" },
+  { value: "07", label: "July" },
+  { value: "08", label: "August" },
+  { value: "09", label: "September" },
+  { value: "10", label: "October" },
+  { value: "11", label: "November" },
+  { value: "12", label: "December" },
+];
 
 export type LeaveEncashmentRow = {
   id: string;
@@ -475,16 +497,62 @@ function RowActions({ row }: RowActionsProps) {
               </div>
             </div>
             <div>
-              <Label htmlFor={`paymonth-${record.id}`}>
+              <Label>
                 Payment Month {pendingLevel === 1 && <span className="text-destructive">*</span>}
               </Label>
-              <Input
-                id={`paymonth-${record.id}`}
-                type="month"
-                value={paymentMonthYear}
-                onChange={(e) => setPaymentMonthYear(e.target.value)}
-                className="mt-1"
-              />
+              {(() => {
+                const [selectedYear = format(new Date(), "yyyy"), selectedMonth = format(new Date(), "MM")] =
+                  (paymentMonthYear || format(new Date(), "yyyy-MM")).split("-");
+                const currentYear = new Date().getFullYear();
+                const yearOptions = Array.from(
+                  new Set([
+                    currentYear - 1,
+                    currentYear,
+                    currentYear + 1,
+                    currentYear + 2,
+                    Number(selectedYear) || currentYear,
+                  ])
+                ).sort((a, b) => a - b);
+
+                return (
+                  <div className="mt-1 grid grid-cols-2 gap-3">
+                    <Select
+                      value={selectedMonth.padStart(2, "0")}
+                      onValueChange={(m) =>
+                        setPaymentMonthYear(`${selectedYear}-${m}`)
+                      }
+                    >
+                      <SelectTrigger id={`paymonth-${record.id}`} className="w-full">
+                        <SelectValue placeholder="Select Month" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PAYMENT_MONTHS.map((m) => (
+                          <SelectItem key={m.value} value={m.value}>
+                            {m.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={selectedYear}
+                      onValueChange={(y) =>
+                        setPaymentMonthYear(`${y}-${selectedMonth.padStart(2, "0")}`)
+                      }
+                    >
+                      <SelectTrigger id={`payyear-${record.id}`} className="w-full">
+                        <SelectValue placeholder="Select Year" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {yearOptions.map((y) => (
+                          <SelectItem key={y} value={y.toString()}>
+                            {y}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                );
+              })()}
             </div>
             <div>
               <Label htmlFor={`remarks-${record.id}`}>Remarks (Optional)</Label>
