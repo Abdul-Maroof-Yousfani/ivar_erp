@@ -572,4 +572,83 @@ describe('LeaveEncashmentService (Mobile & Web Workflow)', () => {
     expect(delApproved.status).toBe(false);
     expect(delApproved.message).toContain('Cannot delete an approved');
   });
+
+  it('auto-skips Level 1 and routes directly to Level 2 (CEO/Admin) when HR Admin requests own leave encashment', async () => {
+    const hrEmployee = {
+      ...baseEmployee,
+      id: 'hr-emp-id',
+      userId: hrUserId,
+      employeeName: 'Sara HR',
+    };
+    prisma.employee.findFirst.mockResolvedValue(hrEmployee);
+    prisma.leaveEncashment.findMany.mockResolvedValue([]);
+
+    const createdRow = {
+      id: 'enc-hr-self',
+      employeeId: 'hr-emp-id',
+      leaveTypeId,
+      source: 'mobile',
+      encashmentDays: 2,
+      encashmentAmount: 6575.34,
+      paymentMonth: '01',
+      paymentYear: '2027',
+      paymentMonthYear: '2027-01',
+      approval1: hrUserId,
+      approval1Status: 'auto-approved',
+      approval2: ceoUserId,
+      approval2Status: 'pending',
+      approvalStatus: 'pending',
+      status: 'pending',
+      createdById: hrUserId,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      employee: hrEmployee,
+      actions: [
+        {
+          id: 'a1',
+          action: 'submitted',
+          level: null,
+          actorName: 'Sara HR',
+          actorRole: 'HR Admin',
+          createdAt: new Date(),
+        },
+        {
+          id: 'a2',
+          action: 'approved',
+          level: 1,
+          actorName: 'System',
+          actorRole: 'System',
+          remarks: 'Level 1 skipped (requester is Level 1 approver)',
+          createdAt: new Date(),
+        },
+      ],
+    };
+    prisma.leaveEncashment.create.mockResolvedValue(createdRow);
+    prisma.leaveEncashment.findUnique.mockResolvedValue(createdRow);
+
+    const res: any = await service.createMy(
+      hrUserId,
+      { leaveTypeId, days: 2 },
+      { userId: hrUserId },
+    );
+
+    expect(res.status).toBe(true);
+    expect(res.data.workflowStatus).toBe('pending_ceo');
+    expect(prisma.leaveEncashment.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          approval1Status: 'auto-approved',
+          approval2: ceoUserId,
+          approval2Status: 'pending',
+        }),
+      }),
+    );
+    expect(notifications.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: ceoUserId,
+        actionType: 'leave-encashment.pending-approval',
+        actionPayload: expect.objectContaining({ level: 2 }),
+      }),
+    );
+  });
 });

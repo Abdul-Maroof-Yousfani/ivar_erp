@@ -523,69 +523,10 @@ export class LeaveEncashmentService {
             throw new Error('Employee not found');
           }
 
-          const now = new Date();
-          let approvalStatus: string = 'pending';
-          let status: string = 'pending';
-          let approval1: string | null = null;
-          let approval1Status: string | null = null;
-          let approval1Date: Date | null = null;
-          let approval2: string | null = null;
-          let approval2Status: string | null = null;
-          const approval2Date: Date | null = null;
-
-          if (activeForwarding?.approvalFlow === 'auto-approved') {
-            approvalStatus = 'approved';
-            status = 'active';
-            approval1Status = 'auto-approved';
-            approval1Date = now;
-          } else if (activeForwarding?.approvalFlow === 'multi-level') {
-            const level1 = activeForwarding.approvalLevels.find(
-              (l) => l.level === 1,
-            );
-            if (!level1) {
-              throw new Error(
-                'Approval level 1 is required for multi-level flow',
-              );
-            }
-
-            const approver1UserId = await this.resolveApproverUserId({
-              level: level1,
-              employee: {
-                departmentId: employee.departmentId,
-                subDepartmentId: employee.subDepartmentId,
-                reportingManager: employee.reportingManager,
-              },
-            });
-            if (!approver1UserId) {
-              throw new Error(
-                'Could not resolve approver for approval level 1',
-              );
-            }
-
-            approval1 = approver1UserId;
-            approval1Status = 'pending';
-
-            const level2 = activeForwarding.approvalLevels.find(
-              (l) => l.level === 2,
-            );
-            if (level2) {
-              const approver2UserId = await this.resolveApproverUserId({
-                level: level2,
-                employee: {
-                  departmentId: employee.departmentId,
-                  subDepartmentId: employee.subDepartmentId,
-                  reportingManager: employee.reportingManager,
-                },
-              });
-              if (!approver2UserId) {
-                throw new Error(
-                  'Could not resolve approver for approval level 2',
-                );
-              }
-              approval2 = approver2UserId;
-              approval2Status = 'pending';
-            }
-          }
+          const approval = await this.buildApprovalFields(employee, {
+            requireFlow: false,
+            forwardingOverride: activeForwarding,
+          });
 
           const priced = pricedByItem.get(leaveEncashmentItem);
           const created = await tx.leaveEncashment.create({
@@ -617,14 +558,7 @@ export class LeaveEncashmentService {
                 : leaveEncashmentItem.perDayAmount
                   ? leaveEncashmentItem.perDayAmount
                   : null,
-              approval1,
-              approval1Status,
-              approval1Date,
-              approval2,
-              approval2Status,
-              approval2Date,
-              approvalStatus,
-              status,
+              ...approval,
               createdById: ctx.userId,
             },
             include: {
@@ -650,13 +584,28 @@ export class LeaveEncashmentService {
               actorRole: actor.role,
             },
           });
-          if (approvalStatus === 'approved') {
+          if (approval.approvalStatus === 'approved') {
             await tx.leaveEncashmentAction.create({
               data: {
                 encashmentId: created.id,
                 level: 1,
                 action: 'approved',
                 remarks: 'Auto-approved',
+                actorUserId: ctx.userId || 'system',
+                actorName: 'System',
+                actorRole: 'System',
+              },
+            });
+          } else if (
+            approval.approval1Status === 'auto-approved' &&
+            approval.approval2
+          ) {
+            await tx.leaveEncashmentAction.create({
+              data: {
+                encashmentId: created.id,
+                level: 1,
+                action: 'approved',
+                remarks: 'Level 1 skipped (requester is Level 1 approver)',
                 actorUserId: ctx.userId || 'system',
                 actorName: 'System',
                 actorRole: 'System',
@@ -669,16 +618,20 @@ export class LeaveEncashmentService {
         return createdLeaveEncashments;
       });
 
-      // Notify first-level approvers
+      // Notify first active approver (Level 1, or Level 2 if Level 1 was skipped)
       for (const c of result) {
-        if (c.approval1 && c.approvalStatus === 'pending') {
+        if (c.approvalStatus !== 'pending') continue;
+        const nextLevel =
+          c.approval1Status === 'auto-approved' && c.approval2 ? 2 : 1;
+        const targetApprover = nextLevel === 2 ? c.approval2 : c.approval1;
+        if (targetApprover) {
           await this.safeNotify({
-            userId: c.approval1,
+            userId: targetApprover,
             title: 'Leave encashment awaiting your approval',
             message: `${c.employee?.employeeName || 'Employee'} - encashment of ${Number(c.encashmentDays)} day(s)`,
             actionType: 'leave-encashment.pending-approval',
             encashmentId: c.id,
-            level: 1,
+            level: nextLevel,
             priority: 'high',
           });
         }
@@ -1020,21 +973,50 @@ export class LeaveEncashmentService {
     };
   }
 
+  private async findFallbackAdminUserId(excludeUserId?: string | null) {
+    const adminUser = await this.prismaMaster.user.findFirst({
+      where: {
+        ...(excludeUserId ? { id: { not: excludeUserId } } : {}),
+        status: 'active',
+        role: {
+          OR: [
+            {
+              name: {
+                in: ['admin', 'Admin', 'ADMIN', 'super_admin', 'Super Admin'],
+              },
+            },
+            { isSystem: true },
+          ],
+        },
+      },
+      select: { id: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    return adminUser?.id || null;
+  }
+
   private async buildApprovalFields(
     employee: {
+      userId?: string | null;
       departmentId: string;
       subDepartmentId?: string | null;
       reportingManager?: string | null;
     },
-    opts: { requireFlow: boolean },
+    opts: { requireFlow: boolean; forwardingOverride?: any },
   ) {
-    const forwarding =
-      await this.prisma.requestForwardingConfiguration.findUnique({
-        where: { requestType: 'leave-encashment' },
-        include: { approvalLevels: { orderBy: { level: 'asc' } } },
-      });
     const active =
-      forwarding && forwarding.status === 'active' ? forwarding : null;
+      opts.forwardingOverride !== undefined
+        ? opts.forwardingOverride
+        : await (async () => {
+            const forwarding =
+              await this.prisma.requestForwardingConfiguration.findUnique({
+                where: { requestType: 'leave-encashment' },
+                include: { approvalLevels: { orderBy: { level: 'asc' } } },
+              });
+            return forwarding && forwarding.status === 'active'
+              ? forwarding
+              : null;
+          })();
     const now = new Date();
 
     const out = {
@@ -1057,7 +1039,7 @@ export class LeaveEncashmentService {
     }
 
     if (active?.approvalFlow === 'multi-level') {
-      const level1 = active.approvalLevels.find((l) => l.level === 1);
+      const level1 = active.approvalLevels.find((l: any) => l.level === 1);
       if (!level1) {
         throw new Error('Approval level 1 is required for multi-level flow');
       }
@@ -1071,7 +1053,7 @@ export class LeaveEncashmentService {
       out.approval1 = approver1;
       out.approval1Status = 'pending';
 
-      const level2 = active.approvalLevels.find((l) => l.level === 2);
+      const level2 = active.approvalLevels.find((l: any) => l.level === 2);
       if (level2) {
         const approver2 = await this.resolveApproverUserId({
           level: level2,
@@ -1082,6 +1064,43 @@ export class LeaveEncashmentService {
         }
         out.approval2 = approver2;
         out.approval2Status = 'pending';
+      }
+
+      // If requester IS Level 1 approver (e.g. HR Admin requesting own leave):
+      // skip Level 1 so the request forwards directly to Level 2 (CEO / Admin),
+      // or fall back to another Admin if no separate Level 2 exists.
+      if (employee.userId && out.approval1 === employee.userId) {
+        if (out.approval2 && out.approval2 !== employee.userId) {
+          out.approval1Status = 'auto-approved';
+          out.approval1Date = now;
+        } else {
+          const fallbackAdmin = await this.findFallbackAdminUserId(
+            employee.userId,
+          );
+          if (fallbackAdmin) {
+            out.approval1 = fallbackAdmin;
+            out.approval1Status = 'pending';
+            out.approval2 = null;
+            out.approval2Status = null;
+          } else {
+            out.approvalStatus = 'approved';
+            out.status = 'active';
+            out.approval1Status = 'auto-approved';
+            out.approval1Date = now;
+            out.approval2 = null;
+            out.approval2Status = null;
+          }
+        }
+      } else if (employee.userId && out.approval2 === employee.userId) {
+        const fallbackAdmin = await this.findFallbackAdminUserId(
+          employee.userId,
+        );
+        if (fallbackAdmin && fallbackAdmin !== out.approval1) {
+          out.approval2 = fallbackAdmin;
+        } else {
+          out.approval2 = null;
+          out.approval2Status = null;
+        }
       }
       return out;
     }
@@ -1796,6 +1815,21 @@ export class LeaveEncashmentService {
               actorRole: 'System',
             },
           });
+        } else if (
+          approval.approval1Status === 'auto-approved' &&
+          approval.approval2
+        ) {
+          await tx.leaveEncashmentAction.create({
+            data: {
+              encashmentId: row.id,
+              level: 1,
+              action: 'approved',
+              remarks: 'Level 1 skipped (requester is Level 1 approver)',
+              actorUserId: userId,
+              actorName: 'System',
+              actorRole: 'System',
+            },
+          });
         }
         return row;
       });
@@ -1825,13 +1859,19 @@ export class LeaveEncashmentService {
           encashmentId: created.id,
         });
       } else {
+        const nextLevel =
+          created.approval1Status === 'auto-approved' && created.approval2
+            ? 2
+            : 1;
+        const targetApprover =
+          nextLevel === 2 ? created.approval2 : created.approval1;
         await this.safeNotify({
-          userId: created.approval1,
+          userId: targetApprover,
           title: 'Leave encashment awaiting your approval',
           message: `${employee.employeeName} requested encashment of ${body.days} day(s)`,
           actionType: 'leave-encashment.pending-approval',
           encashmentId: created.id,
-          level: 1,
+          level: nextLevel,
           priority: 'high',
         });
         await this.safeNotify({
