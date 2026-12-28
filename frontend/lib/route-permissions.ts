@@ -94,7 +94,14 @@ export const routePermissions: Record<string, string[]> = {
   
   // Leave Encashment
   "/hr/payroll-setup/leave-encashment/create": ["hr.leave-encashment.create"],
-  "/hr/payroll-setup/leave-encashment/list": ["hr.leave-encashment.read"],
+  "/hr/payroll-setup/leave-encashment/list": [
+    "hr.leave-encashment.read",
+    "hr.leave-encashment.approve",
+  ],
+  "/hr/payroll-setup/leave-encashment/view": [
+    "hr.leave-encashment.read",
+    "hr.leave-encashment.approve",
+  ],
   
   // PF for Employee
   "/hr/payroll-setup/pf-employee/view": ["hr.provident-fund.read"],

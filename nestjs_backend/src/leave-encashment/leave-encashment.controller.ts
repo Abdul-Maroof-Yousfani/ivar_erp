@@ -165,7 +165,7 @@ export class LeaveEncashmentController {
   // ---------------------------------------------------------------------
 
   @Get('leave-encashments')
-  @Permissions('hr.leave-encashment.read')
+  @Permissions('hr.leave-encashment.read', 'hr.leave-encashment.approve')
   @ApiOperation({ summary: 'List leave encashments' })
   @ApiQuery({ name: 'employeeId', required: false })
   @ApiQuery({ name: 'paymentMonth', required: false })
@@ -196,7 +196,7 @@ export class LeaveEncashmentController {
   }
 
   @Get('leave-encashments/:id')
-  @Permissions('hr.leave-encashment.read')
+  @Permissions('hr.leave-encashment.read', 'hr.leave-encashment.approve')
   @ApiOperation({ summary: 'Get leave encashment by id (with timeline)' })
   async get(@Param('id') id: string, @Req() req: any) {
     return this.service.get(id, req.user);

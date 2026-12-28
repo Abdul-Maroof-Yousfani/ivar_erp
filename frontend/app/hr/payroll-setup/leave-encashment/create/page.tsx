@@ -367,8 +367,12 @@ export default function CreateLeaveEncashmentPage() {
       prev.map((r) => {
         if (r.id !== id) return r;
         const maxDays = r.leaveTypeId ? r.availableLeaves : Infinity;
-        const newDays = Math.min(maxDays, Math.max(0, r.encashmentDays + delta));
-        const newTotal = r.perDay > 0 ? newDays * r.perDay : r.totalEncashment;
+        const raw = Math.min(maxDays, Math.max(0, r.encashmentDays + delta));
+        const newDays = Math.round(raw * 100) / 100;
+        const newTotal =
+          r.perDay > 0
+            ? Math.round(newDays * r.perDay * 100) / 100
+            : r.totalEncashment;
         return { ...r, encashmentDays: newDays, totalEncashment: newTotal };
       })
     );
@@ -379,23 +383,35 @@ export default function CreateLeaveEncashmentPage() {
     setSearchResults((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
-        const days = r.leaveTypeId
+        const capped = r.leaveTypeId
           ? Math.min(r.availableLeaves, rawDays)
           : rawDays;
-        const newTotal = r.perDay > 0 ? days * r.perDay : r.totalEncashment;
+        const days = Math.round(capped * 100) / 100;
+        const newTotal =
+          r.perDay > 0
+            ? Math.round(days * r.perDay * 100) / 100
+            : r.totalEncashment;
         return { ...r, encashmentDays: days, totalEncashment: newTotal };
       })
     );
   };
 
   const handleTotalEncashmentChangeById = (id: string, value: string) => {
-    const amount = parseFloat(value) || 0;
+    const amount = Math.max(0, parseFloat(value) || 0);
     setSearchResults((prev) =>
       prev.map((r) => {
         if (r.id !== id) return r;
-        // If total encashment is changed, update days based on per day amount
-        const newDays = r.perDay > 0 ? amount / r.perDay : r.encashmentDays;
-        return { ...r, totalEncashment: amount, encashmentDays: newDays };
+        // Compute days from amount (rounded to 2 decimals and capped by available balance)
+        const rawDays = r.perDay > 0 ? amount / r.perDay : r.encashmentDays;
+        const capped = r.leaveTypeId
+          ? Math.min(r.availableLeaves, rawDays)
+          : rawDays;
+        const newDays = Math.round(capped * 100) / 100;
+        const newAmount =
+          r.perDay > 0 && capped < rawDays
+            ? Math.round(newDays * r.perDay * 100) / 100
+            : Math.round(amount * 100) / 100;
+        return { ...r, totalEncashment: newAmount, encashmentDays: newDays };
       })
     );
   };
