@@ -19,8 +19,8 @@ import {
   ArrowLeft,
   Plus,
   Minus,
-  Printer,
-  Download,
+  Trash2,
+  Upload,
 } from "lucide-react";
 import Link from "next/link";
 import {
@@ -46,11 +46,46 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { MultiSelect } from "@/components/ui/multi-select";
+import {
+  LeaveEncashmentImportModal,
+  type ImportedLeaveEncashmentItem,
+} from "./leave-encashment-import-modal";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import DataTable, { HighlightText } from "@/components/common/data-table";
 import type { ColumnDef } from "@tanstack/react-table";
 import { useAuth } from "@/components/providers/auth-provider";
+
+interface LeaveEncashmentResult {
+  id: string;
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  country?: string;
+  province?: string;
+  city?: string;
+  area?: string;
+  station?: string;
+  department?: string;
+  subDepartment?: string;
+  designation?: string;
+  encashmentDate: string;
+  paymentMonthYear?: string;
+  leaveTypeId: string;
+  leaveBalances: LeaveBalance[];
+  availableLeaves: number;
+  employeeNote: string;
+  encashmentDays: number;
+  gross: number;
+  annual: number;
+  perDay: number;
+  totalEncashment: number;
+}
+
+interface LeaveEncashmentRow extends LeaveEncashmentResult {
+  sNo: number;
+}
 
 export default function CreateLeaveEncashmentPage() {
   const router = useRouter();
@@ -60,9 +95,10 @@ export default function CreateLeaveEncashmentPage() {
   const [employees, setEmployees] = useState<EmployeeDropdownOption[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [subDepartments, setSubDepartments] = useState<SubDepartment[]>([]);
-  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [searchResults, setSearchResults] = useState<LeaveEncashmentResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Check if user has permission to create leave encashment
   const hasCreatePermission = hasPermission("hr.leave-encashment.create");
@@ -70,51 +106,21 @@ export default function CreateLeaveEncashmentPage() {
     !hasCreatePermission && user?.employee?.id
   );
 
-  // Sample data structure for results
-  interface LeaveEncashmentResult {
-    id: string;
-    employeeId: string;
-    employeeCode: string;
-    employeeName: string;
-    country?: string;
-    province?: string;
-    city?: string;
-    area?: string;
-    station?: string;
-    department?: string;
-    subDepartment?: string;
-    designation?: string;
-    encashmentDate: string;
-    leaveTypeId: string;
-    leaveBalances: LeaveBalance[];
-    availableLeaves: number;
-    employeeNote: string;
-    encashmentDays: number;
-    gross: number;
-    annual: number;
-    perDay: number;
-    totalEncashment: number;
-  }
-
-  interface LeaveEncashmentRow extends LeaveEncashmentResult {
-    sNo: number;
-  }
-
-  const loginId = user?.employeeId || user?.employee?.id;
+  const loginId = user?.employeeId || user?.employee?.id || "";
 
   const [filters, setFilters] = useState({
     departmentId: "",
     subDepartmentId: "",
-    employeeId: loginId || "",
     encashmentDate: "",
   });
+  const [userSelectedEmployeeIds, setUserSelectedEmployeeIds] = useState<string[]>([]);
 
-  // Pre-fill employeeId when user becomes available
-  useEffect(() => {
-    if (loginId && !filters.employeeId) {
-      setFilters(prev => ({ ...prev, employeeId: loginId as string }));
+  const selectedEmployeeIds = useMemo(() => {
+    if (isRestrictedToOwnEmployee && loginId) {
+      return [loginId];
     }
-  }, [loginId, filters.employeeId]);
+    return userSelectedEmployeeIds;
+  }, [isRestrictedToOwnEmployee, loginId, userSelectedEmployeeIds]);
 
   // Fetch departments on mount
   useEffect(() => {
@@ -209,7 +215,12 @@ export default function CreateLeaveEncashmentPage() {
       description: emp.departmentName || undefined,
     }));
 
-    if (loginId && !options.some(o => o.value === loginId)) {
+    if (
+      loginId &&
+      (isRestrictedToOwnEmployee ||
+        (!filters.departmentId && !filters.subDepartmentId)) &&
+      !options.some((o) => o.value === loginId)
+    ) {
       const empInFullList = employees.find(e => e.id === loginId);
       if (empInFullList) {
         options.unshift({
@@ -227,7 +238,7 @@ export default function CreateLeaveEncashmentPage() {
     }
 
     return options;
-  }, [filteredEmployees, employees, user, loginId]);
+  }, [filteredEmployees, employees, user, loginId, isRestrictedToOwnEmployee, filters.departmentId, filters.subDepartmentId]);
 
   const handleSearch = async () => {
     if (!filters.encashmentDate) {
@@ -235,41 +246,51 @@ export default function CreateLeaveEncashmentPage() {
       return;
     }
 
+    if (
+      !isRestrictedToOwnEmployee &&
+      selectedEmployeeIds.length === 0 &&
+      !filters.departmentId
+    ) {
+      toast.error("Please select at least one employee or a department");
+      return;
+    }
+
     setIsSearching(true);
     try {
-      let selectedEmployees = filters.employeeId
-        ? filteredEmployees.filter((e) => e.id === filters.employeeId)
-        : filteredEmployees;
+      let selectedEmployees: EmployeeDropdownOption[] = [];
 
-      // Fallback when a specific employee (e.g. logged-in user) isn't in the dropdown list
-      if (selectedEmployees.length === 0 && filters.employeeId) {
-        const fromAll = employees.find((e) => e.id === filters.employeeId);
-        if (fromAll) {
-          selectedEmployees = [fromAll];
-        } else if (filters.employeeId === loginId && user?.employee) {
-          selectedEmployees = [
-            {
-              id: filters.employeeId,
+      if (selectedEmployeeIds.length > 0) {
+        const selectedSet = new Set(selectedEmployeeIds);
+        selectedEmployees = employees.filter((e) => selectedSet.has(e.id));
+
+        // Fallback when a specific employee (e.g. logged-in user) isn't in the dropdown list
+        for (const empId of selectedEmployeeIds) {
+          if (selectedEmployees.some((e) => e.id === empId)) continue;
+          if (empId === loginId && user?.employee) {
+            selectedEmployees.push({
+              id: empId,
               employeeId: user.employee.employeeId || "",
-              employeeName: `${user.firstName || ""} ${user.lastName || ""}`.trim() || "Employee",
+              employeeName:
+                `${user.firstName || ""} ${user.lastName || ""}`.trim() ||
+                "Employee",
               departmentId: "",
               departmentName: user.employee.department?.name || "",
               subDepartmentId: "",
               subDepartmentName: "",
               designationName: user.employee.designation?.name || "",
-            } as EmployeeDropdownOption,
-          ];
-        } else {
-          selectedEmployees = [
-            {
-              id: filters.employeeId,
+            } as EmployeeDropdownOption);
+          } else {
+            selectedEmployees.push({
+              id: empId,
               employeeId: "",
               employeeName: "",
               departmentId: "",
               subDepartmentId: "",
-            } as EmployeeDropdownOption,
-          ];
+            } as EmployeeDropdownOption);
+          }
         }
+      } else {
+        selectedEmployees = filteredEmployees;
       }
 
       if (selectedEmployees.length === 0) {
@@ -447,6 +468,10 @@ export default function CreateLeaveEncashmentPage() {
     );
   };
 
+  const handleRemoveRowById = (id: string) => {
+    setSearchResults((prev) => prev.filter((r) => r.id !== id));
+  };
+
   const handleSubmit = async () => {
     if (searchResults.length === 0) {
       toast.error("No leave encashment records to submit");
@@ -465,32 +490,46 @@ export default function CreateLeaveEncashmentPage() {
     );
 
     if (invalidRecords.length > 0) {
+      const names = invalidRecords
+        .slice(0, 3)
+        .map((r) => r.employeeName || r.employeeCode || "Employee")
+        .join(", ");
+      const extra =
+        invalidRecords.length > 3 ? ` (+${invalidRecords.length - 3} more)` : "";
       toast.error(
-        "Please select a leave type and enter valid encashment days within available balance"
+        `Please select a leave type and enter valid encashment days within available balance for: ${names}${extra}`
       );
       return;
     }
 
     setIsSubmitting(true);
     try {
-      // Get payment month/year from encashment date
-      const encashmentDate = new Date(searchResults[0].encashmentDate);
-      const paymentYear = encashmentDate.getFullYear().toString();
-      const paymentMonth = String(encashmentDate.getMonth() + 1).padStart(2, '0');
-      const paymentMonthYear = `${paymentYear}-${paymentMonth}`;
+      const leaveEncashments = searchResults.map((r) => {
+        const encashmentDate = new Date(r.encashmentDate);
+        const paymentYear = encashmentDate.getFullYear().toString();
+        const paymentMonth = String(encashmentDate.getMonth() + 1).padStart(
+          2,
+          "0"
+        );
+        const paymentMonthYear =
+          r.paymentMonthYear ||
+          (/^\d{4}-\d{2}/.test(r.encashmentDate)
+            ? r.encashmentDate.slice(0, 7)
+            : `${paymentYear}-${paymentMonth}`);
 
-      const leaveEncashments = searchResults.map((r) => ({
-        employeeId: r.employeeId,
-        leaveTypeId: r.leaveTypeId,
-        employeeNote: r.employeeNote?.trim() || undefined,
-        encashmentDate: r.encashmentDate,
-        encashmentDays: r.encashmentDays,
-        encashmentAmount: r.totalEncashment,
-        paymentMonthYear: paymentMonthYear,
-        grossSalary: r.gross,
-        annualSalary: r.annual,
-        perDayAmount: r.perDay,
-      }));
+        return {
+          employeeId: r.employeeId,
+          leaveTypeId: r.leaveTypeId,
+          employeeNote: r.employeeNote?.trim() || undefined,
+          encashmentDate: r.encashmentDate,
+          encashmentDays: r.encashmentDays,
+          encashmentAmount: r.totalEncashment,
+          paymentMonthYear,
+          grossSalary: r.gross,
+          annualSalary: r.annual,
+          perDayAmount: r.perDay,
+        };
+      });
 
       const result = await createLeaveEncashment({ leaveEncashments });
 
@@ -512,57 +551,18 @@ export default function CreateLeaveEncashmentPage() {
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
-
-  const handleExportCSV = () => {
-    if (searchResults.length === 0) {
-      toast.error("No data to export");
-      return;
-    }
-
-    const headers = [
-      "S.No",
-      "Employee Name",
-      "Employee Code",
-      "Encashment Date",
-      "Encashment Days",
-      "Total Encashment",
-    ];
-
-    const rows = searchResults.map((result, index) => [
-      index + 1,
-      `(${result.employeeCode}) ${result.employeeName}`,
-      result.employeeCode,
-      result.encashmentDate
-        ? format(new Date(result.encashmentDate), "dd-MMM-yyyy")
-        : "—",
-      result.encashmentDays.toString(),
-      result.totalEncashment.toString(),
-    ]);
-
-    const csvContent = [
-      headers.join(","),
-      ...rows.map((row) => row.map((cell) => `"${cell}"`).join(",")),
-    ].join("\n");
-
-    const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `leave_encashment_${format(new Date(), "yyyy-MM-dd")}.csv`;
-    link.click();
-    toast.success("Data exported successfully");
-  };
-
   const handleClearForm = () => {
     setFilters({
       departmentId: "",
       subDepartmentId: "",
-      employeeId: "",
       encashmentDate: "",
     });
+    setUserSelectedEmployeeIds([]);
     setSearchResults([]);
+  };
+
+  const handleImportRows = (importedRows: ImportedLeaveEncashmentItem[]) => {
+    setSearchResults((prev) => [...prev, ...importedRows]);
   };
 
   const tableData: LeaveEncashmentRow[] = useMemo(
@@ -615,11 +615,21 @@ export default function CreateLeaveEncashmentPage() {
         header: "Encashment Period",
         accessorKey: "encashmentDate",
         size: 160,
-        cell: ({ row }) =>
-          `Effected Date: ${row.original.encashmentDate
-            ? format(new Date(row.original.encashmentDate), "dd-MMM-yyyy")
-            : "—"
-          }`,
+        cell: ({ row }) => (
+          <div className="text-xs space-y-0.5">
+            <div>
+              Effected Date:{" "}
+              {row.original.encashmentDate
+                ? format(new Date(row.original.encashmentDate), "dd-MMM-yyyy")
+                : "—"}
+            </div>
+            {row.original.paymentMonthYear && (
+              <div className="text-muted-foreground">
+                Pay Month: {row.original.paymentMonthYear}
+              </div>
+            )}
+          </div>
+        ),
       },
       {
         header: "Leave Type & Balance",
@@ -749,6 +759,24 @@ export default function CreateLeaveEncashmentPage() {
           />
         ),
       },
+      {
+        id: "remove",
+        header: "Action",
+        size: 70,
+        enableSorting: false,
+        cell: ({ row }) => (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 text-destructive hover:text-destructive"
+            onClick={() => handleRemoveRowById(row.original.id)}
+            aria-label={`Remove ${row.original.employeeName}`}
+          >
+            <Trash2 className="h-4 w-4" />
+          </Button>
+        ),
+      },
     ],
     []
   );
@@ -772,21 +800,20 @@ export default function CreateLeaveEncashmentPage() {
                 Leave Encashment Form
               </CardTitle>
               <CardDescription className="mt-1 text-muted-foreground">
-                Filter and view leave encashment records
+                Select one or more employees to calculate and submit leave encashment
               </CardDescription>
             </div>
-
-            <div className="flex gap-2">
-              <Button variant="outline" size="sm" onClick={handlePrint}>
-                <Printer className="h-4 w-4 mr-2" />
-                Print
+            {!isRestrictedToOwnEmployee && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setImportModalOpen(true)}
+              >
+                <Upload className="h-4 w-4 mr-2" />
+                Import CSV
               </Button>
-
-              <Button variant="outline" size="sm" onClick={handleExportCSV}>
-                <Download className="h-4 w-4 mr-2" />
-                Export CSV
-              </Button>
-            </div>
+            )}
           </div>
         </CardHeader>
 
@@ -809,12 +836,23 @@ export default function CreateLeaveEncashmentPage() {
                   ]}
                   value={filters.departmentId}
                   onValueChange={(value) => {
+                    const nextDept = value || "";
                     setFilters({
                       ...filters,
-                      departmentId: value || "",
+                      departmentId: nextDept,
                       subDepartmentId: "",
-                      employeeId: isRestrictedToOwnEmployee ? user?.employee?.id || "" : "",
                     });
+                    if (!isRestrictedToOwnEmployee) {
+                      setUserSelectedEmployeeIds((prev) =>
+                        nextDept
+                          ? prev.filter((id) =>
+                              employees.some(
+                                (e) => e.id === id && e.departmentId === nextDept
+                              )
+                            )
+                          : prev
+                      );
+                    }
                   }}
                   placeholder="Select Department"
                   searchPlaceholder="Search department..."
@@ -846,11 +884,23 @@ export default function CreateLeaveEncashmentPage() {
                   ]}
                   value={filters.subDepartmentId}
                   onValueChange={(value) => {
+                    const nextSubDept = value || "";
                     setFilters({
                       ...filters,
-                      subDepartmentId: value || "",
-                      employeeId: isRestrictedToOwnEmployee ? user?.employee?.id || "" : "",
+                      subDepartmentId: nextSubDept,
                     });
+                    if (!isRestrictedToOwnEmployee) {
+                      setUserSelectedEmployeeIds((prev) =>
+                        nextSubDept
+                          ? prev.filter((id) =>
+                              employees.some(
+                                (e) =>
+                                  e.id === id && e.subDepartmentId === nextSubDept
+                              )
+                            )
+                          : prev
+                      );
+                    }
                   }}
                   placeholder={
                     !filters.departmentId
@@ -871,27 +921,38 @@ export default function CreateLeaveEncashmentPage() {
             {/* Employee */}
             <div className="space-y-2">
               <Label htmlFor="employee">
-                Employee <span className="text-destructive">*</span>
+                {isRestrictedToOwnEmployee ? "Employee" : "Employees"}{" "}
+                <span className="text-destructive">*</span>
               </Label>
-              <Autocomplete
-                options={employeeOptions}
-                value={filters.employeeId}
-                onValueChange={(value) => {
-                  setFilters({ ...filters, employeeId: value || "" });
-                }}
-                placeholder={
-                  isRestrictedToOwnEmployee
-                    ? user?.employee?.id
+              {isRestrictedToOwnEmployee ? (
+                <Autocomplete
+                  options={employeeOptions}
+                  value={selectedEmployeeIds[0] || ""}
+                  onValueChange={() => {}}
+                  placeholder={
+                    user?.employee?.id
                       ? `${user.employee.employeeId || ""} -- ${user.firstName} ${user.lastName}`
                       : "Loading..."
-                    : filters.employeeId
-                      ? `All selected (${filteredEmployees.length})`
-                      : "Select Employee"
-                }
-                searchPlaceholder="Search employees..."
-                emptyMessage="No employees found"
-                disabled={isRestrictedToOwnEmployee}
-              />
+                  }
+                  searchPlaceholder="Search employees..."
+                  emptyMessage="No employees found"
+                  disabled
+                />
+              ) : (
+                <MultiSelect
+                  options={employeeOptions}
+                  value={selectedEmployeeIds}
+                  onValueChange={setUserSelectedEmployeeIds}
+                  placeholder={
+                    filters.departmentId
+                      ? `Select employees (or Search all ${filteredEmployees.length})`
+                      : "Select one or more employees..."
+                  }
+                  searchPlaceholder="Search employees..."
+                  emptyMessage="No employees found"
+                  maxDisplayedItems={2}
+                />
+              )}
             </div>
 
             {/* Encashment Date */}
@@ -911,6 +972,16 @@ export default function CreateLeaveEncashmentPage() {
 
           {/* Search Button */}
           <div className="flex justify-end gap-2">
+            {searchResults.length > 0 && (
+              <Button
+                type="button"
+                onClick={handleClearForm}
+                disabled={isSearching || isSubmitting}
+                variant="ghost"
+              >
+                Clear
+              </Button>
+            )}
             <Button
               onClick={handleSearch}
               disabled={isSearching}
@@ -925,7 +996,9 @@ export default function CreateLeaveEncashmentPage() {
                 disabled={isSubmitting}
                 className="bg-blue-600 hover:bg-blue-700"
               >
-                {isSubmitting ? "Submitting..." : "Submit Leave Encashment"}
+                {isSubmitting
+                  ? "Submitting..."
+                  : `Submit Leave Encashment (${searchResults.length})`}
               </Button>
             )}
           </div>
@@ -943,6 +1016,16 @@ export default function CreateLeaveEncashmentPage() {
           )}
         </CardContent>
       </Card>
+
+      {!isRestrictedToOwnEmployee && (
+        <LeaveEncashmentImportModal
+          open={importModalOpen}
+          onOpenChange={setImportModalOpen}
+          employees={employees}
+          defaultEncashmentDate={filters.encashmentDate}
+          onImport={handleImportRows}
+        />
+      )}
     </div>
   );
 }

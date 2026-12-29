@@ -459,7 +459,9 @@ export class LeaveEncashmentService {
       }
 
       // Validate all employees exist
-      const employeeIds = body.leaveEncashments.map((l) => l.employeeId);
+      const employeeIds = [
+        ...new Set(body.leaveEncashments.map((l) => l.employeeId)),
+      ];
       const employees = await this.prisma.employee.findMany({
         where: { id: { in: employeeIds } },
         select: {
