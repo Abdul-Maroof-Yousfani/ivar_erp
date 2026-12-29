@@ -94,6 +94,17 @@ export function calcEncashment(gross: number, days: number) {
   return { annualSalary, perDayAmount, encashmentAmount };
 }
 
+/** Current payment month = month of `from`. */
+export function currentPaymentPeriod(from: Date = new Date()) {
+  const paymentMonth = String(from.getMonth() + 1).padStart(2, '0');
+  const paymentYear = String(from.getFullYear());
+  return {
+    paymentMonth,
+    paymentYear,
+    paymentMonthYear: `${paymentYear}-${paymentMonth}`,
+  };
+}
+
 /** Default payment month = month after `from` (HR Admin can change at approval). */
 export function nextPaymentPeriod(from: Date = new Date()) {
   const d = new Date(from.getFullYear(), from.getMonth() + 1, 1);

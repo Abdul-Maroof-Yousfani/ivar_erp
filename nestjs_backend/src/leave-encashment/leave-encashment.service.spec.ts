@@ -80,6 +80,9 @@ describe('LeaveEncashmentService (Mobile & Web Workflow)', () => {
         update: jest.fn(),
         delete: jest.fn(),
       },
+      payroll: {
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
       leaveEncashmentAction: {
         create: jest.fn().mockResolvedValue({ id: 'act-1' }),
         findMany: jest.fn().mockResolvedValue([]),
@@ -269,6 +272,75 @@ describe('LeaveEncashmentService (Mobile & Web Workflow)', () => {
         userId: hrUserId,
         category: 'leave-encashment',
         channels: ['inApp', 'push'],
+      }),
+    );
+  });
+
+  it('defaults createMy paymentMonthYear to current month when current payroll is not confirmed, and next month when confirmed', async () => {
+    const now = new Date();
+    const curMonth = String(now.getMonth() + 1).padStart(2, '0');
+    const curYear = String(now.getFullYear());
+    const curPeriod = `${curYear}-${curMonth}`;
+
+    const nextDate = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const nextMonth = String(nextDate.getMonth() + 1).padStart(2, '0');
+    const nextYear = String(nextDate.getFullYear());
+    const nextPeriod = `${nextYear}-${nextMonth}`;
+
+    prisma.leaveEncashment.findMany.mockResolvedValue([]);
+    prisma.leaveEncashment.create.mockImplementation(async ({ data }: any) => ({
+      id: 'enc-period-test',
+      ...data,
+      employee: baseEmployee,
+      actions: [],
+    }));
+    prisma.leaveEncashment.findUnique.mockImplementation(async () => ({
+      id: 'enc-period-test',
+      employeeId: empRecordId,
+      leaveTypeId,
+      encashmentDays: 2,
+      encashmentAmount: 6575.34,
+      paymentMonth: curMonth,
+      paymentYear: curYear,
+      paymentMonthYear: curPeriod,
+      approval1: hrUserId,
+      approval1Status: 'pending',
+      approval2: ceoUserId,
+      approval2Status: 'pending',
+      approvalStatus: 'pending',
+      status: 'pending',
+      source: 'mobile',
+      employee: baseEmployee,
+      actions: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    }));
+
+    // 1. Current month payroll not generated yet -> uses current month
+    prisma.payroll.findFirst.mockResolvedValue(null);
+    await service.createMy(empUserId, { leaveTypeId, days: 2 }, { userId: empUserId });
+    expect(prisma.leaveEncashment.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          paymentMonth: curMonth,
+          paymentYear: curYear,
+          paymentMonthYear: curPeriod,
+        }),
+      }),
+    );
+
+    // 2. Current month payroll confirmed -> moves to next month
+    prisma.payroll.findFirst
+      .mockResolvedValueOnce({ status: 'confirmed' })
+      .mockResolvedValueOnce(null);
+    await service.createMy(empUserId, { leaveTypeId, days: 2 }, { userId: empUserId });
+    expect(prisma.leaveEncashment.create).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          paymentMonth: nextMonth,
+          paymentYear: nextYear,
+          paymentMonthYear: nextPeriod,
+        }),
       }),
     );
   });

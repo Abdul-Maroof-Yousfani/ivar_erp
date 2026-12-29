@@ -14,10 +14,10 @@ import {
   LEVEL_ROLE_LABELS,
   WORKFLOW_LABELS,
   calcEncashment,
+  currentPaymentPeriod,
   deriveWorkflowStatus,
   getPendingLevel,
   isValidDays,
-  nextPaymentPeriod,
   round2,
   validatePaymentPeriod,
 } from './leave-encashment.workflow';
@@ -1728,6 +1728,37 @@ export class LeaveEncashmentService {
     }
   }
 
+  /**
+   * Default payment month for self-service requests:
+   * - Current month (`MM-YYYY`) if payroll for the current month is not yet confirmed
+   * - Next unconfirmed month if current month's payroll is already generated/confirmed
+   */
+  private async resolveDefaultPaymentPeriod(from: Date = new Date()) {
+    let period = currentPaymentPeriod(from);
+    for (let i = 0; i < 12; i++) {
+      const monthNumberStr = String(Number(period.paymentMonth));
+      const payroll = await this.prisma.payroll?.findFirst({
+        where: {
+          month: { in: [period.paymentMonth, monthNumberStr] },
+          year: period.paymentYear,
+        },
+        select: { status: true },
+      });
+
+      if (!payroll || payroll.status === 'draft') {
+        return period;
+      }
+
+      const nextDate = new Date(
+        Number(period.paymentYear),
+        Number(period.paymentMonth),
+        1,
+      );
+      period = currentPaymentPeriod(nextDate);
+    }
+    return period;
+  }
+
   async createMy(userId: string, body: CreateMyLeaveEncashmentDto, ctx: Ctx) {
     try {
       const employee = await this.getEmployeeByUserId(userId);
@@ -1748,7 +1779,7 @@ export class LeaveEncashmentService {
       const approval = await this.buildApprovalFields(employee, {
         requireFlow: true,
       });
-      const period = nextPaymentPeriod();
+      const period = await this.resolveDefaultPaymentPeriod();
       const actor = await this.getActor(userId);
       const note = (body.note || '').trim() || null;
 

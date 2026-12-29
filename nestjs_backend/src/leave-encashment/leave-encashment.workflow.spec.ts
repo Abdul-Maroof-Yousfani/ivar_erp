@@ -1,5 +1,6 @@
 import {
   calcEncashment,
+  currentPaymentPeriod,
   deriveWorkflowStatus,
   getPendingLevel,
   isValidDays,
@@ -118,7 +119,12 @@ describe('leave-encashment.workflow', () => {
       expect(res.encashmentAmount).toBe(16438.36);
     });
 
-    it('computes next payment period across year boundary', () => {
+    it('computes current and next payment period across year boundary', () => {
+      expect(currentPaymentPeriod(new Date(2026, 11, 29))).toEqual({
+        paymentMonth: '12',
+        paymentYear: '2026',
+        paymentMonthYear: '2026-12',
+      });
       expect(nextPaymentPeriod(new Date(2026, 11, 15))).toEqual({
         paymentMonth: '01',
         paymentYear: '2027',
