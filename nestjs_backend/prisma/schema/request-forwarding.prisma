@@ -18,7 +18,10 @@ model RequestForwardingApprovalLevel {
   id                 String                         @id @default(uuid())
   configurationId    String
   level              Int
+  label              String?
   approverType       String
+  roleId             String?
+  canAdjust          Boolean                        @default(false)
   departmentHeadMode String?
   specificEmployeeId String?
   departmentId       String?

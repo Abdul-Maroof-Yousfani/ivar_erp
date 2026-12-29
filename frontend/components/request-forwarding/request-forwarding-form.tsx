@@ -13,6 +13,8 @@ import { toast } from "sonner";
 import { Loader2, CheckCircle2, Users, Building2, UserCheck, ArrowRight, Plus, Trash2, LucideIcon, CalendarRange, ShieldCheck } from "lucide-react";
 import { type EmployeeDropdownOption } from "@/lib/actions/employee";
 import { type Department, type SubDepartment, getSubDepartmentsByDepartment } from "@/lib/actions/department";
+import { type Role } from "@/lib/actions/roles";
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { 
   updateRequestForwarding,
@@ -37,13 +39,17 @@ export type ApproverType =
   | "department-head" 
   | "sub-department-head" 
   | "reporting-manager"
+  | "role"
   | "admin";
 
 export type DepartmentHeadMode = "auto" | "specific";
 
 export interface ApprovalLevel {
   level: number;
+  label?: string;
   approverType: ApproverType;
+  roleId?: string;
+  canAdjust?: boolean;
   specificEmployeeId?: string;
   departmentHeadMode?: DepartmentHeadMode;
   departmentId?: string;
@@ -63,6 +69,7 @@ interface RequestForwardingFormProps {
   onFormDataChange: (updates: Partial<RequestForwardingFormData>) => void;
   employees: EmployeeDropdownOption[];
   departments: Department[];
+  roles?: Role[];
   loadingData: boolean;
   title: string;
   description: string;
@@ -75,6 +82,7 @@ export function RequestForwardingForm({
   onFormDataChange,
   employees,
   departments,
+  roles = [],
   loadingData,
   title,
   description,
@@ -166,6 +174,9 @@ export function RequestForwardingForm({
             if (updates.approverType !== "specific-employee") {
               updated.specificEmployeeId = undefined;
             }
+            if (updates.approverType !== "role") {
+              updated.roleId = undefined;
+            }
             if (updates.approverType !== "department-head" && updates.approverType !== "sub-department-head") {
               updated.departmentId = undefined;
               updated.subDepartmentId = undefined;
@@ -240,6 +251,11 @@ export function RequestForwardingForm({
         toast.error(`${prefix}: Please select a specific employee`);
         return false;
       }
+
+      if (level.approverType === "role" && !level.roleId) {
+        toast.error(`${prefix}: Please select a role`);
+        return false;
+      }
       
       if (level.approverType === "department-head" || level.approverType === "sub-department-head") {
         if (level.departmentHeadMode === "specific") {
@@ -297,6 +313,16 @@ export function RequestForwardingForm({
               approverType: level.approverType,
             };
 
+            if (level.label !== undefined) {
+              levelData.label = level.label?.trim() || null;
+            }
+            if (level.roleId !== undefined) {
+              levelData.roleId = level.roleId || null;
+            }
+            if (level.canAdjust !== undefined) {
+              levelData.canAdjust = Boolean(level.canAdjust);
+            }
+
             if (level.departmentHeadMode !== undefined) {
               levelData.departmentHeadMode = level.departmentHeadMode || null;
             }
@@ -348,7 +374,10 @@ export function RequestForwardingForm({
             approvalFlow: result.data.approvalFlow as ApprovalFlow,
             levels: (result.data.approvalLevels as ApiApprovalLevel[] | undefined)?.map((level) => ({
               level: level.level,
+              label: level.label || undefined,
               approverType: level.approverType as ApproverType,
+              roleId: level.roleId || undefined,
+              canAdjust: Boolean(level.canAdjust),
               departmentHeadMode: level.departmentHeadMode as DepartmentHeadMode | undefined,
               specificEmployeeId: level.specificEmployeeId || undefined,
               departmentId: level.departmentId || undefined,
@@ -389,6 +418,15 @@ export function RequestForwardingForm({
               <span className="font-medium">Multi-Level</span> and configure{" "}
               <span className="font-medium">Level 1: Specific Employee (HR Admin)</span>{" "}
               and <span className="font-medium">Level 2: Specific Employee (CEO)</span>.
+            </div>
+          )}
+          {requestType === "loan" && (
+            <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-sm text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200">
+              <span className="font-semibold">IVAR Loan Workflow Tip:</span> Select{" "}
+              <span className="font-medium">Multi-Level</span> and configure{" "}
+              <span className="font-medium">Level 1: HOD (Department Head • Auto)</span>,{" "}
+              <span className="font-medium">Level 2: HR Admin (Role or Employee • Can Adjust)</span>,{" "}
+              and <span className="font-medium">Level 3: CEO (Specific Employee • Can Adjust)</span>.
             </div>
           )}
           {/* Approval Flow Selection */}
@@ -645,6 +683,50 @@ export function RequestForwardingForm({
                               </div>
                             )}
 
+                            {/* Level Label & Adjustment Toggle (Multi-Level) */}
+                            {formData.approvalFlow === "multi-level" && (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-end">
+                                <div className="space-y-2">
+                                  <Label>Stage Label (shown in timeline & status)</Label>
+                                  <Input
+                                    value={level.label ?? ""}
+                                    onChange={(e) =>
+                                      updateApprovalLevel(levelIndex, {
+                                        label: e.target.value,
+                                      })
+                                    }
+                                    placeholder={
+                                      level.level === 1
+                                        ? "e.g. HOD"
+                                        : level.level === 2
+                                          ? "e.g. HR Admin"
+                                          : level.level === 3
+                                            ? "e.g. CEO"
+                                            : `Level ${level.level}`
+                                    }
+                                    disabled={isPending || loadingData}
+                                  />
+                                </div>
+                                {requestType === "loan" && (
+                                  <div className="flex items-center justify-between rounded-lg border bg-background px-3 py-2">
+                                    <div className="space-y-0.5">
+                                      <Label className="text-sm font-medium">Can Adjust Terms</Label>
+                                      <p className="text-xs text-muted-foreground">
+                                        Allow modifying amount, installments or start month
+                                      </p>
+                                    </div>
+                                    <Switch
+                                      checked={Boolean(level.canAdjust)}
+                                      onCheckedChange={(checked) =>
+                                        updateApprovalLevel(levelIndex, { canAdjust: checked })
+                                      }
+                                      disabled={isPending || loadingData}
+                                    />
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
                             {/* Approver Type */}
                             <div className="space-y-2">
                               <Label>
@@ -687,6 +769,12 @@ export function RequestForwardingForm({
                                       Specific Employee
                                     </div>
                                   </SelectItem>
+                                  <SelectItem value="role">
+                                    <div className="flex items-center gap-2">
+                                      <ShieldCheck className="h-4 w-4" />
+                                      Role (Any user with role)
+                                    </div>
+                                  </SelectItem>
                                   <SelectItem value="admin">
                                     <div className="flex items-center gap-2">
                                       <ShieldCheck className="h-4 w-4" />
@@ -696,6 +784,35 @@ export function RequestForwardingForm({
                                 </SelectContent>
                               </Select>
                             </div>
+
+                            {/* Role Selection */}
+                            {level.approverType === "role" && (
+                              <div className="space-y-2">
+                                <Label>
+                                  Select Role <span className="text-destructive">*</span>
+                                </Label>
+                                <Select
+                                  value={level.roleId || ""}
+                                  onValueChange={(value) =>
+                                    updateApprovalLevel(levelIndex, {
+                                      roleId: value || undefined,
+                                    })
+                                  }
+                                  disabled={isPending || loadingData}
+                                >
+                                  <SelectTrigger>
+                                    <SelectValue placeholder="Select a role" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {roles.map((r) => (
+                                      <SelectItem key={r.id} value={r.id}>
+                                        {r.name}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            )}
 
                             {/* Specific Employee Selection */}
                             {level.approverType === "specific-employee" && (

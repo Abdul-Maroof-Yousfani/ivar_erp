@@ -1,0 +1,1118 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "IVAR ERP – Loan Request & Mobile Workflow API",
+    "version": "1.0.0",
+    "description": "Swagger / OpenAPI 3.0 specification for IVAR ERP Loan Request Workflow (Employee Mobile Self-Service, Dynamic N-Level Approvers [HOD → HR Admin → CEO], Accounts Processing/Disbursement, Web Portal CRUD, and Mobile FCM Push Notifications).\n\n### Policy Rules Enforced by Server\n- Employee must be active and have completed probation.\n- Maximum loan amount: **2× employee's salary**.\n- Repayment tenure: **1 to 6 installments (months)**.\n- Only **one active/pending/unpaid loan** allowed at a time.\n- Remarks are **mandatory** (min 3 characters) on every approve, reject, and disburse action.\n\n### Authentication & Multi-Tenancy\n- Send `Authorization: Bearer <accessToken>` on all endpoints.\n- Live NestJS Swagger UI is also available at `/api/docs` when `ENABLE_SWAGGER=true`."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:5000",
+      "description": "Local Development Server"
+    },
+    {
+      "url": "https://{host}",
+      "description": "Staging / Production Server",
+      "variables": {
+        "host": {
+          "default": "api.example.com"
+        }
+      }
+    }
+  ],
+  "tags": [
+    {
+      "name": "Mobile - Employee",
+      "description": "Self-service endpoints for employees in the mobile app (requires `hr.loan-request.request`)"
+    },
+    {
+      "name": "Mobile & Web - Approver",
+      "description": "Approval queue, history, detail with employee context, and approve/reject actions (HOD / HR Admin / CEO / Dynamic Role)"
+    },
+    {
+      "name": "Accounts - Processing",
+      "description": "Payout / disbursement queue and completion (`In process` → `Completed`, requires `hr.loan-request.disburse`)"
+    },
+    {
+      "name": "Web Portal - HR & Admin",
+      "description": "HR management endpoints, list, edit, delete, and step reassignment"
+    },
+    {
+      "name": "Notifications (FCM)",
+      "description": "Mobile Firebase FCM token registration and in-app notification endpoints"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/api/loan-requests/my/form-data": {
+      "get": {
+        "tags": ["Mobile - Employee"],
+        "summary": "Get loan form data & employee eligibility",
+        "description": "Returns employee eligibility (probation completed, active/unpaid loan check, 2× salary cap, max 6 installments), active loan types, default repayment start month, and approval chain preview.",
+        "responses": {
+          "200": {
+            "description": "Eligibility and form options",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MyFormDataResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/my": {
+      "get": {
+        "tags": ["Mobile - Employee"],
+        "summary": "List my loan requests",
+        "parameters": [
+          {
+            "name": "workflowStatus",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["pending", "in_process", "completed", "rejected", "cancelled"]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 20, "maximum": 100 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paginated list of employee's own loan requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedLoanListResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Mobile - Employee"],
+        "summary": "Submit a loan request (Mobile self-service)",
+        "description": "Derives employee from JWT token and sets `source = mobile`. Enforces probation completion, max 2× salary, 1–6 installments, and single active loan rule.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMyLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Loan request submitted (status: Pending at first level)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Policy validation or workflow configuration error",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ErrorResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/my/{id}": {
+      "get": {
+        "tags": ["Mobile - Employee"],
+        "summary": "Get my loan request detail with timeline",
+        "description": "Returns full loan request details including the tracking `timeline[]` array (`done`, `current`, `rejected`, `skipped`, `upcoming`, `cancelled`) and each approver's name, role, remarks, and timestamp.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Loan request detail with timeline",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          },
+          "403": { "description": "Forbidden — not owner of request" }
+        }
+      }
+    },
+    "/api/loan-requests/my/{id}/cancel": {
+      "post": {
+        "tags": ["Mobile - Employee"],
+        "summary": "Cancel my loan request",
+        "description": "Allowed only while the request is still pending and before the first approver has acted.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Loan request cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/approvals/pending": {
+      "get": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "List loan requests pending at me",
+        "description": "Returns loan requests whose current pending approval step is assigned to the authenticated user (directly or via their role).",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pending approvals queue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedLoanListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/approvals/history": {
+      "get": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "List loan requests I have approved or rejected",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approver action history",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedLoanListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/approvals/{id}": {
+      "get": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "Get loan request detail for approver",
+        "description": "Returns loan details, timeline, `canAct` flag, and `employeeContext` (salary, 2× max limit, probation status, previous loans).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approver detail payload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproverDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/{id}/approve": {
+      "post": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "Approve current pending step",
+        "description": "Approves the currently pending step. Remarks are mandatory (min 3 chars). If the current step has `canAdjust=true` (or user is Admin), `amount`, `numberOfInstallments` (1–6), and `repaymentStartMonthYear` may also be adjusted and logged.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Step approved and forwarded to next approver (or Accounts if final level)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          },
+          "403": { "description": "Forbidden — not assigned approver for current step" }
+        }
+      }
+    },
+    "/api/loan-requests/{id}/reject": {
+      "post": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "Reject current pending step",
+        "description": "Rejects the request at the current step and stops the workflow. Remarks (min 3 chars) are mandatory.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Request rejected and employee notified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/{id}/approve-level/{level}": {
+      "post": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "Approve specific approval level (legacy alias)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "level",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "minimum": 1 }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApproveLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approved",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoanDetailResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/{id}/reject-level/{level}": {
+      "post": {
+        "tags": ["Mobile & Web - Approver"],
+        "summary": "Reject specific approval level (legacy alias)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "level",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "integer", "minimum": 1 }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rejected",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoanDetailResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/processing/pending": {
+      "get": {
+        "tags": ["Accounts - Processing"],
+        "summary": "List approved loans awaiting payout (In process)",
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "integer", "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Loans ready for Accounts disbursement",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PaginatedLoanListResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/{id}/disburse": {
+      "post": {
+        "tags": ["Accounts - Processing"],
+        "summary": "Disburse / issue an approved loan (In process → Completed)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisburseLoanDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Loan marked Completed (issued) and employee notified",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/{id}/reassign": {
+      "post": {
+        "tags": ["Web Portal - HR & Admin"],
+        "summary": "Reassign a pending or waiting approval step to another user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReassignLoanStepDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approval step reassigned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoanDetailResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests": {
+      "get": {
+        "tags": ["Web Portal - HR & Admin"],
+        "summary": "List all visible loan requests (Web HR / Approver)",
+        "parameters": [
+          { "name": "employeeId", "in": "query", "schema": { "type": "string" } },
+          { "name": "loanTypeId", "in": "query", "schema": { "type": "string" } },
+          { "name": "status", "in": "query", "schema": { "type": "string" } },
+          { "name": "approvalStatus", "in": "query", "schema": { "type": "string" } },
+          {
+            "name": "workflowStatus",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["pending", "in_process", "completed", "rejected", "cancelled"]
+            }
+          },
+          { "name": "requestedDate", "in": "query", "schema": { "type": "string" } },
+          { "name": "repaymentStartMonthYear", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "List of loan requests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "type": "boolean", "example": true },
+                    "data": {
+                      "type": "array",
+                      "items": { "$ref": "#/components/schemas/LoanRequestItem" }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Web Portal - HR & Admin"],
+        "summary": "Create loan request (Web HR on-behalf)",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created loan request",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoanDetailResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/loan-requests/{id}": {
+      "get": {
+        "tags": ["Web Portal - HR & Admin"],
+        "summary": "Get loan request by ID (with timeline)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Loan request detail",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoanDetailResponse" }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Web Portal - HR & Admin"],
+        "summary": "Update loan request (allowed only before level 1 acts)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateLoanRequestDto"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated loan request",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoanDetailResponse" }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Web Portal - HR & Admin"],
+        "summary": "Delete loan request (allowed only before level 1 acts)",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": { "type": "boolean", "example": true },
+                    "message": { "type": "string", "example": "Loan request deleted successfully" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/notifications/fcm-token": {
+      "post": {
+        "tags": ["Notifications (FCM)"],
+        "summary": "Register or refresh mobile Firebase FCM device token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["token"],
+                "properties": {
+                  "token": { "type": "string", "example": "fcm-device-token" },
+                  "platform": { "type": "string", "example": "android" },
+                  "deviceId": { "type": "string", "example": "device-uuid" },
+                  "deviceName": { "type": "string", "example": "Pixel 8" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "FCM token registered" }
+        }
+      },
+      "delete": {
+        "tags": ["Notifications (FCM)"],
+        "summary": "Unregister mobile Firebase FCM device token on logout",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string" }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "token": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "FCM token unregistered" }
+        }
+      }
+    },
+    "/api/notifications": {
+      "get": {
+        "tags": ["Notifications (FCM)"],
+        "summary": "List in-app notifications for current user",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "schema": { "type": "string", "enum": ["unread", "read"] }
+          },
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "default": 20 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "default": 0 } }
+        ],
+        "responses": {
+          "200": { "description": "Notifications list + unreadCount" }
+        }
+      }
+    },
+    "/api/notifications/{id}/read": {
+      "put": {
+        "tags": ["Notifications (FCM)"],
+        "summary": "Mark notification as read",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": { "description": "Notification marked as read" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "CreateMyLoanRequestDto": {
+        "type": "object",
+        "required": ["loanTypeId", "amount", "numberOfInstallments", "reason"],
+        "properties": {
+          "loanTypeId": { "type": "string", "example": "lt-uuid" },
+          "amount": { "type": "number", "minimum": 1, "example": 150000 },
+          "numberOfInstallments": { "type": "integer", "minimum": 1, "maximum": 6, "example": 6 },
+          "repaymentStartMonthYear": { "type": "string", "pattern": "^\\d{4}-(0[1-9]|1[0-2])$", "example": "2027-01" },
+          "reason": { "type": "string", "minLength": 3, "maxLength": 1000, "example": "Family medical expenses" },
+          "additionalDetails": { "type": "string", "maxLength": 2000, "example": "Hospital bill attached" }
+        }
+      },
+      "CreateLoanRequestItemDto": {
+        "type": "object",
+        "required": ["employeeId", "loanTypeId", "amount", "requestedDate", "numberOfInstallments", "reason"],
+        "properties": {
+          "employeeId": { "type": "string", "example": "emp-uuid" },
+          "loanTypeId": { "type": "string", "example": "lt-uuid" },
+          "amount": { "type": "number", "minimum": 1, "example": 100000 },
+          "requestedDate": { "type": "string", "format": "date", "example": "2026-12-29" },
+          "repaymentStartMonthYear": { "type": "string", "example": "2027-01" },
+          "numberOfInstallments": { "type": "integer", "minimum": 1, "maximum": 6, "example": 6 },
+          "reason": { "type": "string", "example": "Home repair" },
+          "additionalDetails": { "type": "string", "example": "Optional note" }
+        }
+      },
+      "CreateLoanRequestDto": {
+        "type": "object",
+        "required": ["loanRequests"],
+        "properties": {
+          "loanRequests": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": { "$ref": "#/components/schemas/CreateLoanRequestItemDto" }
+          }
+        }
+      },
+      "UpdateLoanRequestDto": {
+        "type": "object",
+        "properties": {
+          "loanTypeId": { "type": "string" },
+          "amount": { "type": "number", "minimum": 1 },
+          "requestedDate": { "type": "string", "format": "date" },
+          "repaymentStartMonthYear": { "type": "string", "example": "2027-02" },
+          "numberOfInstallments": { "type": "integer", "minimum": 1, "maximum": 6 },
+          "reason": { "type": "string", "minLength": 3 },
+          "additionalDetails": { "type": "string" }
+        }
+      },
+      "ApproveLoanRequestDto": {
+        "type": "object",
+        "required": ["remarks"],
+        "properties": {
+          "remarks": { "type": "string", "minLength": 3, "example": "Verified salary & eligibility. Approved." },
+          "amount": { "type": "number", "minimum": 1, "example": 120000, "description": "Optional (only if step has canAdjust=true)" },
+          "numberOfInstallments": { "type": "integer", "minimum": 1, "maximum": 6, "example": 6, "description": "Optional (only if step has canAdjust=true)" },
+          "repaymentStartMonthYear": { "type": "string", "example": "2027-02", "description": "Optional (only if step has canAdjust=true)" }
+        }
+      },
+      "RejectLoanRequestDto": {
+        "type": "object",
+        "required": ["remarks"],
+        "properties": {
+          "remarks": { "type": "string", "minLength": 3, "example": "Exceeds departmental budget for this quarter" },
+          "rejectionReason": { "type": "string", "description": "Optional alias for remarks" }
+        }
+      },
+      "DisburseLoanDto": {
+        "type": "object",
+        "required": ["paymentMode", "remarks"],
+        "properties": {
+          "disbursedAt": { "type": "string", "format": "date", "example": "2027-01-05" },
+          "paymentMode": { "type": "string", "enum": ["bank", "cash", "cheque", "payroll"], "example": "bank" },
+          "paymentReference": { "type": "string", "example": "TRX-2027-001" },
+          "remarks": { "type": "string", "minLength": 3, "example": "Transferred to employee bank account" }
+        }
+      },
+      "CancelLoanRequestDto": {
+        "type": "object",
+        "properties": {
+          "remarks": { "type": "string", "example": "No longer needed" }
+        }
+      },
+      "ReassignLoanStepDto": {
+        "type": "object",
+        "required": ["level", "approverUserId", "remarks"],
+        "properties": {
+          "level": { "type": "integer", "minimum": 1, "example": 1 },
+          "approverUserId": { "type": "string", "example": "user-uuid" },
+          "remarks": { "type": "string", "minLength": 3, "example": "HOD on leave; reassigned to acting HOD" }
+        }
+      },
+      "TimelineEntry": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "example": "level_1" },
+          "level": { "type": "integer", "nullable": true, "example": 1 },
+          "title": { "type": "string", "example": "HOD" },
+          "state": { "type": "string", "enum": ["done", "current", "rejected", "skipped", "upcoming", "cancelled"] },
+          "actor": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "name": { "type": "string", "example": "Bilal Shah" },
+              "role": { "type": "string", "example": "HOD" }
+            }
+          },
+          "assignee": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "name": { "type": "string", "example": "Sara Ahmed" },
+              "role": { "type": "string", "example": "HR Admin" }
+            }
+          },
+          "remarks": { "type": "string", "nullable": true, "example": "Recommended" },
+          "adjustments": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "from": {},
+                "to": {}
+              }
+            }
+          },
+          "at": { "type": "string", "format": "date-time", "nullable": true }
+        }
+      },
+      "LoanRequestItem": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "workflowStatus": { "type": "string", "enum": ["pending", "in_process", "completed", "rejected", "cancelled"] },
+          "workflowLabel": { "type": "string", "example": "Pending at HR Admin" },
+          "amount": { "type": "number", "example": 150000 },
+          "requestedAmount": { "type": "number", "example": 150000 },
+          "numberOfInstallments": { "type": "integer", "example": 6 },
+          "installmentAmount": { "type": "number", "example": 25000 },
+          "repaymentStartMonthYear": { "type": "string", "example": "2027-01" },
+          "requestedDate": { "type": "string", "format": "date-time" },
+          "reason": { "type": "string" },
+          "source": { "type": "string", "enum": ["web", "mobile"] },
+          "paidAmount": { "type": "number", "example": 0 },
+          "remainingBalance": { "type": "number", "example": 150000 },
+          "paidInstallments": { "type": "integer", "example": 0 },
+          "isRepaid": { "type": "boolean", "example": false },
+          "canCancel": { "type": "boolean", "example": false },
+          "canEdit": { "type": "boolean", "example": false },
+          "loanType": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "id": { "type": "string" },
+              "name": { "type": "string", "example": "Personal Loan" }
+            }
+          },
+          "currentStep": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "level": { "type": "integer", "example": 2 },
+              "label": { "type": "string", "example": "HR Admin" },
+              "approverType": { "type": "string", "example": "role" },
+              "canAdjust": { "type": "boolean", "example": true },
+              "assignee": { "type": "string", "nullable": true }
+            }
+          },
+          "rejection": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "level": { "type": "integer", "nullable": true },
+              "label": { "type": "string" },
+              "by": { "type": "string", "nullable": true },
+              "remarks": { "type": "string", "nullable": true },
+              "at": { "type": "string", "format": "date-time", "nullable": true }
+            }
+          },
+          "timeline": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/TimelineEntry" }
+          }
+        }
+      },
+      "LoanDetailResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "boolean", "example": true },
+          "message": { "type": "string" },
+          "data": { "$ref": "#/components/schemas/LoanRequestItem" }
+        }
+      },
+      "PaginatedLoanListResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "boolean", "example": true },
+          "data": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/LoanRequestItem" }
+              },
+              "meta": {
+                "type": "object",
+                "properties": {
+                  "page": { "type": "integer", "example": 1 },
+                  "limit": { "type": "integer", "example": 20 },
+                  "total": { "type": "integer", "example": 3 },
+                  "totalPages": { "type": "integer", "example": 1 }
+                }
+              }
+            }
+          }
+        }
+      },
+      "MyFormDataResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "boolean", "example": true },
+          "data": {
+            "type": "object",
+            "properties": {
+              "employee": {
+                "type": "object",
+                "properties": {
+                  "id": { "type": "string" },
+                  "employeeId": { "type": "string" },
+                  "employeeName": { "type": "string" }
+                }
+              },
+              "eligibility": {
+                "type": "object",
+                "properties": {
+                  "eligible": { "type": "boolean", "example": true },
+                  "reasons": { "type": "array", "items": { "type": "string" } },
+                  "salary": { "type": "number", "example": 100000 },
+                  "maxLoanAmount": { "type": "number", "example": 200000 },
+                  "maxInstallments": { "type": "integer", "example": 6 },
+                  "probationCompleted": { "type": "boolean", "example": true },
+                  "activeLoan": { "type": "object", "nullable": true }
+                }
+              },
+              "loanTypes": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string" },
+                    "name": { "type": "string" }
+                  }
+                }
+              },
+              "defaultRepaymentStartMonthYear": { "type": "string", "example": "2027-01" },
+              "approvalChainPreview": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "level": { "type": "integer" },
+                    "label": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "ApproverDetailResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "boolean", "example": true },
+          "data": {
+            "allOf": [
+              { "$ref": "#/components/schemas/LoanRequestItem" },
+              {
+                "type": "object",
+                "properties": {
+                  "canAct": { "type": "boolean", "example": true },
+                  "employeeContext": {
+                    "type": "object",
+                    "properties": {
+                      "salary": { "type": "number", "example": 100000 },
+                      "maxLoanAmount": { "type": "number", "example": 200000 },
+                      "maxInstallments": { "type": "integer", "example": 6 },
+                      "employmentStatus": { "type": "string", "nullable": true, "example": "Permanent" },
+                      "probationCompleted": { "type": "boolean", "example": true },
+                      "previousLoans": { "type": "array", "items": { "type": "object" } }
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ErrorResponse": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "boolean", "example": false },
+          "message": { "type": "string", "example": "Loan requests are only allowed after completing your probation period." }
+        }
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useState, useMemo } from "react";
 import DataTable from "@/components/common/data-table";
 import { getColumns, type LoanRequestRow } from "./columns";
 import { Button } from "@/components/ui/button";
@@ -14,10 +15,39 @@ interface LoanRequestListContentProps {
 }
 
 export function LoanRequestListContent({ initialData = [], canSearch = true }: LoanRequestListContentProps) {
-  const data: LoanRequestRow[] = initialData;
-  const { isAdmin } = useAuth();
+  const [filterMode, setFilterMode] = useState<"all" | "pending_on_me" | "in_process" | "completed" | "rejected">("all");
+  const { isAdmin, hasPermission, user } = useAuth();
+  const canDisburse = isAdmin() || hasPermission("hr.loan-request.disburse");
+  const canApproveGlobal = isAdmin() || hasPermission("hr.loan-request.approve");
+  const canEditDelete = isAdmin() || hasPermission("hr.loan-request.update") || hasPermission("hr.loan-request.delete");
+  const currentUserId = user?.id;
+  const currentRoleId = user?.roleId || user?.role?.id;
 
-  const columns = getColumns(isAdmin());
+  const data: LoanRequestRow[] = useMemo(() => {
+    if (filterMode === "all") return initialData;
+    if (filterMode === "pending_on_me") {
+      return initialData.filter((row) => {
+        if (row.workflowStatus !== "pending") return false;
+        const step = row.currentStep;
+        if (!step) return false;
+        return (
+          (step.approverUserId && step.approverUserId === currentUserId) ||
+          (step.approverRoleId && step.approverRoleId === currentRoleId) ||
+          canApproveGlobal
+        );
+      });
+    }
+    return initialData.filter((row) => row.workflowStatus === filterMode);
+  }, [initialData, filterMode, currentUserId, currentRoleId, canApproveGlobal]);
+
+  const columns = getColumns({
+    isAdmin: isAdmin(),
+    canApproveGlobal,
+    canDisburse,
+    canEditDelete,
+    currentUserId,
+    currentRoleId,
+  });
 
   const handlePrint = () => {
     if (data.length === 0) {
@@ -383,22 +413,45 @@ export function LoanRequestListContent({ initialData = [], canSearch = true }: L
 
   return (
     <div className="space-y-4">
-      {/* Action Buttons */}
-      <div className="flex items-center justify-end gap-2">
-        <Button variant="secondary" onClick={handlePrint} size="sm">
-          <Printer className="h-4 w-4 mr-2" />
-          Print
-        </Button>
-        <Button variant="secondary" onClick={handleExportCSV} size="sm">
-          <Download className="h-4 w-4 mr-2" />
-          Export CSV
-        </Button>
+      {/* Quick Workflow Filters & Action Buttons */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: "all", label: "All" },
+              { key: "pending_on_me", label: "Pending on Me" },
+              { key: "in_process", label: "In Process" },
+              { key: "completed", label: "Completed" },
+              { key: "rejected", label: "Rejected" },
+            ] as const
+          ).map((f) => (
+            <Button
+              key={f.key}
+              type="button"
+              size="sm"
+              variant={filterMode === f.key ? "default" : "outline"}
+              onClick={() => setFilterMode(f.key)}
+            >
+              {f.label}
+            </Button>
+          ))}
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" onClick={handlePrint} size="sm">
+            <Printer className="h-4 w-4 mr-2" />
+            Print
+          </Button>
+          <Button variant="secondary" onClick={handleExportCSV} size="sm">
+            <Download className="h-4 w-4 mr-2" />
+            Export CSV
+          </Button>
+        </div>
       </div>
 
       {/* Data Table */}
       <div className="w-full max-w-full overflow-x-hidden">
         <DataTable
-          columns={getColumns(isAdmin())}
+          columns={columns}
           data={data}
           searchFields={canSearch ? [
             { key: "empName", label: "Employee Name" },

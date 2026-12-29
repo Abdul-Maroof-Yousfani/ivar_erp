@@ -800,6 +800,16 @@ export const PERMISSIONS = [
     name: 'hr.loan-request.approve',
     description: 'Approve Loan Request',
   },
+  {
+    name: 'hr.loan-request.request',
+    description:
+      'Request Loan (self-service / mobile: submit, view and cancel own requests)',
+  },
+  {
+    name: 'hr.loan-request.disburse',
+    description:
+      'Disburse Loan Request (Accounts processing and payout completion)',
+  },
   // Leave Encashment
   {
     name: 'hr.leave-encashment.read',

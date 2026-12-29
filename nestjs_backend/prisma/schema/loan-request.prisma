@@ -1,11 +1,13 @@
 model LoanRequest {
-  id                      String    @id @default(uuid())
+  id                      String                    @id @default(uuid())
   employeeId              String
   loanTypeId              String
-  amount                  Decimal   @db.Decimal(10, 2)
+  amount                  Decimal                   @db.Decimal(10, 2)
+  requestedAmount         Decimal?                  @db.Decimal(10, 2)
   requestedDate           DateTime
   repaymentStartMonthYear String?
   numberOfInstallments    Int?
+  requestedInstallments   Int?
   reason                  String
   additionalDetails       String?
   approval1               String?
@@ -14,17 +16,28 @@ model LoanRequest {
   approval2               String?
   approval2Status         String?
   approval2Date           DateTime?
+  currentLevel            Int?
+  totalLevels             Int?
+  rejectedAtLevel         Int?
   remarks                 String?
-  approvalStatus          String    @default("pending")
+  approvalStatus          String                    @default("pending")
   approvedById            String?
   approvedAt              DateTime?
   rejectionReason         String?
-  status                  String    @default("pending")
+  status                  String                    @default("pending")
+  source                  String                    @default("web")
+  disbursedAt             DateTime?
+  disbursedById           String?
+  paymentMode             String?
+  paymentReference        String?
+  cancelledAt             DateTime?
   createdById             String?
   updatedById             String?
-  createdAt               DateTime  @default(now())
-  updatedAt               DateTime  @updatedAt
-  employee                Employee  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  createdAt               DateTime                  @default(now())
+  updatedAt               DateTime                  @updatedAt
+  employee                Employee                  @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  approvalSteps           LoanRequestApprovalStep[]
+  actions                 LoanRequestAction[]
 
   @@index([employeeId])
   @@index([loanTypeId])
@@ -32,4 +45,46 @@ model LoanRequest {
   @@index([approvalStatus])
   @@index([status])
   @@index([requestedDate])
+  @@index([approval1])
+  @@index([approval2])
+  @@index([currentLevel])
+}
+
+model LoanRequestApprovalStep {
+  id             String      @id @default(uuid())
+  loanRequestId  String
+  level          Int
+  label          String
+  approverType   String
+  approverUserId String?
+  approverRoleId String?
+  canAdjust      Boolean     @default(false)
+  status         String      @default("waiting")
+  actedById      String?
+  actedByName    String?
+  remarks        String?
+  actedAt        DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+  loanRequest    LoanRequest @relation(fields: [loanRequestId], references: [id], onDelete: Cascade)
+
+  @@unique([loanRequestId, level])
+  @@index([approverUserId, status])
+  @@index([approverRoleId, status])
+}
+
+model LoanRequestAction {
+  id            String      @id @default(uuid())
+  loanRequestId String
+  level         Int?
+  action        String
+  remarks       String?
+  actorUserId   String
+  actorName     String
+  actorRole     String
+  details       Json?
+  createdAt     DateTime    @default(now())
+  loanRequest   LoanRequest @relation(fields: [loanRequestId], references: [id], onDelete: Cascade)
+
+  @@index([loanRequestId])
 }

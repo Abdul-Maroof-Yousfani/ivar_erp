@@ -4,6 +4,7 @@ import {
   IsArray,
   IsNumber,
   IsInt,
+  IsBoolean,
   Min,
   ValidateNested,
   IsIn,
@@ -16,6 +17,11 @@ export class UpdateApprovalLevelDto {
   @IsNumber()
   level: number;
 
+  @ApiPropertyOptional({ example: 'HOD' })
+  @IsOptional()
+  @IsString()
+  label?: string | null;
+
   @ApiProperty({
     example: 'department-head',
     enum: [
@@ -23,6 +29,7 @@ export class UpdateApprovalLevelDto {
       'department-head',
       'sub-department-head',
       'reporting-manager',
+      'role',
       'admin',
     ],
   })
@@ -32,9 +39,20 @@ export class UpdateApprovalLevelDto {
     'department-head',
     'sub-department-head',
     'reporting-manager',
+    'role',
     'admin',
   ])
   approverType: string;
+
+  @ApiPropertyOptional({ example: 'role-uuid' })
+  @IsOptional()
+  @IsString()
+  roleId?: string | null;
+
+  @ApiPropertyOptional({ example: false })
+  @IsOptional()
+  @IsBoolean()
+  canAdjust?: boolean;
 
   @ApiPropertyOptional({ example: 'auto', enum: ['auto', 'specific'] })
   @IsOptional()
