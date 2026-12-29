@@ -77,6 +77,8 @@ export type LeaveEncashmentRow = {
   employeeUserId?: string | null;
   employeeName: string;
   employeeCode: string;
+  departmentName?: string | null;
+  subDepartmentName?: string | null;
   leaveTypeId?: string | null;
   leaveTypeName?: string | null;
   encashmentDate: string;
