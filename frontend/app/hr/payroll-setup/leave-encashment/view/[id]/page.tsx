@@ -1,11 +1,11 @@
 import Link from "next/link";
-import { format } from "date-fns";
 import { ArrowLeft, CheckCircle2, Clock, FileText, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { getLeaveEncashmentById } from "@/lib/actions/leave-encashment";
 import { ListError } from "@/components/dashboard/list-error";
+import { LocalDateTime } from "./local-date-time";
 
 export const dynamic = "force-dynamic";
 
@@ -154,7 +154,7 @@ export default async function LeaveEncashmentViewPage({
                           </span>
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          {format(new Date(event.at), "dd-MMM-yyyy hh:mm a")}
+                          <LocalDateTime value={event.at} />
                         </div>
                       </div>
                       <div className="text-xs uppercase tracking-wide text-muted-foreground">
