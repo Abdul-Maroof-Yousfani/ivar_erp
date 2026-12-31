@@ -63,6 +63,10 @@ export class PayrollService {
           departmentId: true,
           subDepartmentId: true,
           designationId: true,
+          countryId: true,
+          stateId: true,
+          cityId: true,
+          locationId: true,
           employeeGradeId: true,
           workingHoursPolicyId: true,
           leavesPolicyId: true,
@@ -86,8 +90,21 @@ export class PayrollService {
     }
 
     const ids = employees.map((e) => e.id);
+    const deptIds = [...new Set(employees.map((e) => e.departmentId).filter(Boolean))] as string[];
+    const subDeptIds = [...new Set(employees.map((e) => e.subDepartmentId).filter(Boolean))] as string[];
+    const desIds = [...new Set(employees.map((e) => e.designationId).filter(Boolean))] as string[];
+    const countryIds = [...new Set(employees.map((e) => e.countryId).filter(Boolean))] as string[];
+    const stateIds = [...new Set(employees.map((e) => e.stateId).filter(Boolean))] as string[];
+    const cityIds = [...new Set(employees.map((e) => e.cityId).filter(Boolean))] as string[];
+    const locIds = [...new Set(employees.map((e) => e.locationId).filter(Boolean))] as string[];
     const monthEndDate = new Date(Number(year), Number(month), 0);
     const monthStartDate = new Date(`${normalizedYear}-${normalizedMonth}-01`);
+
+    const emptyNamedList: { id: string; name: string }[] = [];
+    const fetchNamedList = (
+      idsList: string[],
+      query: () => Promise<{ id: string; name: string }[]>,
+    ) => (idsList.length > 0 ? query() : Promise.resolve(emptyNamedList));
 
     // 2. Fetch all transactional and Master data in parallel
     const [
@@ -112,6 +129,13 @@ export class PayrollService {
       allHolidays,
       allTaxSlabs,
       policyAssignments,
+      departments,
+      subDepartments,
+      designations,
+      countries,
+      states,
+      cities,
+      locations,
     ] = await Promise.all([
       this.prisma.salaryBreakup.findMany({ where: { status: 'active' } }),
       this.prisma.allowance.findMany({
@@ -245,6 +269,48 @@ export class PayrollService {
         },
         orderBy: { startDate: 'asc' },
       }),
+      fetchNamedList(deptIds, () =>
+        this.prisma.department.findMany({
+          where: { id: { in: deptIds } },
+          select: { id: true, name: true },
+        }),
+      ),
+      fetchNamedList(subDeptIds, () =>
+        this.prisma.subDepartment.findMany({
+          where: { id: { in: subDeptIds } },
+          select: { id: true, name: true },
+        }),
+      ),
+      fetchNamedList(desIds, () =>
+        this.prisma.designation.findMany({
+          where: { id: { in: desIds } },
+          select: { id: true, name: true },
+        }),
+      ),
+      fetchNamedList(countryIds, () =>
+        this.prisma.country.findMany({
+          where: { id: { in: countryIds } },
+          select: { id: true, name: true },
+        }),
+      ),
+      fetchNamedList(stateIds, () =>
+        this.prisma.state.findMany({
+          where: { id: { in: stateIds } },
+          select: { id: true, name: true },
+        }),
+      ),
+      fetchNamedList(cityIds, () =>
+        this.prisma.city.findMany({
+          where: { id: { in: cityIds } },
+          select: { id: true, name: true },
+        }),
+      ),
+      fetchNamedList(locIds, () =>
+        this.prisma.location.findMany({
+          where: { id: { in: locIds } },
+          select: { id: true, name: true },
+        }),
+      ),
     ]);
 
     // Create maps for Master data types
@@ -257,10 +323,37 @@ export class PayrollService {
     const deductionHeadMap = new Map(deductionHeads.map((h) => [h.id, h]));
     const bonusTypeMap = new Map(bonusTypes.map((t) => [t.id, t]));
     const rebateNatureMap = new Map(rebateNatures.map((n) => [n.id, n]));
+    const deptMap = new Map(departments.map((d) => [d.id, d]));
+    const subDeptMap = new Map(subDepartments.map((s) => [s.id, s]));
+    const desMap = new Map(designations.map((d) => [d.id, d]));
+    const countryMap = new Map(countries.map((c) => [c.id, c]));
+    const stateMap = new Map(states.map((s) => [s.id, s]));
+    const cityMap = new Map(cities.map((c) => [c.id, c]));
+    const locMap = new Map(locations.map((l) => [l.id, l]));
 
     // 3. Map relations to employees to create enriched employee objects
     const enrichedEmployees = employees.map((emp) => ({
       ...emp,
+      department:
+        emp.department ||
+        (emp.departmentId ? deptMap.get(emp.departmentId) || null : null),
+      subDepartment:
+        emp.subDepartment ||
+        (emp.subDepartmentId
+          ? subDeptMap.get(emp.subDepartmentId) || null
+          : null),
+      designation:
+        emp.designation ||
+        (emp.designationId ? desMap.get(emp.designationId) || null : null),
+      country:
+        emp.country ||
+        (emp.countryId ? countryMap.get(emp.countryId) || null : null),
+      state:
+        emp.state || (emp.stateId ? stateMap.get(emp.stateId) || null : null),
+      city: emp.city || (emp.cityId ? cityMap.get(emp.cityId) || null : null),
+      location:
+        emp.location ||
+        (emp.locationId ? locMap.get(emp.locationId) || null : null),
       socialSecurityInstitution: emp.socialSecurityInstitutionId
         ? ssInstitutionMap.get(emp.socialSecurityInstitutionId)
         : null,
@@ -325,11 +418,11 @@ export class PayrollService {
         joiningDate && joiningDate > monthStartDate
           ? joiningDate
           : new Date(monthStartDate);
-      
+
       // Set effectiveEnd to end of day to include the full last day
       const monthEndDateEndOfDay = new Date(monthEndDate);
       monthEndDateEndOfDay.setHours(23, 59, 59, 999);
-      
+
       const effectiveEnd =
         lastExitDate && lastExitDate < monthEndDateEndOfDay
           ? lastExitDate
@@ -592,7 +685,7 @@ export class PayrollService {
       // This prevents negative amounts and ensures clean zero payroll
       const attendanceQueryStart = new Date(
         Date.UTC(Number(normalizedYear), Number(normalizedMonth) - 1, 1) -
-          12 * 60 * 60 * 1000,
+        12 * 60 * 60 * 1000,
       );
       const attendanceQueryEnd = new Date(
         Date.UTC(
@@ -765,14 +858,14 @@ export class PayrollService {
       const taxableBonusAmount = bonusBreakup
         .filter(b => b.isTaxable !== false)
         .reduce((sum, b) => sum.add(new Decimal(b.amount)), new Decimal(0));
-      
+
       // Combine all taxable components - use adjusted salary breakup and filter by isTaxable
       const allTaxableComponents = [
         ...adjustedSalaryBreakup.filter(comp => comp.isTaxable !== false),
         ...allowanceBreakup.filter(comp => comp.isTaxable !== false),
         ...bonusBreakup.filter(comp => comp.isTaxable !== false),
       ];
-      
+
       const { taxDeduction, taxBreakup } = await this.calculateTaxYTD(
         employee.id,
         allTaxableComponents,
@@ -1011,14 +1104,14 @@ export class PayrollService {
       runInBackground(
         'Activity Log',
         this.activityLogs.log({
-        module: 'payroll',
-        action: 'generate',
-        entity: 'Payroll',
-        entityId: payroll.id,
-        description: `Confirmed payroll for ${month}/${year}`,
-        status: 'success',
-        userId: generatedBy,
-      }),
+          module: 'payroll',
+          action: 'generate',
+          entity: 'Payroll',
+          entityId: payroll.id,
+          description: `Confirmed payroll for ${month}/${year}`,
+          status: 'success',
+          userId: generatedBy,
+        }),
       );
 
       // Trigger Email Notifications (Async)
@@ -1037,14 +1130,14 @@ export class PayrollService {
       runInBackground(
         'Activity Log',
         this.activityLogs.log({
-        module: 'payroll',
-        action: 'generate',
-        entity: 'Payroll',
-        description: `Failed to confirm payroll for ${month}/${year}: ${error.message}`,
-        status: 'failure',
-        userId: generatedBy,
-        errorMessage: error.message,
-      }),
+          module: 'payroll',
+          action: 'generate',
+          entity: 'Payroll',
+          description: `Failed to confirm payroll for ${month}/${year}: ${error.message}`,
+          status: 'failure',
+          userId: generatedBy,
+          errorMessage: error.message,
+        }),
       );
 
       throw error instanceof BadRequestException
@@ -1056,9 +1149,9 @@ export class PayrollService {
   async getPayrollById(id: string) {
     const payroll = await this.prisma.payroll.findUnique({
       where: { id },
-      include: { 
-        details: { 
-          include: { 
+      include: {
+        details: {
+          include: {
             employee: {
               include: {
                 department: true,
@@ -1066,9 +1159,9 @@ export class PayrollService {
                 designation: true,
                 location: true,
               }
-            } 
-          } 
-        } 
+            }
+          }
+        }
       },
     });
 
@@ -1084,9 +1177,9 @@ export class PayrollService {
     try {
       const payroll = await this.prisma.payroll.findUnique({
         where: { id },
-        include: { 
-          details: { 
-            include: { 
+        include: {
+          details: {
+            include: {
               employee: {
                 include: {
                   department: true,
@@ -1094,9 +1187,9 @@ export class PayrollService {
                   designation: true,
                   location: true,
                 }
-              } 
-            } 
-          } 
+              }
+            }
+          }
         },
       });
 
@@ -1580,8 +1673,8 @@ export class PayrollService {
       }),
       empIds.length > 0
         ? this.prisma.workingHoursPolicyAssignment.findMany({
-            where: { employeeId: { in: empIds as string[] } },
-          })
+          where: { employeeId: { in: empIds as string[] } },
+        })
         : Promise.resolve([]),
     ]);
 
@@ -1889,46 +1982,46 @@ export class PayrollService {
     ] = await Promise.all([
       detail.employee.departmentId
         ? this.prisma.department.findUnique({
-            where: { id: detail.employee.departmentId },
-          })
+          where: { id: detail.employee.departmentId },
+        })
         : null,
       detail.employee.subDepartmentId
         ? this.prisma.subDepartment.findUnique({
-            where: { id: detail.employee.subDepartmentId },
-          })
+          where: { id: detail.employee.subDepartmentId },
+        })
         : null,
       detail.employee.designationId
         ? this.prisma.designation.findUnique({
-            where: { id: detail.employee.designationId },
-          })
+          where: { id: detail.employee.designationId },
+        })
         : null,
       detail.employee.employeeGradeId
         ? this.prisma.employeeGrade.findUnique({
-            where: { id: detail.employee.employeeGradeId },
-          })
+          where: { id: detail.employee.employeeGradeId },
+        })
         : null,
       detail.employee.locationId
         ? this.prisma.location.findUnique({
-            where: { id: detail.employee.locationId },
-          })
+          where: { id: detail.employee.locationId },
+        })
         : null,
       detail.employee.employmentStatusId
         ? this.prisma.employeeStatus.findUnique({
-            where: { id: detail.employee.employmentStatusId },
-          })
+          where: { id: detail.employee.employmentStatusId },
+        })
         : null,
       detail.employee.workingHoursPolicyId
         ? this.prisma.workingHoursPolicy.findUnique({
-            where: { id: detail.employee.workingHoursPolicyId },
-          })
+          where: { id: detail.employee.workingHoursPolicyId },
+        })
         : null,
       effectiveBankName
         ? this.prisma.bank.findFirst({
-            where: {
-              name: { equals: effectiveBankName, mode: 'insensitive' },
-              isDeleted: false,
-            },
-          })
+          where: {
+            name: { equals: effectiveBankName, mode: 'insensitive' },
+            isDeleted: false,
+          },
+        })
         : null,
       this.prisma.attendance.findMany({
         where: {
@@ -1999,10 +2092,10 @@ export class PayrollService {
     const absentShortHours = Number(attBreakup?.shortHours?.shortHours || 0);
     const overtimeHours = Array.isArray(detail.overtimeBreakup)
       ? detail.overtimeBreakup.reduce(
-          (sum: number, ot: any) =>
-            sum + Number(ot?.weekdayHours || 0) + Number(ot?.holidayHours || 0),
-          0,
-        )
+        (sum: number, ot: any) =>
+          sum + Number(ot?.weekdayHours || 0) + Number(ot?.holidayHours || 0),
+        0,
+      )
       : 0;
     const overtimeRateMultiplier =
       workingHoursPolicy?.overtimeRate && Number(workingHoursPolicy.overtimeRate) > 0
@@ -3328,8 +3421,8 @@ export class PayrollService {
 
       const holidayMultiplier =
         policy &&
-        policy.gazzetedOvertimeRate &&
-        Number(policy.gazzetedOvertimeRate) > 0
+          policy.gazzetedOvertimeRate &&
+          Number(policy.gazzetedOvertimeRate) > 0
           ? new Decimal(policy.gazzetedOvertimeRate)
           : new Decimal(0);
 
@@ -3415,8 +3508,8 @@ export class PayrollService {
           : new Decimal(0);
       const holidayMultiplier =
         policy &&
-        policy.gazzetedOvertimeRate &&
-        Number(policy.gazzetedOvertimeRate) > 0
+          policy.gazzetedOvertimeRate &&
+          Number(policy.gazzetedOvertimeRate) > 0
           ? new Decimal(policy.gazzetedOvertimeRate)
           : new Decimal(0);
 
@@ -3718,14 +3811,14 @@ export class PayrollService {
     salaryFraction: Decimal,
     lastExitDate?: string | Date | null,
   ): Promise<{ taxDeduction: Decimal; taxBreakup: any }> {
-    
+
     const monthNum = parseInt(currentMonth, 10);
     const yearNum = parseInt(currentYear, 10);
 
     // Determine tax year boundaries (July 1 to June 30)
     let taxYearStart: Date;
     let taxYearEnd: Date;
-    
+
     if (monthNum >= 7) {
       // July to December - tax year is current year to next year
       taxYearStart = new Date(yearNum, 6, 1); // July 1 current year
@@ -3769,10 +3862,10 @@ export class PayrollService {
 
       // Check if payroll is within tax year and before current month
       if (payrollDate >= taxYearStart && payrollDate < currentMonthDate) {
-        const taxBreakupData = typeof payroll.taxBreakup === 'string' 
-          ? JSON.parse(payroll.taxBreakup) 
+        const taxBreakupData = typeof payroll.taxBreakup === 'string'
+          ? JSON.parse(payroll.taxBreakup)
           : (payroll.taxBreakup || {});
-        
+
         let prevTaxableGross = new Decimal(payroll.grossSalary);
         if (taxBreakupData.currentMonthGross !== undefined) {
           prevTaxableGross = new Decimal(taxBreakupData.currentMonthGross);
@@ -3789,25 +3882,25 @@ export class PayrollService {
       .add(currentMonthOvertime)
       .add(currentMonthBonus)
       .add(currentMonthLeaveEncashment);
-    
+
     ytdGrossIncome = ytdGrossIncome.add(currentMonthGross);
 
     // Step 3: Project remaining months (assume full salary)
     const projectedMonthlyGross = originalPackageAmount; // Use original package for projection
-    
+
     // Calculate how many months remaining in tax year after current month
     let remainingMonths = 0;
     const nextMonthDate = new Date(yearNum, monthNum, 1); // First day of next month
-    
+
     let projectionEndDate = taxYearEnd;
     if (lastExitDate) {
       const exitDateObj = new Date(lastExitDate);
       if (exitDateObj < taxYearEnd) {
         // Stop projection at the month of exit
-        projectionEndDate = new Date(exitDateObj.getFullYear(), exitDateObj.getMonth() + 1, 0); 
+        projectionEndDate = new Date(exitDateObj.getFullYear(), exitDateObj.getMonth() + 1, 0);
       }
     }
-    
+
     let checkDate = new Date(nextMonthDate);
     while (checkDate <= projectionEndDate) {
       remainingMonths++;
@@ -3876,11 +3969,11 @@ export class PayrollService {
         const excess = annualTaxableIncome.minus(new Decimal(slab.minAmount));
         percentageTaxAmount = excess.mul(new Decimal(slab.rate).div(100));
         const annualTax = fixedAmountTax.add(percentageTaxAmount);
-        
+
         // Step 6: Monthly tax = (Total Annual Tax - Pichla Deducted Tax) / Baqiya Mahine
         const remainingPayrolls = remainingMonths + 1; // +1 for the current month being processed
         taxDeduction = annualTax.minus(ytdTaxDeducted).div(remainingPayrolls);
-        
+
         if (taxDeduction.lt(0)) {
           taxDeduction = new Decimal(0); // Cannot be negative
         }
@@ -3969,7 +4062,7 @@ export class PayrollService {
 
         // Fetch employer contribution from Master EOBI table
         let employerContribution = new Decimal(0);
-        
+
         try {
           // Format yearMonth to match Master EOBI table
           const monthNames = [
