@@ -121,7 +121,9 @@ export class AdvanceSalaryService {
     status?: string;
   }, user?: any) {
     try {
-      const where: any = {};
+      const where: any = {
+        isDeleted: false,
+      };
 
       // If user is not admin, they see:
       // 1. Requests they created (createdById)
@@ -260,8 +262,8 @@ export class AdvanceSalaryService {
 
   async get(id: string) {
     try {
-      const advanceSalary = await this.prisma.advanceSalary.findUnique({
-        where: { id },
+      const advanceSalary = await this.prisma.advanceSalary.findFirst({
+        where: { id, isDeleted: false },
         include: {
           employee: {
             select: {
@@ -570,8 +572,8 @@ export class AdvanceSalaryService {
     ctx: { userId?: string; ipAddress?: string; userAgent?: string },
   ) {
     try {
-      const existing = await this.prisma.advanceSalary.findUnique({
-        where: { id },
+      const existing = await this.prisma.advanceSalary.findFirst({
+        where: { id, isDeleted: false },
       });
 
       if (!existing) {
@@ -672,8 +674,8 @@ export class AdvanceSalaryService {
     try {
       if (!ctx.userId) return { status: false, message: 'Unauthorized' };
 
-      const existing = await this.prisma.advanceSalary.findUnique({
-        where: { id },
+      const existing = await this.prisma.advanceSalary.findFirst({
+        where: { id, isDeleted: false },
         include: {
           employee: { select: { id: true, employeeName: true, userId: true } },
         },
@@ -980,8 +982,8 @@ export class AdvanceSalaryService {
     try {
       if (!ctx.userId) return { status: false, message: 'Unauthorized' };
 
-      const existing = await this.prisma.advanceSalary.findUnique({
-        where: { id },
+      const existing = await this.prisma.advanceSalary.findFirst({
+        where: { id, isDeleted: false },
         include: {
           employee: { select: { id: true, employeeName: true, userId: true } },
         },

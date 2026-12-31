@@ -42,7 +42,10 @@ interface PreviewPayrollRow extends SalarySheetInputRow {
     totalDeductions: number;
     attendanceDeduction: number;
     loanDeduction: number;
+    loanDisbursement?: number;
+    advanceSalaryDisbursement?: number;
     advanceSalaryDeduction: number;
+    leaveEncashmentAmount?: number;
     providentFundDeduction: number;
     taxDeduction: number;
     overtimeAmount: number;
@@ -198,7 +201,13 @@ export function GeneratePayrollClient({
             const salaryBreakupTotal = row.salaryBreakup && row.salaryBreakup.length > 0
                 ? row.salaryBreakup.reduce((sum: number, component: BreakupAmountItem) => sum + Number(component.amount || 0), 0)
                 : (row.basicSalary || 0);
-            row.grossSalary = salaryBreakupTotal - row.attendanceDeduction + row.totalAllowances + row.overtimeAmount + row.bonusAmount;
+            row.grossSalary =
+                salaryBreakupTotal -
+                row.attendanceDeduction +
+                row.totalAllowances +
+                row.overtimeAmount +
+                row.bonusAmount +
+                Number(row.leaveEncashmentAmount || 0);
 
             // Recalculate net salary (attendance is excluded from totalDed)
             const totalDed = 
@@ -208,7 +217,11 @@ export function GeneratePayrollClient({
                 row.advanceSalaryDeduction + 
                 row.providentFundDeduction;
             
-            row.netSalary = row.grossSalary - totalDed;
+            row.netSalary =
+                row.grossSalary -
+                totalDed +
+                Number(row.loanDisbursement || 0) +
+                Number(row.advanceSalaryDisbursement || 0);
             
             setPreviewData(updatedData);
         }

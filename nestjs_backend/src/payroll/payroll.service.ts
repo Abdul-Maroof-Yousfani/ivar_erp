@@ -167,6 +167,8 @@ export class PayrollService {
       this.prisma.advanceSalary.findMany({
         where: {
           employeeId: { in: ids },
+          isDeleted: false,
+          status: { notIn: ['pending', 'cancelled', 'completed', 'rejected'] },
           OR: [
             { approvalStatus: 'approved' },
             { status: 'approved' },
@@ -1490,7 +1492,8 @@ export class PayrollService {
         .join('')}
               ${detail.overtimeAmount > 0 ? `<div class="table-row"><span>Overtime</span> <span>${formatCurrency(detail.overtimeAmount)}</span></div>` : ''}
               ${detail.bonusAmount > 0 ? `<div class="table-row"><span>Bonus</span> <span>${formatCurrency(detail.bonusAmount)}</span></div>` : ''}
-              <div class="total-row"><span>Total Earnings</span> <span>${formatCurrency(Number(detail.basicSalary) + Number(detail.totalAllowances) + Number(detail.overtimeAmount) + Number(detail.bonusAmount))}</span></div>
+              ${Number(detail.leaveEncashmentAmount || 0) > 0 ? `<div class="table-row"><span>Leave Encashment</span> <span>${formatCurrency(detail.leaveEncashmentAmount)}</span></div>` : ''}
+              <div class="total-row"><span>Total Earnings</span> <span>${formatCurrency(Number(detail.basicSalary) + Number(detail.totalAllowances) + Number(detail.overtimeAmount) + Number(detail.bonusAmount) + Number(detail.leaveEncashmentAmount || 0))}</span></div>
             </div>
 
             <div style="flex: 1;">
@@ -1508,7 +1511,14 @@ export class PayrollService {
               ${detail.loanDeduction > 0 ? `<div class="table-row"><span>Loan</span> <span>${formatCurrency(detail.loanDeduction)}</span></div>` : ''}
               ${detail.advanceSalaryDeduction > 0 ? `<div class="table-row"><span>Advance Salary</span> <span>${formatCurrency(detail.advanceSalaryDeduction)}</span></div>` : ''}
               ${detail.attendanceDeduction > 0 ? `<div class="table-row"><span>Attendance/Late</span> <span>${formatCurrency(detail.attendanceDeduction)}</span></div>` : ''}
-              <div class="total-row"><span>Total Deductions</span> <span>${formatCurrency(detail.totalDeductions)}</span></div>
+              <div class="total-row"><span>Total Deductions</span> <span>${formatCurrency(
+                Number(detail.totalDeductions || 0) +
+                  Number(detail.taxDeduction || 0) +
+                  Number(detail.providentFundDeduction || 0) +
+                  Number(detail.loanDeduction || 0) +
+                  Number(detail.advanceSalaryDeduction || 0) +
+                  Number(detail.attendanceDeduction || 0),
+              )}</span></div>
             </div>
           </div>
 
@@ -2473,20 +2483,10 @@ export class PayrollService {
       const deductionMonthYearStr = `${normalizedYearForComparison}-${normalizedMonthForComparison}`;
 
       for (const advance of emp.advanceSalaries) {
-        // 1. Calculate Disbursement (Addition) in neededOn month
-        if (advance.neededOn) {
-          const neededDate = new Date(advance.neededOn);
-          const neededM = String(neededDate.getMonth() + 1).padStart(2, '0');
-          const neededY = String(neededDate.getFullYear());
-          if (
-            neededM === normalizedMonthForComparison &&
-            neededY === normalizedYearForComparison
-          ) {
-            advanceSalaryDisbursement = advanceSalaryDisbursement.add(new Decimal(advance.amount));
-          }
-        }
-
-        // 2. Calculate Deduction in deduction month/year
+        // Advance salary is disbursed ahead of payroll (on neededOn) and is only deducted
+        // from salary in its configured deductionMonth/deductionYear.
+        // Do not add advance.amount to advanceSalaryDisbursement in payroll, otherwise
+        // same-month advances cancel out their own deduction and inflate net salary.
         const matchesMonth =
           advance.deductionMonth === normalizedMonthForComparison ||
           String(Number(advance.deductionMonth)).padStart(2, '0') ===
