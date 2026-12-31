@@ -58,6 +58,40 @@ export class FabricVendorTrackerController {
     });
   }
 
+  @Get('vendor-summary')
+  @ApiOperation({ summary: 'Get vendor-wise Fabric & Accessories issue summary (quantity & PKR amount)' })
+  getVendorIssueSummary(
+    @Query('supplierId') supplierId?: string,
+    @Query('type') type?: 'ALL' | 'FABRIC' | 'ACCESSORY',
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.service.getVendorIssueSummary({ supplierId, type, from, to, search });
+  }
+
+  @Get('ledger')
+  @ApiOperation({ summary: 'Get dedicated chronological Fabric & Accessories stock & value ledger' })
+  getLedger(
+    @Query('type') type?: 'FABRIC' | 'ACCESSORY' | 'ALL',
+    @Query('itemId') itemId?: string,
+    @Query('supplierId') supplierId?: string,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.service.getFabricAndAccessoriesLedger({
+      type,
+      itemId,
+      supplierId,
+      warehouseId,
+      from,
+      to,
+      search,
+    });
+  }
+
   @Get()
   @ApiOperation({ summary: 'Get all fabric vendor tracking records' })
   findAll(

@@ -2,6 +2,7 @@ model StockLedger {
   id            String       @id @default(uuid())
   itemId        String       @map("item_id")
   warehouseId   String       @map("warehouse_id")
+  supplierId    String?      @map("supplier_id")
   qty           Decimal      @db.Decimal(15, 4)
   referenceType String       @map("reference_type")
   referenceId   String       @map("reference_id")
@@ -10,11 +11,14 @@ model StockLedger {
   movementType  MovementType @map("movement_type")
   rate          Decimal?     @db.Decimal(15, 4)
   unitCost      Decimal?     @map("unit_cost") @db.Decimal(15, 4)
+  notes         String?
   item          Item         @relation(fields: [itemId], references: [id])
   warehouse     Warehouse    @relation(fields: [warehouseId], references: [id])
+  supplier      Supplier?    @relation(fields: [supplierId], references: [id])
 
   @@index([itemId])
   @@index([warehouseId])
+  @@index([supplierId])
   @@index([referenceId])
   @@index([movementType])
   @@map("stock_ledgers")

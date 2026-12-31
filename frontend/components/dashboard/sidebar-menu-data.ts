@@ -845,6 +845,11 @@ export const menuData: MenuItem[] = [
             href: "/erp/inventory/transactions/stock-received",
           },
           {
+            title: "Fabric & Accessories Ledger",
+            href: "/erp/inventory/fabric-accessories-ledger",
+            permissions: ["erp.inventory.view", "erp.inventory.stock-ledger.read"],
+          },
+          {
             title: "Stock Adjustment",
             href: "/erp/inventory/transactions/stock-adjustment",
           },
@@ -920,6 +925,11 @@ export const menuData: MenuItem[] = [
       {
         title: "B-Grade Refresh",
         href: "/erp/production/b-grade-refresh",
+        permissions: ["inventory.read"],
+      },
+      {
+        title: "B-Grade Stock Ledger",
+        href: "/erp/production/b-grade-ledger",
         permissions: ["inventory.read"],
       },
     ],

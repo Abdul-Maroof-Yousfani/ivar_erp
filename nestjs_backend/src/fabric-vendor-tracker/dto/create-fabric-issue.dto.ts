@@ -44,6 +44,12 @@ export class CreateFabricIssueDto {
   @Type(() => Number)
   qtyIssued: number;
 
+  @IsNumber()
+  @Min(0)
+  @IsOptional()
+  @Type(() => Number)
+  unitCost?: number;
+
   @IsString()
   @IsNotEmpty()
   warehouseId: string;

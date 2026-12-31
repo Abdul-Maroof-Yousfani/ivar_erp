@@ -144,36 +144,51 @@ export default function FabricVendorTrackerPage() {
   const totalIssuedQty = trackers.reduce((sum, t) => sum + Number(t.qtyIssued), 0);
   const totalReturnedQty = trackers.reduce((sum, t) => sum + Number(t.qtyReturned), 0);
   const totalUsedQty = trackers.reduce((sum, t) => sum + Number(t.qtyUsed), 0);
+  const totalIssuedAmount = trackers.reduce((sum, t) => {
+    const fRate = Number(t.unitCost || t.item?.unitCost || t.item?.unitPrice || 0);
+    const fAmt = Number(t.qtyIssued || 0) * fRate;
+    const accAmt = (t.accessories || []).reduce(
+      (s, a) => s + Number(a.qtyIssued || 0) * Number(a.unitCost || a.item?.unitCost || 0),
+      0
+    );
+    return sum + fAmt + accAmt;
+  }, 0);
 
   return (
     <PermissionGuard permissions="erp.inventory.view">
       <div className="flex-1 space-y-6 p-8 pt-6">
         {/* Header Section */}
-        <div className="flex flex-col md:flex-row items-start md:items-center justify-between space-y-4 md:space-y-0">
+        <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
           <div>
             <h2 className="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-indigo-500 to-indigo-800 bg-clip-text text-transparent">
               Fabric Vendor Tracker
             </h2>
-            <p className="text-muted-foreground text-sm">
+            <p className="text-muted-foreground text-sm mt-1">
               Manage and track fabric issues to vendors, log utilization, returns, and shortages.
             </p>
           </div>
-          <div className="flex items-center gap-3 w-full md:w-auto">
-            <Link href="/erp/production">
-              <Button variant="outline" className="border-indigo-300 text-indigo-700 bg-indigo-50/60 hover:bg-indigo-100 font-medium">
-                <Sparkles className="h-4 w-4 mr-1.5 text-indigo-600" />
-                Production & Costing
-              </Button>
-            </Link>
-            <Button onClick={loadTrackers} variant="outline" size="icon" className="shrink-0" title="Refresh Data">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button onClick={loadTrackers} variant="outline" size="icon" className="h-9 w-9 shrink-0" title="Refresh Data">
               <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             </Button>
-            <Button onClick={handleExport} disabled={isExporting} variant="outline" className="w-full md:w-auto font-medium">
-              <Download className={`h-4 w-4 mr-2 ${isExporting ? "animate-bounce" : ""}`} />
+            <Button asChild variant="outline" className="h-9 px-3.5 whitespace-nowrap border-emerald-300 text-emerald-700 bg-emerald-50/60 hover:bg-emerald-100 font-medium">
+              <Link href="/erp/inventory/fabric-accessories-ledger">
+                <Layers className="h-4 w-4 mr-1.5 text-emerald-600" />
+                Fabric &amp; Accessories Ledger
+              </Link>
+            </Button>
+            <Button asChild variant="outline" className="h-9 px-3.5 whitespace-nowrap border-indigo-300 text-indigo-700 bg-indigo-50/60 hover:bg-indigo-100 font-medium">
+              <Link href="/erp/production">
+                <Sparkles className="h-4 w-4 mr-1.5 text-indigo-600" />
+                Production &amp; Costing
+              </Link>
+            </Button>
+            <Button onClick={handleExport} disabled={isExporting} variant="outline" className="h-9 px-3.5 whitespace-nowrap font-medium">
+              <Download className={`h-4 w-4 mr-1.5 ${isExporting ? "animate-bounce" : ""}`} />
               {isExporting ? "Exporting..." : "Export Excel"}
             </Button>
-            <Button onClick={handleOpenCreateModal} className="w-full md:w-auto bg-indigo-600 hover:bg-indigo-700 text-white font-medium shadow-md transition-all">
-              <Plus className="h-4 w-4 mr-2" />
+            <Button onClick={handleOpenCreateModal} className="h-9 px-4 whitespace-nowrap bg-indigo-600 hover:bg-indigo-700 text-white font-medium shadow-sm transition-all">
+              <Plus className="h-4 w-4 mr-1.5" />
               Issue Fabric
             </Button>
           </div>
@@ -188,7 +203,9 @@ export default function FabricVendorTrackerPage() {
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold font-mono">{totalIssuedQty.toLocaleString()} m</div>
-              <p className="text-xs text-muted-foreground">Across {totalIssuesCount} total issue logs</p>
+              <p className="text-xs text-muted-foreground">
+                Rs {totalIssuedAmount.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} across {totalIssuesCount} logs
+              </p>
             </CardContent>
           </Card>
 
@@ -330,7 +347,16 @@ export default function FabricVendorTrackerPage() {
                           </div>
                         </TableCell>
                         <TableCell className="font-semibold font-mono text-indigo-600">
-                          {issued.toLocaleString()} {tracker.item?.uom || "m"}
+                          <div>{issued.toLocaleString()} {tracker.item?.uom || "m"}</div>
+                          {(() => {
+                            const fRate = Number(tracker.unitCost || tracker.item?.unitCost || tracker.item?.unitPrice || 0);
+                            const fAmt = issued * fRate;
+                            return fAmt > 0 ? (
+                              <span className="block text-[11px] font-normal text-muted-foreground">
+                                Rs {fAmt.toLocaleString("en-PK", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                              </span>
+                            ) : null;
+                          })()}
                         </TableCell>
                         <TableCell>
                           <div className="space-y-1 text-xs">

@@ -26,12 +26,29 @@ export class StockLedgerService {
     warehouseId?: string;
     movementType?: MovementType;
     itemId?: string;
+    supplierId?: string;
     referenceType?: string;
+    ledgerGroup?: 'ALL' | 'FABRIC' | 'ACCESSORIES' | 'B_GRADE';
+    from?: string;
+    to?: string;
     page?: number;
     limit?: number;
     search?: string;
   }) {
-    const { warehouseId, locationId, movementType, itemId, referenceType, page = 1, limit = 50, search } = options || {};
+    const {
+      warehouseId,
+      locationId,
+      movementType,
+      itemId,
+      supplierId,
+      referenceType,
+      ledgerGroup,
+      from,
+      to,
+      page = 1,
+      limit = 50,
+      search,
+    } = options || {};
     const skip = (page - 1) * limit;
 
     const where: any = {
@@ -39,8 +56,37 @@ export class StockLedgerService {
       ...(locationId && { locationId }),
       ...(movementType && { movementType }),
       ...(itemId && { itemId }),
+      ...(supplierId && { supplierId }),
       ...(referenceType && { referenceType }),
     };
+
+    if (from || to) {
+      where.createdAt = {
+        ...(from && { gte: new Date(from) }),
+        ...(to && { lte: new Date(new Date(to).setHours(23, 59, 59, 999)) }),
+      };
+    }
+
+    if (ledgerGroup === 'FABRIC') {
+      where.item = { itemType: 'RAW_FABRIC' };
+    } else if (ledgerGroup === 'ACCESSORIES') {
+      where.item = {
+        OR: [
+          { itemType: 'ACCESSORY' },
+          { category: { name: { in: ['ACCESSORIES', 'ACCESSORY', 'Accessories', 'Accessory'], mode: 'insensitive' } } },
+        ],
+      };
+    } else if (ledgerGroup === 'B_GRADE') {
+      where.referenceType = {
+        in: [
+          'PRODUCTION_B_GRADE',
+          'B_GRADE_REFRESH_OUT',
+          'B_GRADE_REFRESH_SEND',
+          'B_GRADE_REFRESH_RETURN',
+          'B_GRADE_REFRESH_CANCEL',
+        ],
+      };
+    }
 
     if (search) {
       const searchLower = search.toLowerCase().trim();
@@ -168,6 +214,7 @@ export class StockLedgerService {
           id: true,
           itemId: true,
           warehouseId: true,
+          supplierId: true,
           qty: true,
           rate: true,
           unitCost: true,
@@ -175,19 +222,30 @@ export class StockLedgerService {
           referenceType: true,
           referenceId: true,
           locationId: true,
+          notes: true,
           createdAt: true,
+          supplier: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+            },
+          },
           item: {
             select: {
               itemId: true,
               sku: true,
               barCode: true,
               description: true,
+              itemType: true,
+              uom: true,
+              category: { select: { id: true, name: true } },
               size: { select: { name: true } },
               color: { select: { name: true } },
               brand: { select: { name: true } },
             },
           },
-          warehouse: { select: { name: true } },
+          warehouse: { select: { name: true, code: true } },
         },
       }),
       this.prisma.stockLedger.count({ where }),
@@ -217,6 +275,10 @@ export class StockLedgerService {
     const movementIds = new Set<string>();
     const landedCostIds = new Set<string>();
     const fabricTrackerIds = new Set<string>();
+    const purchaseInvoiceIds = new Set<string>();
+    const productionBatchIds = new Set<string>();
+    const bGradeOrderIds = new Set<string>();
+    const bGradeReceivingIds = new Set<string>();
 
     for (const entry of data) {
       const refId = entry.referenceId;
@@ -233,7 +295,7 @@ export class StockLedgerService {
         claimIds.add(refId);
       } else if (['STOCK_ADJUSTMENT', 'ADJUSTMENT', 'INVENTORY_ADJUSTMENT', 'PHYSICAL_COUNT'].includes(refType)) {
         adjustmentIds.add(refId);
-      } else if (['PURCHASE_RETURN', 'PURCHASE_RETURN_LC', 'PURCHASE_RETURN_GRN'].includes(refType)) {
+      } else if (['PURCHASE_RETURN', 'PURCHASE_RETURN_LC', 'PURCHASE_RETURN_GRN', 'PURCHASE_RETURN_PI'].includes(refType)) {
         purchaseReturnIds.add(refId);
       } else if (['DELIVERY_CHALLAN'].includes(refType)) {
         challanIds.add(refId);
@@ -241,8 +303,16 @@ export class StockLedgerService {
         movementIds.add(refId);
       } else if (['LANDED_COST'].includes(refType)) {
         landedCostIds.add(refId);
-      } else if (['FABRIC_ISSUE', 'FABRIC_RECEIPT', 'FABRIC_TRACKER'].includes(refType)) {
+      } else if (['FABRIC_ISSUE', 'FABRIC_RECEIPT', 'FABRIC_TRACKER', 'FABRIC_RETURN', 'FABRIC_ISSUE_REVERSION', 'FABRIC_RETURN_REVERSION', 'ACCESSORY_ISSUE', 'ACCESSORY_RETURN', 'ACCESSORY_ISSUE_REVERSION', 'ACCESSORY_RETURN_REVERSION'].includes(refType)) {
         fabricTrackerIds.add(refId);
+      } else if (['PURCHASE_INVOICE', 'PURCHASE_INVOICE_CANCEL'].includes(refType)) {
+        purchaseInvoiceIds.add(refId);
+      } else if (['PRODUCTION_FABRIC_CONSUMPTION', 'PRODUCTION_ACCESSORY_CONSUMPTION', 'PRODUCTION_A_GRADE', 'PRODUCTION_B_GRADE', 'B_GRADE_REFRESH_OUT', 'B_GRADE_REFRESH_IN'].includes(refType)) {
+        productionBatchIds.add(refId);
+      } else if (['B_GRADE_REFRESH_SEND', 'B_GRADE_REFRESH_CANCEL'].includes(refType)) {
+        bGradeOrderIds.add(refId);
+      } else if (['B_GRADE_REFRESH_RECEIVE', 'B_GRADE_REFRESH_RETURN'].includes(refType)) {
+        bGradeReceivingIds.add(refId);
       }
     }
 
@@ -257,6 +327,10 @@ export class StockLedgerService {
       movements,
       landedCosts,
       fabricTrackers,
+      purchaseInvoices,
+      productionBatches,
+      bGradeOrders,
+      bGradeReceivings,
     ] = await Promise.all([
       transferIds.size > 0
         ? this.prisma.transferRequest.findMany({
@@ -291,7 +365,7 @@ export class StockLedgerService {
       purchaseReturnIds.size > 0
         ? this.prisma.purchaseReturn.findMany({
             where: { id: { in: [...purchaseReturnIds] } },
-            select: { id: true, returnNumber: true },
+            select: { id: true, returnNumber: true, supplier: { select: { id: true, code: true, name: true } } },
           })
         : Promise.resolve([]),
       challanIds.size > 0
@@ -315,21 +389,68 @@ export class StockLedgerService {
       fabricTrackerIds.size > 0
         ? this.prisma.fabricVendorTracker.findMany({
             where: { id: { in: [...fabricTrackerIds] } },
-            select: { id: true, trackerNumber: true },
+            select: { id: true, trackerNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      purchaseInvoiceIds.size > 0
+        ? this.prisma.purchaseInvoice.findMany({
+            where: { id: { in: [...purchaseInvoiceIds] } },
+            select: { id: true, invoiceNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      productionBatchIds.size > 0
+        ? this.prisma.productionBatch.findMany({
+            where: { id: { in: [...productionBatchIds] } },
+            select: { id: true, batchNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      bGradeOrderIds.size > 0
+        ? this.prisma.bGradeRefreshOrder.findMany({
+            where: { id: { in: [...bGradeOrderIds] } },
+            select: { id: true, orderNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      bGradeReceivingIds.size > 0
+        ? this.prisma.bGradeRefreshReceiving.findMany({
+            where: { id: { in: [...bGradeReceivingIds] } },
+            select: { id: true, receivingNumber: true, supplier: { select: { id: true, code: true, name: true } } },
           })
         : Promise.resolve([]),
     ]);
 
     const refDocMap = new Map<string, string>();
+    const refSupplierMap = new Map<string, { id: string; code: string; name: string }>();
     for (const t of transfers) if (t.requestNo) refDocMap.set(t.id, t.requestNo);
     for (const g of grns) if (g.grnNumber) refDocMap.set(g.id, g.grnNumber);
     for (const c of claims) if (c.claimNumber) refDocMap.set(c.id, c.claimNumber);
     for (const a of adjustments) if (a.adjustmentNo) refDocMap.set(a.id, a.adjustmentNo);
-    for (const pr of purchaseReturns) if (pr.returnNumber) refDocMap.set(pr.id, pr.returnNumber);
+    for (const pr of purchaseReturns) {
+      if (pr.returnNumber) refDocMap.set(pr.id, pr.returnNumber);
+      if (pr.supplier) refSupplierMap.set(pr.id, pr.supplier);
+    }
     for (const dc of challans) if (dc.challanNo) refDocMap.set(dc.id, dc.challanNo);
     for (const sm of movements) if (sm.movementNo) refDocMap.set(sm.id, sm.movementNo);
     for (const lc of landedCosts) if (lc.landedCostNumber) refDocMap.set(lc.id, lc.landedCostNumber);
-    for (const ft of fabricTrackers) if (ft.trackerNumber) refDocMap.set(ft.id, ft.trackerNumber);
+    for (const ft of fabricTrackers) {
+      if (ft.trackerNumber) refDocMap.set(ft.id, ft.trackerNumber);
+      if (ft.supplier) refSupplierMap.set(ft.id, ft.supplier);
+    }
+    for (const pi of purchaseInvoices) {
+      if (pi.invoiceNumber) refDocMap.set(pi.id, pi.invoiceNumber);
+      if (pi.supplier) refSupplierMap.set(pi.id, pi.supplier);
+    }
+    for (const pb of productionBatches) {
+      if (pb.batchNumber) refDocMap.set(pb.id, pb.batchNumber);
+      if (pb.supplier) refSupplierMap.set(pb.id, pb.supplier);
+    }
+    for (const bo of bGradeOrders) {
+      if (bo.orderNumber) refDocMap.set(bo.id, bo.orderNumber);
+      if (bo.supplier) refSupplierMap.set(bo.id, bo.supplier);
+    }
+    for (const br of bGradeReceivings) {
+      if (br.receivingNumber) refDocMap.set(br.id, br.receivingNumber);
+      if (br.supplier) refSupplierMap.set(br.id, br.supplier);
+    }
 
     const salesOrderMap = new Map<string, any>();
     for (const s of salesOrders) salesOrderMap.set(s.id, s);
@@ -353,6 +474,7 @@ export class StockLedgerService {
 
     const enrichedData = data.map((entry) => ({
       ...entry,
+      supplier: entry.supplier ?? (entry.referenceId ? refSupplierMap.get(entry.referenceId) ?? null : null),
       location: entry.locationId ? (locationMap.get(entry.locationId) ?? null) : null,
       referenceNumber: getFriendlyRef(entry.referenceType, entry.referenceId),
     }));
@@ -465,6 +587,7 @@ export class StockLedgerService {
     data: {
       itemId: string;
       warehouseId: string;
+      supplierId?: string | null;
       qty: number;
       movementType: MovementType;
       referenceType: string;
@@ -472,6 +595,7 @@ export class StockLedgerService {
       locationId?: string | null;
       rate?: number | Prisma.Decimal;
       allowNegativeStock?: boolean;
+      notes?: string | null;
     },
     tx?: Prisma.TransactionClient,
     ctx?: { userId?: string; ipAddress?: string; userAgent?: string },
@@ -480,6 +604,7 @@ export class StockLedgerService {
       const {
         itemId,
         warehouseId,
+        supplierId,
         qty,
         movementType,
         referenceType,
@@ -487,6 +612,7 @@ export class StockLedgerService {
         locationId,
         rate,
         allowNegativeStock,
+        notes,
       } = data;
       const quantity = new Prisma.Decimal(qty);
 
@@ -575,6 +701,7 @@ export class StockLedgerService {
           data: {
             itemId,
             warehouseId,
+            supplierId: supplierId ?? null,
             qty: quantity,
             movementType,
             referenceType,
@@ -582,6 +709,7 @@ export class StockLedgerService {
             locationId,
             rate: resolvedRate ? new Prisma.Decimal(resolvedRate) : null,
             unitCost: resolvedRate ? new Prisma.Decimal(resolvedRate) : null,
+            notes: notes ?? null,
           },
         });
 

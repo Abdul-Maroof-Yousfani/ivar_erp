@@ -169,7 +169,9 @@ export class PurchaseInvoiceService {
           landedCost: true,
           items: {
           include: {
-            item: true,
+            item: {
+              include: { category: true },
+            },
           },
         },
         },
@@ -198,7 +200,9 @@ export class PurchaseInvoiceService {
           include: {
             items: {
           include: {
-            item: true,
+            item: {
+              include: { category: true },
+            },
           },
         },
           },
@@ -207,14 +211,18 @@ export class PurchaseInvoiceService {
           include: {
             items: {
           include: {
-            item: true,
+            item: {
+              include: { category: true },
+            },
           },
         },
           },
         },
         items: {
           include: {
-            item: true,
+            item: {
+              include: { category: true },
+            },
           },
         },
         paymentVouchers: {
@@ -755,18 +763,38 @@ export class PurchaseInvoiceService {
         const totalAmount = Number(invoice.totalAmount);
         const invoiceDate = invoice.invoiceDate ? new Date(invoice.invoiceDate) : new Date();
 
-        // ── 1. Resolve Account 50 - Purchases (Debit) and Sub-Account (Purchase Category) ──
-        const purchases = await this.resolvePurchasesAccount(tx, (invoice as any).purchaseType);
+        // ── 1. Resolve Debit Account(s) — Fabric/Accessories Current Assets or Purchases ──
+        const debitBuckets = await this.resolvePurchaseDebitBuckets(tx, invoice);
 
         // ── 2. Resolve Account 20 - Payables (Credit) and Sub-Account (Vendor Name) ──
         const payables = await this.resolvePayablesAccount(tx, invoice.supplierId, supplier);
 
         let createdJv: any = null;
 
-        if (purchases.accountId && payables.accountId && totalAmount > 0) {
+        if (debitBuckets.length > 0 && payables.accountId && totalAmount > 0) {
           const sequentialJvNo = await generateNextJvNumber(tx, invoiceDate);
           const sequentialFolio = await generateNextFolioNumber(tx, invoiceDate);
           const jvDescription = `Direct Purchase Invoice: ${invoice.invoiceNumber} - ${supplier?.name || 'Vendor'} (${(invoice as any).purchaseType || 'Purchases'})`;
+
+          const debitJvLines = debitBuckets.map((b) => ({
+            accountId: b.accountId,
+            tagAccountId: b.tagAccountId || null,
+            debit: Number(b.amount.toFixed(2)),
+            credit: 0,
+            narration: `${b.label}: ${(invoice as any).purchaseType || 'General'} (Inv #${invoice.invoiceNumber})`,
+            refBillNo: invoice.invoiceNumber,
+            taxType: 'Taxable',
+          }));
+
+          const creditJvLine = {
+            accountId: payables.accountId,
+            tagAccountId: payables.tagAccountId || null,
+            debit: 0,
+            credit: totalAmount,
+            narration: `Payable to ${supplier?.name || 'Vendor'} (Inv #${invoice.invoiceNumber})`,
+            refBillNo: invoice.invoiceNumber,
+            taxType: 'Taxable',
+          };
 
           // Create Journal Voucher document
           createdJv = await tx.journalVoucher.create({
@@ -777,28 +805,7 @@ export class PurchaseInvoiceService {
               description: jvDescription,
               status: 'approved',
               details: {
-                create: [
-                  // Debit Line: Account Code 50 - Purchases (Sub Account: Purchase Category)
-                  {
-                    accountId: purchases.accountId,
-                    tagAccountId: purchases.tagAccountId || null,
-                    debit: totalAmount,
-                    credit: 0,
-                    narration: `Purchase: ${(invoice as any).purchaseType || 'General'} (Inv #${invoice.invoiceNumber})`,
-                    refBillNo: invoice.invoiceNumber,
-                    taxType: 'Taxable',
-                  },
-                  // Credit Line: Account Code 20 - Payables (Sub Account: Vendor Name)
-                  {
-                    accountId: payables.accountId,
-                    tagAccountId: payables.tagAccountId || null,
-                    debit: 0,
-                    credit: totalAmount,
-                    narration: `Payable to ${supplier?.name || 'Vendor'} (Inv #${invoice.invoiceNumber})`,
-                    refBillNo: invoice.invoiceNumber,
-                    taxType: 'Taxable',
-                  },
-                ],
+                create: [...debitJvLines, creditJvLine],
               },
             },
             include: { details: true },
@@ -807,21 +814,21 @@ export class PurchaseInvoiceService {
           // Post to General Ledger (AccountTransaction)
           await this.accounting.postLines(
             [
-              {
-                accountId: purchases.accountId,
-                tagAccountId: purchases.tagAccountId || undefined,
-                debit: totalAmount,
+              ...debitJvLines.map((l) => ({
+                accountId: l.accountId,
+                tagAccountId: l.tagAccountId || undefined,
+                debit: l.debit,
                 credit: 0,
-                narration: `Purchase: ${(invoice as any).purchaseType || 'General'} (Inv #${invoice.invoiceNumber})`,
-                refBillNo: invoice.invoiceNumber,
-                taxType: 'Taxable',
-              },
+                narration: l.narration,
+                refBillNo: l.refBillNo,
+                taxType: l.taxType,
+              })),
               {
                 accountId: payables.accountId,
                 tagAccountId: payables.tagAccountId || undefined,
                 debit: 0,
                 credit: totalAmount,
-                narration: `Payable to ${supplier?.name || 'Vendor'} (Inv #${invoice.invoiceNumber})`,
+                narration: creditJvLine.narration,
                 refBillNo: invoice.invoiceNumber,
                 taxType: 'Taxable',
               },
@@ -874,16 +881,42 @@ export class PurchaseInvoiceService {
             const qty = new Prisma.Decimal(item.quantity).mul(rollSize);
             const unitPrice = new Prisma.Decimal(item.unitPrice).div(rollSize);
 
+            // Compute and persist weighted average unitCost so Fabric/Accessories issues always know true cost
+            const currentStockAgg = await tx.inventoryItem.aggregate({
+              where: { warehouseId, locationId: null, itemId: item.itemId, status: 'AVAILABLE' },
+              _sum: { quantity: true },
+            });
+            const oldQty = currentStockAgg._sum.quantity || new Prisma.Decimal(0);
+            const currentItemCost = new Prisma.Decimal((item as any).item?.unitCost || 0);
+            const newTotalQty = oldQty.plus(qty);
+            const weightedAvg = newTotalQty.gt(0) && qty.gt(0)
+              ? oldQty.mul(currentItemCost).plus(qty.mul(unitPrice)).div(newTotalQty)
+              : unitPrice;
+
+            if (unitPrice.gt(0)) {
+              await tx.item.update({
+                where: { id: item.itemId },
+                data: { unitCost: weightedAvg.toNumber() },
+              });
+              await tx.tenantItemSetting.upsert({
+                where: { itemId: item.itemId },
+                create: { itemId: item.itemId, averageCost: weightedAvg },
+                update: { averageCost: weightedAvg },
+              });
+            }
+
             // Stock ledger entry (INBOUND)
             await this.stockLedger.createEntry(
               {
                 itemId: item.itemId,
                 warehouseId,
+                supplierId: invoice.supplierId,
                 qty: qty.toNumber(),
                 movementType: MovementType.INBOUND,
                 referenceType: 'PURCHASE_INVOICE',
                 referenceId: id,
                 rate: unitPrice,
+                notes: `Purchase Invoice ${invoice.invoiceNumber}`,
               },
               tx,
             );
@@ -1026,17 +1059,24 @@ export class PurchaseInvoiceService {
           if ((invoice as any).invoiceType === 'DIRECT' && (invoice as any).warehouseId) {
             const warehouseId = (invoice as any).warehouseId as string;
             for (const item of invoice.items) {
-              const qty = new Prisma.Decimal(item.quantity).negated();
+              const rollSize = item.rollSize && Number(item.rollSize) > 0 ? Number(item.rollSize) : 1;
+              const qtyDelta = new Prisma.Decimal(item.quantity).mul(rollSize);
+              const qty = qtyDelta.negated();
+              const unitPrice = new Prisma.Decimal(item.unitPrice).div(rollSize);
 
               // OUTBOUND ledger entry to reverse the INBOUND
               await this.stockLedger.createEntry(
                 {
                   itemId: item.itemId,
                   warehouseId,
+                  supplierId: invoice.supplierId,
                   qty: qty.toNumber(),
                   movementType: MovementType.OUTBOUND,
                   referenceType: 'PURCHASE_INVOICE_CANCEL',
                   referenceId: id,
+                  rate: unitPrice,
+                  allowNegativeStock: true,
+                  notes: `Cancelled Purchase Invoice ${invoice.invoiceNumber}`,
                 },
                 tx,
               );
@@ -1048,7 +1088,7 @@ export class PurchaseInvoiceService {
               if (existing) {
                 await tx.inventoryItem.update({
                   where: { id: existing.id },
-                  data: { quantity: { decrement: new Prisma.Decimal(item.quantity) } },
+                  data: { quantity: { decrement: qtyDelta } },
                 });
               }
             }
@@ -1104,58 +1144,149 @@ export class PurchaseInvoiceService {
   }
 
   /**
-   * Helper to resolve Account Code 50 - Purchases Control Account and Sub-Account (Purchase Category)
+   * Resolve Debit Account(s) for a Purchase Invoice:
+   * - Fabric items / 'FABRIC PURCHASED' -> Current Asset (FABRIC_ASSET / 35010003 FABRIC)
+   * - Accessory items / 'ACCESSORIES PURCHASED' -> Current Asset (ACCESSORIES_ASSET / 35010004 ACCESSORIES)
+   * - All other purchases -> Configured Purchases Expense account (6002 / PURCHASES_LOCAL, never Income code 50!)
+   */
+  private async resolvePurchaseDebitBuckets(
+    tx: any,
+    invoice: any,
+  ): Promise<Array<{ accountId: string; tagAccountId?: string | null; amount: number; label: string }>> {
+    const totalAmount = Number(invoice.totalAmount || 0);
+    if (totalAmount <= 0) return [];
+
+    const purchaseTypeNorm = ((invoice as any).purchaseType || '').trim().toUpperCase();
+    const isHeaderFabric = purchaseTypeNorm === 'FABRIC PURCHASED';
+    const isHeaderAccessories = purchaseTypeNorm === 'ACCESSORIES PURCHASED';
+
+    const fabricAssetId =
+      (await this.financeConfig.resolveAccountOptional(AccountRoleKey.FABRIC_ASSET, tx)) ||
+      (await tx.chartOfAccount.findFirst({
+        where: { OR: [{ code: '35010003' }, { name: { equals: 'FABRIC', mode: 'insensitive' } }], type: 'ASSET', isGroup: false, isActive: true },
+        select: { id: true },
+      }))?.id ||
+      null;
+
+    const accessoriesAssetId =
+      (await this.financeConfig.resolveAccountOptional(AccountRoleKey.ACCESSORIES_ASSET, tx)) ||
+      (await tx.chartOfAccount.findFirst({
+        where: { OR: [{ code: '35010004' }, { name: { equals: 'ACCESSORIES', mode: 'insensitive' } }], type: 'ASSET', isGroup: false, isActive: true },
+        select: { id: true },
+      }))?.id ||
+      null;
+
+    const defaultPurchases = await this.resolvePurchasesAccount(tx, (invoice as any).purchaseType);
+
+    const items = invoice.items || [];
+    if (items.length === 0) {
+      if (isHeaderFabric && fabricAssetId) {
+        return [{ accountId: fabricAssetId, tagAccountId: null, amount: totalAmount, label: 'Fabric Asset' }];
+      }
+      if (isHeaderAccessories && accessoriesAssetId) {
+        return [{ accountId: accessoriesAssetId, tagAccountId: null, amount: totalAmount, label: 'Accessories Asset' }];
+      }
+      return defaultPurchases.accountId
+        ? [{ accountId: defaultPurchases.accountId, tagAccountId: defaultPurchases.tagAccountId || null, amount: totalAmount, label: 'Purchase' }]
+        : [];
+    }
+
+    const lineSum = items.reduce((s: number, it: any) => s + Number(it.lineTotal || 0), 0);
+    const scale = lineSum > 0 ? totalAmount / lineSum : 1;
+
+    const buckets = new Map<string, { accountId: string; tagAccountId?: string | null; amount: number; label: string }>();
+    const addBucket = (accountId: string | null, tagAccountId: string | null, amount: number, label: string) => {
+      if (!accountId || amount <= 0) return;
+      const key = `${accountId}::${tagAccountId || ''}`;
+      const existing = buckets.get(key);
+      if (existing) existing.amount += amount;
+      else buckets.set(key, { accountId, tagAccountId, amount, label });
+    };
+
+    for (const invItem of items) {
+      const scaledAmt = Number(invItem.lineTotal || 0) * scale;
+      const iType = (invItem.item?.itemType || '').toUpperCase();
+      const catName = (invItem.item?.category?.name || '').trim().toLowerCase();
+
+      if ((iType === 'RAW_FABRIC' || isHeaderFabric) && fabricAssetId) {
+        addBucket(fabricAssetId, null, scaledAmt, 'Fabric Asset');
+      } else if (
+        (iType === 'ACCESSORY' || ['accessories', 'accessory'].includes(catName) || isHeaderAccessories) &&
+        accessoriesAssetId
+      ) {
+        addBucket(accessoriesAssetId, null, scaledAmt, 'Accessories Asset');
+      } else if (defaultPurchases.accountId) {
+        addBucket(defaultPurchases.accountId, defaultPurchases.tagAccountId || null, scaledAmt, 'Purchase');
+      }
+    }
+
+    const list = Array.from(buckets.values());
+    if (list.length > 0) {
+      // Fix any floating point rounding cent difference on the last bucket so sum === totalAmount
+      const roundedSum = list.reduce((s, b) => s + Number(b.amount.toFixed(2)), 0);
+      const diff = Number((totalAmount - roundedSum).toFixed(2));
+      if (Math.abs(diff) > 0) {
+        list[list.length - 1].amount = Number((list[list.length - 1].amount + diff).toFixed(2));
+      }
+    }
+    return list;
+  }
+
+  /**
+   * Helper to resolve Purchases Control Account (6002 / PURCHASES_LOCAL) and optional Sub-Account.
+   * Note: Explicitly excludes INCOME accounts so code '50' (OTHER OPERATING INCOME in IVAR COA) is never debited!
    */
   private async resolvePurchasesAccount(
     tx: any,
     purchaseType?: string | null,
   ): Promise<{ accountId: string; tagAccountId?: string | null }> {
-    // 1. Find Purchases control account (Code 50 or matching 'Purchases')
-    let controlAccount: any = await tx.chartOfAccount.findFirst({
-      where: {
-        OR: [
-          { code: '50' },
-          { code: { startsWith: '50' } },
-          { name: { contains: 'Purchases (Cost of Goods)', mode: 'insensitive' } },
-          { name: { equals: 'Purchases', mode: 'insensitive' } },
-        ],
-        isActive: true,
-      },
-      select: { id: true, code: true, name: true },
-    });
+    let controlAccount: any = null;
 
-    if (!controlAccount) {
-      try {
-        const fallbackId = await this.financeConfig.resolveAccount(AccountRoleKey.PURCHASES_LOCAL);
-        if (fallbackId) {
-          controlAccount = await tx.chartOfAccount.findUnique({
-            where: { id: fallbackId },
-            select: { id: true, code: true, name: true },
-          });
-        }
-      } catch (error) {
-        // Gracefully ignore
-      }
+    const configuredPurchaseId = await this.financeConfig.resolveAccountOptional(AccountRoleKey.PURCHASES_LOCAL, tx);
+    if (configuredPurchaseId) {
+      controlAccount = await tx.chartOfAccount.findUnique({
+        where: { id: configuredPurchaseId },
+        select: { id: true, code: true, name: true, type: true },
+      });
     }
 
-    // 2. Find Sub Account for purchase category / purchaseType (e.g. 'T-SHIRT PURCHASED', 'CMT PURCHASED', etc.)
+    if (!controlAccount) {
+      controlAccount = await tx.chartOfAccount.findFirst({
+        where: {
+          type: { in: ['EXPENSE', 'ASSET'] },
+          OR: [
+            { code: '60020002' },
+            { code: '6002' },
+            { name: { contains: 'Purchases (Cost of Goods)', mode: 'insensitive' } },
+            { name: { equals: 'PURCHASES LOCAL', mode: 'insensitive' } },
+            { name: { equals: 'Purchases', mode: 'insensitive' } },
+          ],
+          isGroup: false,
+          isActive: true,
+        },
+        select: { id: true, code: true, name: true, type: true },
+      });
+    }
+
+    // 2. Find non-INCOME Sub Account matching purchase category / purchaseType
     let categoryAccount: any = null;
     if (purchaseType) {
       categoryAccount = await tx.chartOfAccount.findFirst({
         where: {
           name: { equals: purchaseType.trim(), mode: 'insensitive' },
+          type: { not: 'INCOME' },
           isActive: true,
         },
-        select: { id: true, parentId: true, code: true, name: true },
+        select: { id: true, parentId: true, code: true, name: true, type: true },
       });
     }
 
-    if (controlAccount && categoryAccount) {
+    if (controlAccount && categoryAccount && categoryAccount.id !== controlAccount.id) {
       return {
         accountId: controlAccount.id,
         tagAccountId: categoryAccount.id,
       };
-    } else if (categoryAccount) {
+    } else if (categoryAccount && !(categoryAccount as any).isGroup) {
       return {
         accountId: categoryAccount.id,
         tagAccountId: null,
@@ -1168,7 +1299,7 @@ export class PurchaseInvoiceService {
     }
 
     const defaultExpense = await tx.chartOfAccount.findFirst({
-      where: { type: 'EXPENSE', isActive: true },
+      where: { type: 'EXPENSE', isGroup: false, isActive: true },
       select: { id: true },
     });
 

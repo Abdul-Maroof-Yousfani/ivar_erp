@@ -874,8 +874,12 @@ export interface StockLedgerEntry {
     size?: { name: string } | string | null;
     color?: { name: string } | string | null;
     brand?: { name: string } | string | null;
+    itemType?: string;
+    uom?: string | null;
+    category?: { id: string; name: string } | null;
   };
-  warehouse?: { name: string };
+  supplier?: { id: string; code: string; name: string } | null;
+  warehouse?: { name: string; code?: string };
   location?: { name: string; code: string } | null;
 }
 
@@ -1573,6 +1577,7 @@ export interface FabricVendorTracker {
   qtyReturned: string;
   qtyShortage: string;
   consumptionDate: string | null;
+  unitCost?: number | string;
   status: 'PENDING' | 'PARTIAL' | 'COMPLETED';
   notes: string | null;
   createdAt: string;
@@ -1599,6 +1604,7 @@ export interface FabricVendorTracker {
     description?: string;
     uom?: string;
     unitPrice?: number;
+    unitCost?: number;
   };
   warehouse?: {
     id: string;
@@ -1677,6 +1683,114 @@ export const fabricVendorTrackerApi = {
       `/fabric-vendor-tracker/export${query}`,
       { method: 'POST' }
     );
+  },
+  getVendorSummary: (params?: { supplierId?: string; type?: 'ALL' | 'FABRIC' | 'ACCESSORY'; from?: string; to?: string; search?: string }) => {
+    const searchParams = new URLSearchParams();
+    if (params?.supplierId) searchParams.append('supplierId', params.supplierId);
+    if (params?.type) searchParams.append('type', params.type);
+    if (params?.from) searchParams.append('from', params.from);
+    if (params?.to) searchParams.append('to', params.to);
+    if (params?.search) searchParams.append('search', params.search);
+    const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
+    return fetchApi<{
+      rows: Array<{
+        id: string;
+        trackerId: string;
+        trackerNumber: string;
+        materialType: 'FABRIC' | 'ACCESSORY';
+        issueDate: string;
+        supplierId: string;
+        supplierCode: string;
+        supplierName: string;
+        itemId: string;
+        sku: string;
+        description: string;
+        uom: string;
+        warehouseName: string;
+        unitCost: number;
+        qtyIssued: number;
+        issuedAmount: number;
+        qtyUsed: number;
+        usedAmount: number;
+        qtyReturned: number;
+        returnedAmount: number;
+        qtyShortage: number;
+        shortageAmount: number;
+        qtyRemaining: number;
+        remainingAmount: number;
+        status: string;
+      }>;
+      vendors: Array<{
+        supplierId: string;
+        supplierCode: string;
+        supplierName: string;
+        fabricIssuedQty: number;
+        fabricIssuedAmount: number;
+        fabricRemainingQty: number;
+        fabricRemainingAmount: number;
+        accessoryIssuedQty: number;
+        accessoryIssuedAmount: number;
+        accessoryRemainingQty: number;
+        accessoryRemainingAmount: number;
+        totalIssuedAmount: number;
+        totalUsedAmount: number;
+        totalReturnedAmount: number;
+        totalShortageAmount: number;
+        totalRemainingAmount: number;
+        issueCount: number;
+      }>;
+      totals: {
+        totalIssuedQty: number;
+        totalIssuedAmount: number;
+        totalUsedAmount: number;
+        totalReturnedAmount: number;
+        totalRemainingAmount: number;
+      };
+    }>(`/fabric-vendor-tracker/vendor-summary${query}`);
+  },
+  getLedger: (params?: { type?: 'FABRIC' | 'ACCESSORY' | 'ALL'; itemId?: string; supplierId?: string; warehouseId?: string; from?: string; to?: string; search?: string }) => {
+    const searchParams = new URLSearchParams();
+    if (params?.type) searchParams.append('type', params.type);
+    if (params?.itemId) searchParams.append('itemId', params.itemId);
+    if (params?.supplierId) searchParams.append('supplierId', params.supplierId);
+    if (params?.warehouseId) searchParams.append('warehouseId', params.warehouseId);
+    if (params?.from) searchParams.append('from', params.from);
+    if (params?.to) searchParams.append('to', params.to);
+    if (params?.search) searchParams.append('search', params.search);
+    const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
+    return fetchApi<{
+      entries: Array<{
+        id: string;
+        createdAt: string;
+        materialType: 'FABRIC' | 'ACCESSORY';
+        itemId: string;
+        sku: string;
+        description: string;
+        uom: string;
+        warehouseName: string;
+        supplier?: { id: string; code: string; name: string } | null;
+        movementType: string;
+        referenceType: string;
+        referenceId: string;
+        referenceNumber: string;
+        notes?: string | null;
+        qtyIn: number;
+        qtyOut: number;
+        unitRate: number;
+        debitValue: number;
+        creditValue: number;
+        runningQty: number;
+        runningValue: number;
+      }>;
+      summary: {
+        totalInQty: number;
+        totalOutQty: number;
+        closingQty: number;
+        totalInValue: number;
+        totalOutValue: number;
+        closingValue: number;
+      };
+    }>(`/fabric-vendor-tracker/ledger${query}`);
   },
 };
 
@@ -1912,6 +2026,49 @@ export const productionApi = {
   },
   getBatchById: (id: string) => fetchApi<ProductionBatch>(`/production/batches/${id}`),
   getBGradeInventory: () => fetchApi<BGradeInventoryItem[]>('/production/b-grade-inventory'),
+  getBGradeLedger: (params?: { itemId?: string; supplierId?: string; warehouseId?: string; from?: string; to?: string; search?: string }) => {
+    const searchParams = new URLSearchParams();
+    if (params?.itemId) searchParams.append('itemId', params.itemId);
+    if (params?.supplierId) searchParams.append('supplierId', params.supplierId);
+    if (params?.warehouseId) searchParams.append('warehouseId', params.warehouseId);
+    if (params?.from) searchParams.append('from', params.from);
+    if (params?.to) searchParams.append('to', params.to);
+    if (params?.search) searchParams.append('search', params.search);
+    const query = searchParams.toString() ? `?${searchParams.toString()}` : '';
+    return fetchApi<{
+      entries: Array<{
+        id: string;
+        createdAt: string;
+        itemId: string;
+        sku: string;
+        description: string;
+        sizeName?: string | null;
+        uom: string;
+        warehouseName: string;
+        supplier?: { id: string; code: string; name: string } | null;
+        movementType: string;
+        referenceType: string;
+        referenceId: string;
+        referenceNumber: string;
+        notes?: string | null;
+        qtyIn: number;
+        qtyOut: number;
+        unitValue: number;
+        inValue: number;
+        outValue: number;
+        runningQty: number;
+        runningValuation: number;
+      }>;
+      summary: {
+        totalInQty: number;
+        totalOutQty: number;
+        closingQty: number;
+        totalInValuation: number;
+        totalOutValuation: number;
+        closingValuation: number;
+      };
+    }>(`/production/b-grade-ledger${query}`);
+  },
   getDashboardStats: () => fetchApi<ProductionStats>('/production/dashboard-stats'),
 };
 

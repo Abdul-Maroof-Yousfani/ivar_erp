@@ -635,12 +635,14 @@ export class ProductionService {
         {
           itemId: dto.fabricItemId,
           warehouseId: dto.fabricWarehouseId,
+          supplierId: dto.supplierId,
           qty: -effectiveFabricUsed,
           movementType: MovementType.OUTBOUND,
           referenceType: 'PRODUCTION_FABRIC_CONSUMPTION',
           referenceId: batch.id,
           rate: dto.fabricRate,
           allowNegativeStock: true,
+          notes: `Production Batch #${batchNumber} fabric consumed`,
         },
         tx as any,
         ctx,
@@ -658,12 +660,14 @@ export class ProductionService {
           {
             itemId: acc.itemId,
             warehouseId: acc.warehouseId,
+            supplierId: dto.supplierId,
             qty: -acc.qtyUsed,
             movementType: MovementType.OUTBOUND,
             referenceType: 'PRODUCTION_ACCESSORY_CONSUMPTION',
             referenceId: batch.id,
             rate: acc.unitRate,
             allowNegativeStock: true,
+            notes: `Production Batch #${batchNumber} accessory consumed`,
           },
           tx as any,
           ctx,
@@ -683,12 +687,14 @@ export class ProductionService {
             {
               itemId: it.articleItemId,
               warehouseId: dto.aGradeWarehouseId,
+              supplierId: dto.supplierId,
               qty: it.qtyAGrade,
               movementType: MovementType.INBOUND,
               referenceType: 'PRODUCTION_A_GRADE',
               referenceId: batch.id,
               rate: it.aFinalUnitCost,
               allowNegativeStock: true,
+              notes: `A-Grade received from Production Batch #${batchNumber}`,
             },
             tx as any,
             ctx,
@@ -706,12 +712,14 @@ export class ProductionService {
             {
               itemId: it.articleItemId,
               warehouseId: dto.bGradeWarehouseId,
+              supplierId: dto.supplierId,
               qty: it.qtyBGrade,
               movementType: MovementType.INBOUND,
               referenceType: 'PRODUCTION_B_GRADE',
               referenceId: batch.id,
               rate: it.bUnitValue,
               allowNegativeStock: true,
+              notes: `B-Grade received from Production Batch #${batchNumber}`,
             },
             tx as any,
             ctx,
@@ -901,12 +909,14 @@ export class ProductionService {
         {
           itemId: effectiveItemId,
           warehouseId: batch.bGradeWarehouseId,
+          supplierId: batch.supplierId,
           qty: -qtyToRefresh,
           movementType: MovementType.OUTBOUND,
           referenceType: 'B_GRADE_REFRESH_OUT',
           referenceId: batch.id,
           rate: effectiveBUnitValue,
           allowNegativeStock: true,
+          notes: `B-Grade direct refresh out (Batch #${batch.batchNumber})`,
         },
         tx as any,
         ctx,
@@ -923,12 +933,14 @@ export class ProductionService {
         {
           itemId: effectiveItemId,
           warehouseId: batch.aGradeWarehouseId,
+          supplierId: batch.supplierId,
           qty: qtyToRefresh,
           movementType: MovementType.INBOUND,
           referenceType: 'B_GRADE_REFRESH_IN',
           referenceId: batch.id,
           rate: effectiveAFinalCost,
           allowNegativeStock: true,
+          notes: `Refreshed into A-Grade (Batch #${batch.batchNumber})`,
         },
         tx as any,
         ctx,
@@ -1410,16 +1422,20 @@ export class ProductionService {
 
       // Deduct from B-grade warehouse immediately (stock leaves warehouse on send)
       for (const item of dto.items) {
+        const bVal = Number(item.bUnitValue || 0);
+
         await this.stockLedgerService.createEntry(
           {
             itemId: item.itemId,
             warehouseId: dto.bGradeWarehouseId,
+            supplierId: dto.supplierId,
             qty: -Number(item.qtySent),
             movementType: MovementType.OUTBOUND,
             referenceType: 'B_GRADE_REFRESH_SEND',
             referenceId: order.id,
-            rate: Number(item.bUnitValue),
+            rate: bVal,
             allowNegativeStock: true,
+            notes: `Dispatched B-Grade for refresh (${orderNumber})`,
           },
           tx as any,
           ctx,
@@ -1613,12 +1629,14 @@ export class ProductionService {
             {
               itemId: ri.itemId,
               warehouseId: dto.aGradeWarehouseId,
+              supplierId: order.supplierId,
               qty: qRecv,
               movementType: MovementType.INBOUND,
               referenceType: 'B_GRADE_REFRESH_RECEIVE',
               referenceId: receiving.id,
               rate: freshACost,
               allowNegativeStock: true,
+              notes: `Refreshed A-Grade received (${receivingNumber} / ${order.orderNumber})`,
             },
             tx as any,
             ctx,
@@ -1637,12 +1655,14 @@ export class ProductionService {
             {
               itemId: ri.itemId,
               warehouseId: order.bGradeWarehouseId,
+              supplierId: order.supplierId,
               qty: qBRet,
               movementType: MovementType.INBOUND,
               referenceType: 'B_GRADE_REFRESH_RETURN',
               referenceId: receiving.id,
               rate: bUnitVal,
               allowNegativeStock: true,
+              notes: `Returned B-Grade back to B-Stock (${receivingNumber} / ${order.orderNumber})`,
             },
             tx as any,
             ctx,
@@ -1751,12 +1771,14 @@ export class ProductionService {
           {
             itemId: item.itemId,
             warehouseId: order.bGradeWarehouseId,
+            supplierId: order.supplierId,
             qty: Number(item.qtySent),
             movementType: MovementType.INBOUND,
             referenceType: 'B_GRADE_REFRESH_CANCEL',
             referenceId: order.id,
             rate: Number(item.bUnitValue),
             allowNegativeStock: true,
+            notes: `Cancelled B-Grade Refresh Order ${order.orderNumber}`,
           },
           tx as any,
           ctx,
@@ -1774,5 +1796,195 @@ export class ProductionService {
         data: { status: 'CANCELLED' },
       });
     });
+  }
+
+  /**
+   * Dedicated B-Grade Stock Ledger (Chronological IN/OUT movements + Running Qty & Valuation)
+   */
+  async getBGradeLedger(options?: {
+    itemId?: string;
+    supplierId?: string;
+    warehouseId?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+  }) {
+    const { itemId, supplierId, warehouseId, from, to, search } = options || {};
+
+    const bGradeRefTypes = [
+      'PRODUCTION_B_GRADE',
+      'B_GRADE_REFRESH_OUT',
+      'B_GRADE_REFRESH_SEND',
+      'B_GRADE_REFRESH_RETURN',
+      'B_GRADE_REFRESH_CANCEL',
+    ];
+
+    const where: any = {
+      referenceType: { in: bGradeRefTypes },
+      ...(itemId && { itemId }),
+      ...(supplierId && { supplierId }),
+      ...(warehouseId && { warehouseId }),
+    };
+
+    if (from || to) {
+      where.createdAt = {
+        ...(from && { gte: new Date(from) }),
+        ...(to && { lte: new Date(new Date(to).setHours(23, 59, 59, 999)) }),
+      };
+    }
+
+    if (search) {
+      const s = search.trim();
+      where.OR = [
+        { item: { sku: { contains: s, mode: 'insensitive' } } },
+        { item: { description: { contains: s, mode: 'insensitive' } } },
+        { supplier: { name: { contains: s, mode: 'insensitive' } } },
+        { warehouse: { name: { contains: s, mode: 'insensitive' } } },
+        { referenceType: { contains: s, mode: 'insensitive' } },
+      ];
+    }
+
+    const rows = await this.prisma.stockLedger.findMany({
+      where,
+      orderBy: { createdAt: 'asc' },
+      take: 1000,
+      select: {
+        id: true,
+        itemId: true,
+        warehouseId: true,
+        supplierId: true,
+        qty: true,
+        rate: true,
+        unitCost: true,
+        movementType: true,
+        referenceType: true,
+        referenceId: true,
+        notes: true,
+        createdAt: true,
+        supplier: { select: { id: true, code: true, name: true } },
+        warehouse: { select: { id: true, code: true, name: true } },
+        item: {
+          select: {
+            id: true,
+            itemId: true,
+            sku: true,
+            description: true,
+            uom: true,
+            size: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const batchIds = new Set<string>();
+    const orderIds = new Set<string>();
+    const recvIds = new Set<string>();
+    for (const r of rows) {
+      if (!r.referenceId) continue;
+      if (['PRODUCTION_B_GRADE', 'B_GRADE_REFRESH_OUT'].includes(r.referenceType)) {
+        batchIds.add(r.referenceId);
+      } else if (['B_GRADE_REFRESH_SEND', 'B_GRADE_REFRESH_CANCEL'].includes(r.referenceType)) {
+        orderIds.add(r.referenceId);
+      } else if (r.referenceType === 'B_GRADE_REFRESH_RETURN') {
+        recvIds.add(r.referenceId);
+      }
+    }
+
+    const [batches, orders, receivings] = await Promise.all([
+      batchIds.size
+        ? this.prisma.productionBatch.findMany({
+            where: { id: { in: [...batchIds] } },
+            select: { id: true, batchNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      orderIds.size
+        ? this.prisma.bGradeRefreshOrder.findMany({
+            where: { id: { in: [...orderIds] } },
+            select: { id: true, orderNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      recvIds.size
+        ? this.prisma.bGradeRefreshReceiving.findMany({
+            where: { id: { in: [...recvIds] } },
+            select: { id: true, receivingNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const refMap = new Map<string, string>();
+    const supMap = new Map<string, { id: string; code: string; name: string }>();
+    for (const b of batches) {
+      refMap.set(b.id, b.batchNumber);
+      if (b.supplier) supMap.set(b.id, b.supplier);
+    }
+    for (const o of orders) {
+      refMap.set(o.id, o.orderNumber);
+      if (o.supplier) supMap.set(o.id, o.supplier);
+    }
+    for (const rc of receivings) {
+      refMap.set(rc.id, rc.receivingNumber);
+      if (rc.supplier) supMap.set(rc.id, rc.supplier);
+    }
+
+    let runningQty = 0;
+    let runningValuation = 0;
+    let totalInQty = 0;
+    let totalOutQty = 0;
+    let totalInVal = 0;
+    let totalOutVal = 0;
+
+    const entries = rows.map((r) => {
+      const q = Number(r.qty || 0);
+      const unitVal = Number(r.rate ?? r.unitCost ?? 0);
+      const absQ = Math.abs(q);
+      const amt = Number((absQ * unitVal).toFixed(2));
+      const qtyIn = q > 0 ? q : 0;
+      const qtyOut = q < 0 ? absQ : 0;
+      const inVal = q > 0 ? amt : 0;
+      const outVal = q < 0 ? amt : 0;
+
+      runningQty += q;
+      runningValuation += q > 0 ? amt : -amt;
+      totalInQty += qtyIn;
+      totalOutQty += qtyOut;
+      totalInVal += inVal;
+      totalOutVal += outVal;
+
+      return {
+        id: r.id,
+        createdAt: r.createdAt,
+        itemId: r.itemId,
+        sku: r.item?.sku || '',
+        description: r.item?.description || '',
+        sizeName: r.item?.size?.name || null,
+        uom: r.item?.uom || 'pcs',
+        warehouseName: r.warehouse?.name || '',
+        supplier: r.supplier || (r.referenceId ? supMap.get(r.referenceId) ?? null : null),
+        movementType: r.movementType,
+        referenceType: r.referenceType,
+        referenceId: r.referenceId,
+        referenceNumber: r.referenceId ? refMap.get(r.referenceId) || r.referenceId : '-',
+        notes: r.notes || null,
+        qtyIn,
+        qtyOut,
+        unitValue: unitVal,
+        inValue: inVal,
+        outValue: outVal,
+        runningQty: Number(runningQty.toFixed(4)),
+        runningValuation: Number(runningValuation.toFixed(2)),
+      };
+    });
+
+    return {
+      entries: entries.reverse(),
+      summary: {
+        totalInQty: Number(totalInQty.toFixed(4)),
+        totalOutQty: Number(totalOutQty.toFixed(4)),
+        closingQty: Number(runningQty.toFixed(4)),
+        totalInValuation: Number(totalInVal.toFixed(2)),
+        totalOutValuation: Number(totalOutVal.toFixed(2)),
+        closingValuation: Number(runningValuation.toFixed(2)),
+      },
+    };
   }
 }

@@ -54,10 +54,16 @@ const COLUMNS: {
   // Stock/Quantities Info
   { header: 'Warehouse Name',      key: 'warehouseName',         width: 20, group: 'FabricDetails' },
   { header: 'Current Wh Stock (m)',key: 'warehouseStock',        width: 24, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
+  { header: 'Rate (PKR)',          key: 'unitCost',              width: 14, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
   { header: 'Qty Issued (m)',      key: 'qtyIssued',             width: 16, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
+  { header: 'Issued Amt (PKR)',    key: 'issuedAmount',          width: 18, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
   { header: 'Qty Used (m)',        key: 'qtyUsed',               width: 16, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
+  { header: 'Used Amt (PKR)',      key: 'usedAmount',            width: 18, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
   { header: 'Qty Returned (m)',    key: 'qtyReturned',           width: 18, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
+  { header: 'Returned Amt (PKR)',  key: 'returnedAmount',        width: 18, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
   { header: 'Qty Shortage (m)',    key: 'qtyShortage',           width: 18, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
+  { header: 'Remaining Qty (m)',   key: 'qtyRemaining',          width: 18, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
+  { header: 'Remaining Amt (PKR)', key: 'remainingAmount',       width: 20, group: 'FabricDetails', numFmt: '#,##0.00', align: 'right' },
   // Vendor Details
   { header: 'Vendor Code',         key: 'vendorCode',            width: 15, group: 'VendorDetails', align: 'center' },
   { header: 'Vendor Name',         key: 'vendorName',            width: 25, group: 'VendorDetails' },
@@ -191,7 +197,7 @@ export class FabricVendorTrackerExportProcessor {
               select: { code: true, name: true },
             },
             item: {
-              select: { sku: true, description: true, uom: true },
+              select: { sku: true, description: true, uom: true, unitCost: true, unitPrice: true },
             },
             warehouse: {
               select: { name: true },
@@ -222,6 +228,13 @@ export class FabricVendorTrackerExportProcessor {
             stockCache.set(cacheKey, currentWarehouseStock);
           }
 
+          const unitCost = Number((tracker as any).unitCost || tracker.item?.unitCost || tracker.item?.unitPrice || 0);
+          const qIssued = Number(tracker.qtyIssued);
+          const qUsed = Number(tracker.qtyUsed);
+          const qRet = Number(tracker.qtyReturned);
+          const qShrt = Number(tracker.qtyShortage);
+          const qRem = Math.max(0, qIssued - qUsed - qRet - qShrt);
+
           const rowData: Record<string, any> = {
             trackerNumber:   tracker.trackerNumber,
             status:          tracker.status,
@@ -231,10 +244,16 @@ export class FabricVendorTrackerExportProcessor {
             uom:             tracker.item?.uom ?? '',
             warehouseName:   tracker.warehouse?.name ?? '',
             warehouseStock:  currentWarehouseStock,
-            qtyIssued:       Number(tracker.qtyIssued),
-            qtyUsed:         Number(tracker.qtyUsed),
-            qtyReturned:     Number(tracker.qtyReturned),
-            qtyShortage:     Number(tracker.qtyShortage),
+            unitCost,
+            qtyIssued:       qIssued,
+            issuedAmount:    Number((qIssued * unitCost).toFixed(2)),
+            qtyUsed:         qUsed,
+            usedAmount:      Number((qUsed * unitCost).toFixed(2)),
+            qtyReturned:     qRet,
+            returnedAmount:  Number((qRet * unitCost).toFixed(2)),
+            qtyShortage:     qShrt,
+            qtyRemaining:    qRem,
+            remainingAmount: Number((qRem * unitCost).toFixed(2)),
             vendorCode:      tracker.supplier?.code ?? '',
             vendorName:      tracker.supplier?.name ?? '',
             issueDate:       tracker.issueDate ? new Date(tracker.issueDate) : null,
