@@ -45,7 +45,7 @@ export function SalarySheetTable<T extends SalarySheetInputRow>({
     renderLeavesDeductionExtra,
 }: SalarySheetTableProps<T>) {
     const totalColSpan =
-        16 +
+        17 +
         allowanceColumns.length +
         (hasBonus ? 1 : 0) +
         (hasLeaveEncashment ? 1 : 0);
@@ -100,6 +100,7 @@ export function SalarySheetTable<T extends SalarySheetInputRow>({
                                     <div>ENCASHMENT</div>
                                 </th>
                             )}
+                            <th className={`${TH_BASE} text-center`}>TAX</th>
                             <th className={`${TH_BASE} text-center`}>
                                 <div>TOTAL</div>
                                 <div>SALARY</div>
@@ -168,6 +169,7 @@ export function SalarySheetTable<T extends SalarySheetInputRow>({
                                                 {formatSheetNumber(row.leaveEncashmentAmount, true)}
                                             </td>
                                         )}
+                                        <td className={TD_NUM_BASE}>{formatSheetNumber(row.taxDeduction, true, 2)}</td>
                                         <td className={TD_NUM_BASE}>{formatSheetNumber(row.totalSalary, false, 2)}</td>
                                         <td className={TD_NUM_BASE}>{formatSheetNumber(row.netPayables)}</td>
                                         <td className={TD_NUM_BASE}>{formatSheetNumber(row.advanceDeduction, true)}</td>
@@ -209,6 +211,7 @@ export function SalarySheetTable<T extends SalarySheetInputRow>({
                                         {formatSheetNumber(totals.leaveEncashmentAmount)}
                                     </td>
                                 )}
+                                <td className={TFOOT_NUM_BASE}>{formatSheetNumber(totals.taxDeduction, false, 2)}</td>
                                 <td className={TFOOT_NUM_BASE}>{formatSheetNumber(totals.totalSalary, false, 2)}</td>
                                 <td className={TFOOT_NUM_BASE}>{formatSheetNumber(totals.netPayables)}</td>
                                 <td className={TFOOT_NUM_BASE}>{formatSheetNumber(totals.advanceDeduction)}</td>

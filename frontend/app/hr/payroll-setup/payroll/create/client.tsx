@@ -499,7 +499,7 @@ export function GeneratePayrollClient({
                                 <div>
                                     <p className="text-sm text-muted-foreground">Total Deductions</p>
                                     <p className="text-xl font-bold text-destructive tabular-nums">
-                                        {formatSheetNumber(previewSalarySheet.totals.totalDeductions)}
+                                        {formatSheetNumber(previewSalarySheet.totals.totalDeductions, false, 2)}
                                     </p>
                                 </div>
                                 <div>

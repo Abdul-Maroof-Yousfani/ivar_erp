@@ -186,6 +186,7 @@ export class PayrollReportExportService {
             },
           ]
         : []),
+      { key: 'taxDeduction', header: 'TAX', width: 13, kind: 'decimal' },
       { key: 'totalSalary', header: 'TOTAL\nSALARY', width: 16, kind: 'decimal' },
       { key: 'netPayables', header: 'NET PAYABLES', width: 15, kind: 'int' },
       { key: 'advance', header: 'ADVANCE', width: 13, kind: 'int' },
@@ -343,11 +344,12 @@ export class PayrollReportExportService {
         .filter((d: any) => /petty/i.test(d.name || ''))
         .reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0);
 
+      const taxDeduction = Number(row.taxDeduction || 0);
       const otherDeductions =
         deductionBreakup
           .filter((d: any) => !/petty/i.test(d.name || ''))
           .reduce((sum: number, d: any) => sum + Number(d.amount || 0), 0) +
-        Number(row.taxDeduction || 0) +
+        taxDeduction +
         Number(row.providentFundDeduction || 0);
 
       const totalSalary =
@@ -376,6 +378,7 @@ export class PayrollReportExportService {
         overtimeAmount,
         bonusAmount,
         leaveEncashmentAmount,
+        taxDeduction,
         totalSalary,
         netPayables,
         advance: advanceDeduction,

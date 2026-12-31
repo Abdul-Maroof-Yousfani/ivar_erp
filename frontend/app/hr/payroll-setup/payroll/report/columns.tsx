@@ -134,6 +134,11 @@ export function getSalarySheetColumns(
             cell: ({ row }) => formatSheetNumber(row.original.overtimeAmount, true, 2),
         },
         {
+            accessorKey: "taxDeduction",
+            header: "TAX",
+            cell: ({ row }) => formatSheetNumber(row.original.taxDeduction, true, 2),
+        },
+        {
             accessorKey: "totalSalary",
             header: "TOTAL SALARY",
             cell: ({ row }) => formatSheetNumber(row.original.totalSalary, false, 2),

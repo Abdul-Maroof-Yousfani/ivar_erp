@@ -249,6 +249,7 @@ export function ReportContent({
                 <th>Overtime<br/>Amount</th>
                 ${hasBonus ? "<th>BONUS</th>" : ""}
                 ${hasLeaveEncashment ? "<th>LEAVE<br/>ENCASHMENT</th>" : ""}
+                <th>TAX</th>
                 <th>TOTAL<br/>SALARY</th>
                 <th>NET PAYABLES</th>
                 <th>ADVANCE</th>
@@ -277,6 +278,7 @@ export function ReportContent({
                   <td class="num">${formatSheetNumber(r.overtimeAmount, true, 2)}</td>
                   ${hasBonus ? `<td class="num">${formatSheetNumber(r.bonusAmount, true)}</td>` : ""}
                   ${hasLeaveEncashment ? `<td class="num">${formatSheetNumber(r.leaveEncashmentAmount, true)}</td>` : ""}
+                  <td class="num">${formatSheetNumber(r.taxDeduction, true, 2)}</td>
                   <td class="num">${formatSheetNumber(r.totalSalary, false, 2)}</td>
                   <td class="num">${formatSheetNumber(r.netPayables)}</td>
                   <td class="num">${formatSheetNumber(r.advanceDeduction, true)}</td>
@@ -304,6 +306,7 @@ export function ReportContent({
                 <td class="num">${formatSheetNumber(totals.overtimeAmount, false, 2)}</td>
                 ${hasBonus ? `<td class="num">${formatSheetNumber(totals.bonusAmount)}</td>` : ""}
                 ${hasLeaveEncashment ? `<td class="num">${formatSheetNumber(totals.leaveEncashmentAmount)}</td>` : ""}
+                <td class="num">${formatSheetNumber(totals.taxDeduction, false, 2)}</td>
                 <td class="num">${formatSheetNumber(totals.totalSalary, false, 2)}</td>
                 <td class="num">${formatSheetNumber(totals.netPayables)}</td>
                 <td class="num">${formatSheetNumber(totals.advanceDeduction)}</td>
@@ -621,7 +624,7 @@ export function ReportContent({
                             <div>
                                 <p className="text-sm text-muted-foreground">Total Deductions</p>
                                 <p className="text-xl font-bold text-destructive tabular-nums">
-                                    {formatSheetNumber(totals.totalDeductions)}
+                                    {formatSheetNumber(totals.totalDeductions, false, 2)}
                                 </p>
                             </div>
                             <div>

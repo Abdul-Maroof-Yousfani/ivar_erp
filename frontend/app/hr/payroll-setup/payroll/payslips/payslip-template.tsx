@@ -252,65 +252,44 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
     const allowanceBreakup = Array.isArray(data?.allowanceBreakup) ? data.allowanceBreakup : [];
     const deductionBreakup = Array.isArray(data?.deductionBreakup) ? data.deductionBreakup : [];
 
+    const salaryEarningItems: Array<{ label: string; amount: number }> = [];
     let basicFromBreakup = 0;
-    let medicalFromSalary = 0;
-    let conveyanceFromSalary = 0;
-    let otherSalaryComponents = 0;
 
     for (const item of salaryBreakup) {
-        const name = String(item?.name || "").trim();
-        const amt = Number(item?.amount || 0);
+        const name = String(item?.name || "").trim() || "Salary Component";
+        const amt = Math.round(Number(item?.amount || 0));
+        if (amt !== 0 || /basic|take\s*home/i.test(name)) {
+            salaryEarningItems.push({ label: name, amount: amt });
+        }
         if (/basic|take\s*home/i.test(name)) {
             basicFromBreakup += amt;
-        } else if (/medical/i.test(name)) {
-            medicalFromSalary += amt;
-        } else if (/conveyance/i.test(name)) {
-            conveyanceFromSalary += amt;
-        } else {
-            otherSalaryComponents += amt;
         }
     }
 
-    if (basicFromBreakup === 0 && salaryBreakup.length === 0) {
-        basicFromBreakup = Number(data?.basicSalary || 0);
-    } else if (
-        basicFromBreakup === 0 &&
-        Number(data?.basicSalary || 0) > 0 &&
-        otherSalaryComponents >= Number(data?.basicSalary || 0)
-    ) {
-        basicFromBreakup = Number(data.basicSalary);
-        otherSalaryComponents -= basicFromBreakup;
+    if (salaryEarningItems.length === 0) {
+        const fallbackBasic = Math.round(Number(data?.basicSalary || 0));
+        salaryEarningItems.push({ label: "Basic Salary", amount: fallbackBasic });
+        basicFromBreakup = fallbackBasic;
+    } else if (basicFromBreakup === 0 && Number(data?.basicSalary || 0) > 0) {
+        basicFromBreakup = Math.round(Number(data.basicSalary));
     }
 
-    let medicalFromAllowance = 0;
-    let conveyanceFromAllowance = 0;
-    let commissionFromAllowance = 0;
-    let otherAllowances = 0;
-
+    const allowanceEarningItems: Array<{ label: string; amount: number }> = [];
     for (const item of allowanceBreakup) {
-        const name = String(item?.name || "").trim();
-        const amt = Number(item?.amount || 0);
-        if (/medical/i.test(name)) {
-            medicalFromAllowance += amt;
-        } else if (/conveyance/i.test(name)) {
-            conveyanceFromAllowance += amt;
-        } else if (/commission/i.test(name)) {
-            commissionFromAllowance += amt;
-        } else {
-            otherAllowances += amt;
+        const name = String(item?.name || "").trim() || "Allowance";
+        const amt = Math.round(Number(item?.amount || 0));
+        if (amt !== 0) {
+            allowanceEarningItems.push({ label: name, amount: amt });
         }
     }
 
-    const basicSalaryAmount = Math.round(basicFromBreakup);
-    const medicalAllowanceAmount = Math.round(medicalFromSalary + medicalFromAllowance);
-    const conveyanceAllowanceAmount = Math.round(conveyanceFromSalary + conveyanceFromAllowance);
+    const basicSalaryAmount = basicFromBreakup;
+    const fixedMonthlySalary = salaryEarningItems.reduce((sum, item) => sum + item.amount, 0);
+    const totalAllowanceEarnings = allowanceEarningItems.reduce((sum, item) => sum + item.amount, 0);
     const overtimeAmount = Math.round(Number(data?.overtimeAmount || 0));
     const bonusAmount = Math.round(Number(data?.bonusAmount || 0));
-    const salesCommissionAmount = Math.round(commissionFromAllowance);
     let arrearsOtherAmount = Math.round(
-        otherSalaryComponents +
-            otherAllowances +
-            Number(data?.leaveEncashmentAmount || 0) +
+        Number(data?.leaveEncashmentAmount || 0) +
             Number(data?.loanDisbursement || 0) +
             Number(data?.advanceSalaryDisbursement || 0)
     );
@@ -366,13 +345,11 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
     );
 
     const grossEarnings =
-        basicSalaryAmount +
-        medicalAllowanceAmount +
-        conveyanceAllowanceAmount +
+        fixedMonthlySalary +
+        totalAllowanceEarnings +
         overtimeAmount +
         bonusAmount +
-        arrearsOtherAmount +
-        salesCommissionAmount;
+        arrearsOtherAmount;
 
     const totalDeductions =
         absentDaysDeduction +
@@ -408,11 +385,6 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
     }
 
     // Salary Rates: Per Day Salary based on Working Days; Overtime Rate based on Basic Salary
-    const fixedMonthlySalary =
-        basicSalaryAmount +
-        medicalAllowanceAmount +
-        conveyanceAllowanceAmount +
-        Math.round(otherSalaryComponents);
     const rateDaysDivisor = workingDays > 0 ? workingDays : totalDaysInMonth;
     const perDaySalary = rateDaysDivisor > 0 ? fixedMonthlySalary / rateDaysDivisor : 0;
     const perHourSalary = dutyHoursPerDay > 0 ? perDaySalary / dutyHoursPerDay : 0;
@@ -422,17 +394,12 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
     const otMultiplier = Number(data?.overtimeRateMultiplier || 1);
     const overtimeRatePerHour = overtimeBaseHourly * (otMultiplier > 0 ? otMultiplier : 1);
 
-    const earningsRows = [
-        { label: "Basic Salary", amount: basicSalaryAmount },
-        { label: "Medical Allowance", amount: medicalAllowanceAmount },
-        { label: "Conveyance Allowance", amount: conveyanceAllowanceAmount },
+    const earningsRows: Array<{ label: string; amount: number | null }> = [
+        ...salaryEarningItems,
+        ...allowanceEarningItems,
         { label: "Overtime Amount", amount: overtimeAmount },
         { label: "Bonus / Incentive", amount: bonusAmount },
         { label: "Arrears / Other", amount: arrearsOtherAmount },
-        { label: "Sales Commission", amount: salesCommissionAmount },
-        { label: "", amount: null },
-        { label: "", amount: null },
-        { label: "", amount: null },
     ];
 
     const deductionRows = [
@@ -717,8 +684,11 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
                     </tr>
 
                     {/* EARNINGS & DEDUCTIONS ROWS */}
-                    {deductionRows.map((ded, idx) => {
-                        const earn = earningsRows[idx];
+                    {Array.from({
+                        length: Math.max(earningsRows.length, deductionRows.length),
+                    }).map((_, idx) => {
+                        const earn = earningsRows[idx] ?? { label: "", amount: null };
+                        const ded = deductionRows[idx];
                         return (
                             <tr key={idx}>
                                 <td style={earn.label ? labelStyle : valueStyle}>{earn.label}</td>
@@ -726,8 +696,10 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
                                     {earn.amount !== null ? formatInt(earn.amount) : ""}
                                 </td>
                                 <td style={{ border: "none" }} />
-                                <td style={labelStyle}>{ded.label}</td>
-                                <td style={numValueStyle}>{formatInt(ded.amount)}</td>
+                                <td style={ded ? labelStyle : valueStyle}>{ded?.label || ""}</td>
+                                <td style={ded ? numValueStyle : valueStyle}>
+                                    {ded ? formatInt(ded.amount) : ""}
+                                </td>
                             </tr>
                         );
                     })}
