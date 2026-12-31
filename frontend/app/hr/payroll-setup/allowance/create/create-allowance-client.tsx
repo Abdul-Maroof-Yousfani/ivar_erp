@@ -102,7 +102,7 @@ export function CreateAllowanceClient({
   const [employeeAllowances, setEmployeeAllowances] = useState<EmployeeAllowanceItem[]>([]);
   const [hasSearched, setHasSearched] = useState(false);
 
-  const { getEmployee, isInitialLoading, multiSelectProps } = useEmployeeDropdown({
+  const { getEmployee, isInitialLoading, selectAllEmployees, multiSelectProps } = useEmployeeDropdown({
     departmentId: formData.department,
     subDepartmentId: formData.subDepartment,
     selectedIds: selectedEmployeeIds,
@@ -135,33 +135,8 @@ export function CreateAllowanceClient({
     fetchSubDepartments();
   }, [formData.department]);
 
-  // Employee selection uses server-side search via EmployeeMultiSelect
-
-  // Fetch employee details when employees are selected
-  useEffect(() => {
-    const fetchEmployeeDetails = async () => {
-      const newEmployeeIds = selectedEmployeeIds.filter(
-        (id) => !employeeDetails[id]
-      );
-      if (newEmployeeIds.length === 0) return;
-
-      for (const empId of newEmployeeIds) {
-        try {
-          const result = await getEmployeeById(empId);
-          if (result.status && result.data) {
-            setEmployeeDetails((prev) => ({
-              ...prev,
-              [empId]: result.data as Employee,
-            }));
-          }
-        } catch (error) {
-          console.error(`Failed to fetch employee ${empId}:`, error);
-        }
-      }
-    };
-
-    fetchEmployeeDetails();
-  }, [selectedEmployeeIds, employeeDetails]);
+  // Employee selection uses server-side search via useEmployeeDropdown;
+  // salary details are fetched on-demand in handleSearch when needed.
 
   // Update selected allowance head when allowanceType changes
   useEffect(() => {
@@ -238,6 +213,11 @@ export function CreateAllowanceClient({
     setSelectedEmployeeIds(selectedIds);
     // Remove allowances for employees that are no longer selected
     setEmployeeAllowances(employeeAllowances.filter((item) => selectedIds.includes(item.employeeId)));
+  };
+
+  const handleSelectAllEmployees = async () => {
+    const { ids } = await selectAllEmployees();
+    handleEmployeeSelectionChange(ids);
   };
 
   const handleSearch = async () => {
@@ -587,12 +567,15 @@ export function CreateAllowanceClient({
                     onLoadMore={multiSelectProps.onLoadMore}
                     hasMore={multiSelectProps.hasMore}
                     isLoading={multiSelectProps.isLoading}
+                    onSelectAll={handleSelectAllEmployees}
+                    totalCount={multiSelectProps.totalCount}
+                    isSelectingAll={multiSelectProps.isSelectingAll}
                     placeholder="Select employee(s)"
                     searchPlaceholder="Search by name or employee ID..."
                     emptyMessage={multiSelectProps.isLoading ? "Loading employees..." : "No employees found"}
                     disabled={isPending}
                     maxDisplayedItems={2}
-                    showSelectAll={false}
+                    showSelectAll={true}
                   />
                 )}
               </div>

@@ -83,7 +83,7 @@ export function GeneratePayrollClient({
 
     const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<string[]>([]);
 
-    const { totalCount, isInitialLoading, multiSelectProps } = useEmployeeDropdown({
+    const { totalCount, isInitialLoading, selectAllEmployees, multiSelectProps } = useEmployeeDropdown({
         departmentId: formData.department,
         subDepartmentId: formData.subDepartment,
         selectedIds: selectedEmployeeIds,
@@ -120,6 +120,11 @@ export function GeneratePayrollClient({
 
     const handleEmployeeSelectionChange = (selectedIds: string[]) => {
         setSelectedEmployeeIds(selectedIds);
+    };
+
+    const handleSelectAllEmployees = async () => {
+        const { ids } = await selectAllEmployees();
+        handleEmployeeSelectionChange(ids);
     };
 
     const handlePreview = async (e: React.FormEvent) => {
@@ -365,11 +370,14 @@ export function GeneratePayrollClient({
                                         onLoadMore={multiSelectProps.onLoadMore}
                                         hasMore={multiSelectProps.hasMore}
                                         isLoading={multiSelectProps.isLoading}
+                                        onSelectAll={handleSelectAllEmployees}
+                                        totalCount={multiSelectProps.totalCount}
+                                        isSelectingAll={multiSelectProps.isSelectingAll}
                                         placeholder="Select specific employees..."
                                         searchPlaceholder="Search by name or employee ID..."
                                         emptyMessage={multiSelectProps.isLoading ? "Loading employees..." : "No employees found"}
                                         disabled={isPending}
-                                        showSelectAll={false}
+                                        showSelectAll={true}
                                     />
                                 )}
                                 <p className="text-sm text-muted-foreground">
