@@ -318,6 +318,7 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
     let warningLetterFine = 0;
     let eobiFromBreakup = 0;
     let pessiFromBreakup = 0;
+    let pettyBuyerFromBreakup = 0;
     let otherBreakupDeductions = 0;
 
     for (const item of deductionBreakup) {
@@ -329,6 +330,8 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
             eobiFromBreakup += amt;
         } else if (/pessi|social\s*security/i.test(name)) {
             pessiFromBreakup += amt;
+        } else if (/petty/i.test(name)) {
+            pettyBuyerFromBreakup += amt;
         } else {
             otherBreakupDeductions += amt;
         }
@@ -336,6 +339,7 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
 
     const warningLetterFineAmount = Math.round(warningLetterFine);
     const advanceSalaryAmount = Math.round(Number(data?.advanceSalaryDeduction || 0));
+    const pettyBuyerAmount = Math.round(pettyBuyerFromBreakup);
     const loanInstallmentAmount = Math.round(Number(data?.loanDeduction || 0));
     const incomeTaxAmount = Math.round(Number(data?.taxDeduction || 0));
     const eobiAmount = Math.round(eobiFromBreakup);
@@ -357,6 +361,7 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
         lateComingDeduction +
         warningLetterFineAmount +
         advanceSalaryAmount +
+        pettyBuyerAmount +
         loanInstallmentAmount +
         incomeTaxAmount +
         eobiAmount +
@@ -408,6 +413,7 @@ export function PayslipTemplate({ data }: PayslipTemplateProps) {
         { label: "Late Coming Deduction", amount: lateComingDeduction },
         { label: "Warning Letter Fine", amount: warningLetterFineAmount },
         { label: "Advance Salary", amount: advanceSalaryAmount },
+        { label: "Petty Buyer", amount: pettyBuyerAmount },
         { label: "Loan Installment", amount: loanInstallmentAmount },
         { label: "Income Tax", amount: incomeTaxAmount },
         { label: "EOBI", amount: eobiAmount },

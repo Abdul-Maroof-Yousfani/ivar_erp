@@ -13,7 +13,29 @@ export class DeductionHeadService {
     private activityLogs: ActivityLogsService,
   ) {}
 
+  private async ensureDefaultDeductionHeads() {
+    const existing = await this.prisma.deductionHead.findFirst({
+      where: {
+        name: { equals: 'Petty Buyer', mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+
+    if (!existing) {
+      try {
+        await this.prisma.deductionHead.create({
+          data: { name: 'Petty Buyer', status: 'active' },
+        });
+      } catch (error: any) {
+        if (error?.code !== 'P2002') {
+          throw error;
+        }
+      }
+    }
+  }
+
   async list() {
+    await this.ensureDefaultDeductionHeads();
     const items = await this.prisma.deductionHead.findMany({
       orderBy: { createdAt: 'desc' },
         where: { isDeleted: false }
