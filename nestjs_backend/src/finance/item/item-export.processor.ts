@@ -146,11 +146,11 @@ export class ItemExportProcessor {
       const direction = sortOrder === 'asc' ? 'asc' : 'desc';
       let orderBy: any;
       if (directSortFields.has(sortBy ?? '')) {
-        orderBy = { [sortBy!]: direction };
+        orderBy = [{ [sortBy!]: direction }, { id: 'asc' }];
       } else if (relationalSortFields[sortBy ?? '']) {
-        orderBy = { [relationalSortFields[sortBy!]]: direction };
+        orderBy = [{ [relationalSortFields[sortBy!]]: direction }, { id: 'asc' }];
       } else {
-        orderBy = { createdAt: 'desc' };
+        orderBy = [{ createdAt: 'desc' }, { id: 'asc' }];
       }
 
       // ── Count total for progress reporting ───────────────────────────────

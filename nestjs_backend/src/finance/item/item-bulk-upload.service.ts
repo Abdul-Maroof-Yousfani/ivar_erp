@@ -8,6 +8,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CsvParserService } from '../../common/services/csv-parser.service';
 import { ItemValidatorService } from '../../common/services/item-validator.service';
+import {
+    createInFileDuplicateTracker,
+    findInFileDuplicates,
+} from './item-uniqueness.util';
 
 @Injectable()
 export class ItemBulkUploadService {
@@ -307,20 +311,12 @@ export class ItemBulkUploadService {
             try {
                 const csvParser = new CsvParserService();
                 const validator = new ItemValidatorService();
-                const itemIdSet = new Set<string>();
+                const dupTracker = createInFileDuplicateTracker();
                 let batch: any[] = [];
 
                 await csvParser.parseFileFromPath(uploadFilePath, upload.filename, async (record) => {
-                    const itemId = record.data.itemId ? String(record.data.itemId).trim() : undefined;
-                    const barCode = record.data.barCode ? String(record.data.barCode).trim() : undefined;
-
-                    if (record.data.itemId) {
-                        const norm = String(record.data.itemId).trim().toLowerCase();
-                        if (itemIdSet.has(norm)) {
-                            await writeError({ row: record.row, field: 'ItemID', value: record.data.itemId, reason: 'Duplicate ItemID found within file.', itemId, barCode });
-                        } else {
-                            itemIdSet.add(norm);
-                        }
+                    for (const dupErr of findInFileDuplicates(record, dupTracker)) {
+                        await writeError(dupErr);
                     }
                     batch.push(record);
 
