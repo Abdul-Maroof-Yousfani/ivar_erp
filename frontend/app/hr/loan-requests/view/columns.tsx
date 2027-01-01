@@ -46,7 +46,6 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
 import { MoreHorizontal, CheckCircle2, XCircle, Edit2, Trash2, Eye, Printer, Loader2, Banknote, Clock, FileText, Ban, SkipForward } from "lucide-react";
 import { toast } from "sonner";
@@ -806,14 +805,17 @@ function RowActions({
 
       {/* View Dialog */}
       <Dialog open={viewDialog} onOpenChange={handleViewClose}>
-        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-hidden flex flex-col p-0">
-          <DialogHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
+        <DialogContent
+          noScroll
+          className="sm:max-w-3xl max-h-[90vh] overflow-hidden flex flex-col p-0 gap-0"
+        >
+          <DialogHeader className="bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
             <DialogTitle>Loan Request Details</DialogTitle>
             <DialogDescription>
               Complete information about the loan request
             </DialogDescription>
           </DialogHeader>
-          <ScrollArea className="flex-1 px-6">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6">
             {loadingDetails ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -1057,8 +1059,8 @@ function RowActions({
                 <p className="text-muted-foreground">Failed to load details</p>
               </div>
             )}
-          </ScrollArea>
-          <DialogFooter className="sticky bottom-0 z-10 bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
+          </div>
+          <DialogFooter className="bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
             <Button variant="outline" onClick={handleViewClose}>
               Close
             </Button>
@@ -1072,14 +1074,17 @@ function RowActions({
 
       {/* Edit Dialog */}
       <Dialog open={editDialog} onOpenChange={handleEditClose}>
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-hidden flex flex-col p-0">
-          <DialogHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
+        <DialogContent
+          noScroll
+          className="sm:max-w-2xl max-h-[90vh] overflow-hidden flex flex-col p-0 gap-0"
+        >
+          <DialogHeader className="bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
             <DialogTitle>Edit Loan Request</DialogTitle>
             <DialogDescription>
               Update the loan request details
             </DialogDescription>
           </DialogHeader>
-          <ScrollArea className="flex-1 px-6">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6">
             {loadingDetails || loadingLoanTypes ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -1269,8 +1274,8 @@ function RowActions({
                 </form>
               </Form>
             )}
-          </ScrollArea>
-          <DialogFooter className="sticky bottom-0 z-10 bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
+          </div>
+          <DialogFooter className="bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
             <Button variant="outline" onClick={handleEditClose} disabled={isPending}>
               Cancel
             </Button>
@@ -1314,47 +1319,73 @@ function RowActions({
 
       {/* Approve Dialog (Mandatory Remarks + Optional Adjustments) */}
       <Dialog open={approveDialog} onOpenChange={setApproveDialog}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent noScroll className="sm:max-w-xl p-6">
           <DialogHeader>
             <DialogTitle>
               Approve Loan Request {record.currentStep?.label ? `(${record.currentStep.label})` : ""}
             </DialogTitle>
             <DialogDescription>
-              Approve loan request for <strong>{record.empName}</strong> (PKR{" "}
-              {Number(record.amount).toLocaleString("en-US")}). Remarks are mandatory.
+              Approve loan request for <strong>{record.empName}</strong> (Requested:{" "}
+              {new Intl.NumberFormat("en-PK", {
+                style: "currency",
+                currency: "PKR",
+                minimumFractionDigits: 0,
+              }).format(Number(record.amount))}). Remarks are mandatory.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             {canAdjustTerms && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 rounded-lg border bg-muted/40 p-3">
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Amount (PKR)</Label>
-                  <Input
-                    type="number"
-                    min="1"
-                    value={adjustAmount}
-                    onChange={(e) => setAdjustAmount(e.target.value)}
-                    disabled={isPending}
-                  />
+              <div className="space-y-3 rounded-lg border bg-muted/40 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Adjust Loan Terms (Optional)
+                  </span>
+                  {Number(adjustAmount) > 0 && Number(adjustInstallments) > 0 && (
+                    <span className="text-xs font-medium text-primary">
+                      Est. Installment:{" "}
+                      {new Intl.NumberFormat("en-PK", {
+                        style: "currency",
+                        currency: "PKR",
+                        maximumFractionDigits: 0,
+                      }).format(Number(adjustAmount) / Number(adjustInstallments))}
+                      /mo
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Amount (PKR)</Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      value={adjustAmount}
+                      onChange={(e) => setAdjustAmount(e.target.value)}
+                      disabled={isPending}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Installments (1–6 Months)</Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="6"
+                      value={adjustInstallments}
+                      onChange={(e) => setAdjustInstallments(e.target.value)}
+                      disabled={isPending}
+                    />
+                  </div>
                 </div>
                 <div className="space-y-1.5">
-                  <Label className="text-xs">Installments (1–6)</Label>
-                  <Input
-                    type="number"
-                    min="1"
-                    max="6"
-                    value={adjustInstallments}
-                    onChange={(e) => setAdjustInstallments(e.target.value)}
+                  <Label className="text-xs">Repayment Start Month & Year</Label>
+                  <MonthYearPicker
+                    value={adjustRepaymentStart || undefined}
+                    onChange={(val) =>
+                      setAdjustRepaymentStart(
+                        typeof val === "string" ? val : val[0] || ""
+                      )
+                    }
                     disabled={isPending}
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label className="text-xs">Repayment Start</Label>
-                  <Input
-                    type="month"
-                    value={adjustRepaymentStart}
-                    onChange={(e) => setAdjustRepaymentStart(e.target.value)}
-                    disabled={isPending}
+                    placeholder="Select month and year"
                   />
                 </div>
               </div>
@@ -1373,7 +1404,7 @@ function RowActions({
               />
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="gap-2 sm:gap-2">
             <Button
               variant="outline"
               onClick={() => setApproveDialog(false)}
@@ -1394,7 +1425,7 @@ function RowActions({
 
       {/* Disburse Loan Dialog (Accounts Processing) */}
       <Dialog open={disburseDialog} onOpenChange={setDisburseDialog}>
-        <DialogContent className="sm:max-w-lg">
+        <DialogContent noScroll className="sm:max-w-xl p-6">
           <DialogHeader>
             <DialogTitle>Disburse / Issue Loan</DialogTitle>
             <DialogDescription>
@@ -1403,14 +1434,14 @@ function RowActions({
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label>Disbursement Date</Label>
-                <Input
-                  type="date"
+                <DatePicker
                   value={disburseDate}
-                  onChange={(e) => setDisburseDate(e.target.value)}
+                  onChange={setDisburseDate}
                   disabled={isPending}
+                  placeholder="Select disbursement date"
                 />
               </div>
               <div className="space-y-1.5">
@@ -1455,7 +1486,7 @@ function RowActions({
               />
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="gap-2 sm:gap-2">
             <Button
               variant="outline"
               onClick={() => setDisburseDialog(false)}
