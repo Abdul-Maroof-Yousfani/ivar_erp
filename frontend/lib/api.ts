@@ -784,8 +784,14 @@ export interface UpdatePurchaseReturnDto extends Partial<CreatePurchaseReturnDto
 
 export const purchaseReturnApi = {
   list: (params?: { status?: string }) => {
-    const query = new URLSearchParams(params as any).toString();
-    return fetchApi<PurchaseReturn[]>(`/purchase/purchase-returns?${query}`);
+    const searchParams = new URLSearchParams();
+    if (params?.status && params.status !== 'ALL') {
+      searchParams.set('status', params.status);
+    }
+    const query = searchParams.toString();
+    return fetchApi<PurchaseReturn[]>(
+      query ? `/purchase/purchase-returns?${query}` : '/purchase/purchase-returns',
+    );
   },
   create: (data: CreatePurchaseReturnDto) =>
     fetchApi<PurchaseReturn>('/purchase/purchase-returns', {

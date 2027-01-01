@@ -514,48 +514,67 @@ export class ReportsService {
       where.AND.push({ transactionDate: dateConditions });
     }
 
-    // Stable sort order: transactionDate, then createdAt, then id to prevent row shifting
-    const orderBy = [
-      { transactionDate: 'asc' as const },
-      { createdAt: 'asc' as const },
-      { id: 'asc' as const },
-    ];
+    // Stable chronological order: calendar date (YYYY-MM-DD), then createdAt, then id.
+    // Avoids mis-ordering same-day entries when some modules save midnight (00:00:00Z)
+    // and others (e.g. Purchase Return) save an exact timestamp.
+    const toDateKey = (d: Date) =>
+      `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
 
-    const [transactions, total, totalAgg] = await Promise.all([
-      this.prisma.accountTransaction.findMany({
-        where,
-        orderBy,
-        skip: (page - 1) * limit,
-        take: limit,
-        include: {
-          tagAccount: {
-            select: { id: true, code: true, name: true, type: true },
-          },
-        },
-      }),
-      this.prisma.accountTransaction.count({ where }),
-      this.prisma.accountTransaction.aggregate({
-        where,
-        _sum: { debit: true, credit: true },
-      }),
-    ]);
+    const orderedMeta = await this.prisma.accountTransaction.findMany({
+      where,
+      select: {
+        id: true,
+        transactionDate: true,
+        createdAt: true,
+        debit: true,
+        credit: true,
+      },
+    });
 
-    // Calculate starting balance for this specific page by summing transactions skipped
+    orderedMeta.sort((a, b) => {
+      const dateCmp = toDateKey(a.transactionDate).localeCompare(
+        toDateKey(b.transactionDate),
+      );
+      if (dateCmp !== 0) return dateCmp;
+      const createdCmp = a.createdAt.getTime() - b.createdAt.getTime();
+      if (createdCmp !== 0) return createdCmp;
+      return a.id.localeCompare(b.id);
+    });
+
+    const total = orderedMeta.length;
+    const skip = (page - 1) * limit;
+    const pageMeta = orderedMeta.slice(skip, skip + limit);
+    const pageIds = pageMeta.map((m) => m.id);
+
+    // Calculate starting balance for this page and full range totals from the sorted set
     let pageStartingBalance = openingBalance;
-    if (page > 1) {
-      const skippedTx = await this.prisma.accountTransaction.findMany({
-        where,
-        orderBy,
-        skip: 0,
-        take: (page - 1) * limit,
-        select: { debit: true, credit: true },
-      });
-      for (const tx of skippedTx) {
-        const d = Number(tx.debit),
-          c = Number(tx.credit);
+    let rangeTotalDebit = 0;
+    let rangeTotalCredit = 0;
+    for (let i = 0; i < orderedMeta.length; i++) {
+      const d = Number(orderedMeta[i].debit);
+      const c = Number(orderedMeta[i].credit);
+      rangeTotalDebit += d;
+      rangeTotalCredit += c;
+      if (i < skip) {
         pageStartingBalance += d - c;
       }
     }
+
+    const rawTransactions =
+      pageIds.length > 0
+        ? await this.prisma.accountTransaction.findMany({
+            where: { id: { in: pageIds } },
+            include: {
+              tagAccount: {
+                select: { id: true, code: true, name: true, type: true },
+              },
+            },
+          })
+        : [];
+    const txById = new Map(rawTransactions.map((t) => [t.id, t]));
+    const transactions = pageIds
+      .map((id) => txById.get(id))
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
 
     // Fetch matching cheque numbers for vouchers
     const pvIds = transactions
@@ -599,8 +618,6 @@ export class ReportsService {
       };
     });
 
-    const rangeTotalDebit = Number(totalAgg._sum.debit ?? 0);
-    const rangeTotalCredit = Number(totalAgg._sum.credit ?? 0);
     const rangeClosingBalance =
       openingBalance + rangeTotalDebit - rangeTotalCredit;
 

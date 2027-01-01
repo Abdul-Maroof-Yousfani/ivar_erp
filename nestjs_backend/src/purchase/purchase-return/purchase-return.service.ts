@@ -108,8 +108,14 @@ export class PurchaseReturnService {
   }
 
   async findAll(status?: string) {
+    const normalizedStatus = status?.trim();
+    const shouldFilterStatus =
+      Boolean(normalizedStatus) &&
+      normalizedStatus !== 'ALL' &&
+      normalizedStatus !== 'undefined' &&
+      normalizedStatus !== 'null';
     return this.prisma.purchaseReturn.findMany({
-      where: status && status !== 'ALL' ? { status } : {},
+      where: shouldFilterStatus ? { status: normalizedStatus } : {},
       include: {
         items: {
           include: {
