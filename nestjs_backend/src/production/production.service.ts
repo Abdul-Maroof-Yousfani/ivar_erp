@@ -6,6 +6,13 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { StockLedgerService } from '../warehouse/stock-ledger/stock-ledger.service';
 import { PurchaseInvoiceService } from '../purchase/purchase-invoice/purchase-invoice.service';
+import { AccountingService } from '../finance/accounting/accounting.service';
+import { FinanceAccountConfigService } from '../finance/finance-account-config/finance-account-config.service';
+import { AccountRoleKey } from '../finance/finance-account-config/dto/finance-account-config.dto';
+import {
+  postManufacturingJv,
+  resolveManufacturingAccount,
+} from '../common/utils/production-accounting.util';
 import { CalculateCostingDto } from './dto/calculate-costing.dto';
 import { CreateProductionBatchDto } from './dto/create-production-batch.dto';
 import { RefreshBGradeDto } from './dto/refresh-b-grade.dto';
@@ -24,6 +31,8 @@ export class ProductionService {
     private readonly prisma: PrismaService,
     private readonly stockLedgerService: StockLedgerService,
     private readonly purchaseInvoiceService: PurchaseInvoiceService,
+    private readonly accounting: AccountingService,
+    private readonly financeConfig: FinanceAccountConfigService,
   ) { }
 
   /**
@@ -630,32 +639,36 @@ export class ProductionService {
       }
 
       // 9. Stock Ledger Movements
-      // 9a. OUTBOUND fabric from Vendor Warehouse
-      await this.stockLedgerService.createEntry(
-        {
+      // 9a. OUTBOUND fabric from Vendor Warehouse (ONLY for direct production;
+      // tracker-linked batches already deducted fabric from warehouse on FABRIC_ISSUE)
+      if (!dto.trackerId) {
+        await this.stockLedgerService.createEntry(
+          {
+            itemId: dto.fabricItemId,
+            warehouseId: dto.fabricWarehouseId,
+            supplierId: dto.supplierId,
+            qty: -effectiveFabricUsed,
+            movementType: MovementType.OUTBOUND,
+            referenceType: 'PRODUCTION_FABRIC_CONSUMPTION',
+            referenceId: batch.id,
+            rate: dto.fabricRate,
+            allowNegativeStock: true,
+            notes: `Production Batch #${batchNumber} fabric consumed`,
+          },
+          tx as any,
+          ctx,
+        );
+
+        await this.syncInventoryItem(tx, {
           itemId: dto.fabricItemId,
           warehouseId: dto.fabricWarehouseId,
-          supplierId: dto.supplierId,
           qty: -effectiveFabricUsed,
-          movementType: MovementType.OUTBOUND,
-          referenceType: 'PRODUCTION_FABRIC_CONSUMPTION',
-          referenceId: batch.id,
-          rate: dto.fabricRate,
-          allowNegativeStock: true,
-          notes: `Production Batch #${batchNumber} fabric consumed`,
-        },
-        tx as any,
-        ctx,
-      );
+        });
+      }
 
-      await this.syncInventoryItem(tx, {
-        itemId: dto.fabricItemId,
-        warehouseId: dto.fabricWarehouseId,
-        qty: -effectiveFabricUsed,
-      });
-
-      // 9a-bis. OUTBOUND consumed accessories from warehouse
+      // 9a-bis. OUTBOUND consumed accessories from warehouse (skip if already issued via tracker)
       for (const acc of accessoryRowsToCreate) {
+        if (acc.trackerAccessoryId) continue;
         await this.stockLedgerService.createEntry(
           {
             itemId: acc.itemId,
@@ -780,6 +793,147 @@ export class ProductionService {
           },
         },
       });
+
+      // 10b. Post WIP Production Completion Journal Voucher
+      // Dr Finished Goods (A-Grade) + Dr B-Grade Stock
+      // Cr WIP Vendor Stock (tracker-issued fabric/accessories + accrued CMT)
+      // Cr Fabric / Accessories Asset (only for direct non-tracker consumption)
+      const productionDate = dto.productionDate
+        ? new Date(dto.productionDate)
+        : new Date();
+      const fabricCostTotal = Number(
+        (effectiveFabricUsed * (Number(dto.fabricRate) || 0)).toFixed(2),
+      );
+      const trackerAccCostTotal = Number(
+        accessoryRowsToCreate
+          .filter((a) => a.trackerAccessoryId)
+          .reduce((s, a) => s + a.totalCost, 0)
+          .toFixed(2),
+      );
+      const directAccCostTotal = Number(
+        accessoryRowsToCreate
+          .filter((a) => !a.trackerAccessoryId)
+          .reduce((s, a) => s + a.totalCost, 0)
+          .toFixed(2),
+      );
+      const cmtCostTotal = Number((cmtTotal || 0).toFixed(2));
+      const wipCreditTotal = Number(
+        (
+          (dto.trackerId ? fabricCostTotal : 0) +
+          trackerAccCostTotal +
+          cmtCostTotal
+        ).toFixed(2),
+      );
+      const directFabricCreditTotal = dto.trackerId ? 0 : fabricCostTotal;
+      const totalInputCredit = Number(
+        (wipCreditTotal + directFabricCreditTotal + directAccCostTotal).toFixed(2),
+      );
+
+      if (totalInputCredit > 0) {
+        const rawBTotal = Number((costing.raw.bTotalValue || 0).toFixed(2));
+        const bDebitAmount =
+          costing.qtyAGrade > 0
+            ? Math.min(rawBTotal, totalInputCredit)
+            : totalInputCredit;
+        const aDebitAmount =
+          costing.qtyAGrade > 0
+            ? Number((totalInputCredit - bDebitAmount).toFixed(2))
+            : 0;
+
+        const [fgAccId, bStockAccId, wipAccId, fabricAccId, accessoriesAccId] =
+          await Promise.all([
+            aDebitAmount > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.FINISHED_GOODS_ASSET,
+                )
+              : Promise.resolve(null),
+            bDebitAmount > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.B_GRADE_STOCK_ASSET,
+                )
+              : Promise.resolve(null),
+            wipCreditTotal > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.WIP_VENDOR_STOCK,
+                )
+              : Promise.resolve(null),
+            directFabricCreditTotal > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.FABRIC_ASSET,
+                )
+              : Promise.resolve(null),
+            directAccCostTotal > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.ACCESSORIES_ASSET,
+                )
+              : Promise.resolve(null),
+          ]);
+
+        const prodGlLines: Array<{
+          accountId: string | null;
+          debit: number;
+          credit: number;
+          narration: string;
+        }> = [];
+
+        if (aDebitAmount > 0) {
+          prodGlLines.push({
+            accountId: fgAccId,
+            debit: aDebitAmount,
+            credit: 0,
+            narration: `A-Grade Finished Goods Received: ${costing.qtyAGrade} pcs (Batch #${batchNumber})`,
+          });
+        }
+        if (bDebitAmount > 0) {
+          prodGlLines.push({
+            accountId: bStockAccId,
+            debit: bDebitAmount,
+            credit: 0,
+            narration: `B-Grade Stock Received: ${costing.qtyBGrade} pcs (Batch #${batchNumber})`,
+          });
+        }
+        if (wipCreditTotal > 0) {
+          prodGlLines.push({
+            accountId: wipAccId,
+            debit: 0,
+            credit: wipCreditTotal,
+            narration: `WIP Consumed + Accrued CMT (${batchNumber}${tracker ? ` / ${tracker.trackerNumber}` : ''})`,
+          });
+        }
+        if (directFabricCreditTotal > 0) {
+          prodGlLines.push({
+            accountId: fabricAccId,
+            debit: 0,
+            credit: directFabricCreditTotal,
+            narration: `Fabric Consumed Direct: ${effectiveFabricUsed} ${fabricItem.uom || ''} (Batch #${batchNumber})`,
+          });
+        }
+        if (directAccCostTotal > 0) {
+          prodGlLines.push({
+            accountId: accessoriesAccId,
+            debit: 0,
+            credit: directAccCostTotal,
+            narration: `Accessories Consumed Direct (Batch #${batchNumber})`,
+          });
+        }
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: productionDate,
+          description: `Production Batch Completed: ${batchNumber}${tracker ? ` (${tracker.trackerNumber})` : ''} — ${costing.qtyAGrade}A / ${costing.qtyBGrade}B`,
+          refBillNo: batchNumber,
+          lines: prodGlLines,
+        });
+      }
 
       // Link invoice to production batch
       const updatedBatch = await tx.productionBatch.update({
@@ -1026,6 +1180,57 @@ export class ProductionService {
             : dto.notes,
         },
       });
+
+      // 6. Post WIP Journal Voucher (at book value: bUnitValue + rework cost)
+      const bBookValue = Number((qtyToRefresh * effectiveBUnitValue).toFixed(2));
+      const reworkCost = Number((refreshTotalAmount || 0).toFixed(2));
+      const fgDebit = Number((bBookValue + reworkCost).toFixed(2));
+
+      if (fgDebit > 0) {
+        const [fgAccId, bStockAccId, wipAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FINISHED_GOODS_ASSET),
+          bBookValue > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET)
+            : Promise.resolve(null),
+          reworkCost > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK)
+            : Promise.resolve(null),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: new Date(),
+          description: `B-Grade Refreshed to A-Grade: ${qtyToRefresh} pcs (Batch #${batch.batchNumber})`,
+          refBillNo: batch.batchNumber,
+          lines: [
+            {
+              accountId: fgAccId,
+              debit: fgDebit,
+              credit: 0,
+              narration: `Refreshed A-Grade Stock: ${qtyToRefresh} pcs (Batch #${batch.batchNumber})`,
+            },
+            ...(bBookValue > 0
+              ? [
+                  {
+                    accountId: bStockAccId,
+                    debit: 0,
+                    credit: bBookValue,
+                    narration: `B-Grade Stock Moved to A-Grade (Batch #${batch.batchNumber})`,
+                  },
+                ]
+              : []),
+            ...(reworkCost > 0
+              ? [
+                  {
+                    accountId: wipAccId,
+                    debit: 0,
+                    credit: reworkCost,
+                    narration: `Accrued Refresh CMT (Batch #${batch.batchNumber})`,
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
 
       return {
         success: true,
@@ -1421,8 +1626,10 @@ export class ProductionService {
       });
 
       // Deduct from B-grade warehouse immediately (stock leaves warehouse on send)
+      let totalBSentValue = 0;
       for (const item of dto.items) {
         const bVal = Number(item.bUnitValue || 0);
+        totalBSentValue += Number(item.qtySent || 0) * bVal;
 
         await this.stockLedgerService.createEntry(
           {
@@ -1445,6 +1652,34 @@ export class ProductionService {
           itemId: item.itemId,
           warehouseId: dto.bGradeWarehouseId,
           qty: -Number(item.qtySent),
+        });
+      }
+
+      const sendTotal = Number(totalBSentValue.toFixed(2));
+      if (sendTotal > 0) {
+        const [wipAccId, bStockAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: dto.sentDate ? new Date(dto.sentDate) : new Date(),
+          description: `B-Grade Dispatched for Refresh: ${orderNumber} - ${order.supplier?.name || 'Vendor'}`,
+          refBillNo: orderNumber,
+          lines: [
+            {
+              accountId: wipAccId,
+              debit: sendTotal,
+              credit: 0,
+              narration: `B-Grade Sent to Vendor WIP (${orderNumber})`,
+            },
+            {
+              accountId: bStockAccId,
+              debit: 0,
+              credit: sendTotal,
+              narration: `B-Grade Stock Dispatched for Refresh (${orderNumber})`,
+            },
+          ],
         });
       }
 
@@ -1699,6 +1934,71 @@ export class ProductionService {
         data: { status: newStatus },
       });
 
+      // Post WIP Receiving JV at book value (bUnitValue + rework cost) so B-grade loss is not double-counted
+      let freshBookValue = 0;
+      let returnedBBookValue = 0;
+      let wipBookCredit = 0;
+      for (const ri of dto.items) {
+        const qRecv = Number(ri.qtyReceived) || 0;
+        const qBRet = Number(ri.qtyReturnedBGrade) || 0;
+        if (qRecv <= 0 && qBRet <= 0) continue;
+        const orderItem = order.items.find((oi) => oi.id === ri.orderItemId)!;
+        const bBookUnit = Number(orderItem.bUnitValue || 0);
+        freshBookValue += qRecv * (bBookUnit + refreshCostPerPc);
+        returnedBBookValue += qBRet * (bBookUnit + bRefreshRatePerPc);
+        wipBookCredit += (qRecv + qBRet) * bBookUnit;
+      }
+
+      const fgDebit = Number(freshBookValue.toFixed(2));
+      const bDebit = Number(returnedBBookValue.toFixed(2));
+      const wipCredit = Number((wipBookCredit + (totalRefreshCost || 0)).toFixed(2));
+
+      if (wipCredit > 0 && (fgDebit > 0 || bDebit > 0)) {
+        const [fgAccId, bStockAccId, wipAccId] = await Promise.all([
+          fgDebit > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FINISHED_GOODS_ASSET)
+            : Promise.resolve(null),
+          bDebit > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET)
+            : Promise.resolve(null),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: dto.receivedDate ? new Date(dto.receivedDate) : new Date(),
+          description: `B-Grade Refresh Received: ${receivingNumber} (${order.orderNumber}) — ${totalQtyFresh}A / ${totalQtyReturnedBGrade}B`,
+          refBillNo: receivingNumber,
+          lines: [
+            ...(fgDebit > 0
+              ? [
+                  {
+                    accountId: fgAccId,
+                    debit: fgDebit,
+                    credit: 0,
+                    narration: `Refreshed A-Grade Received: ${totalQtyFresh} pcs (${receivingNumber} / ${order.orderNumber})`,
+                  },
+                ]
+              : []),
+            ...(bDebit > 0
+              ? [
+                  {
+                    accountId: bStockAccId,
+                    debit: bDebit,
+                    credit: 0,
+                    narration: `Returned B-Grade Stock: ${totalQtyReturnedBGrade} pcs (${receivingNumber} / ${order.orderNumber})`,
+                  },
+                ]
+              : []),
+            {
+              accountId: wipAccId,
+              debit: 0,
+              credit: wipCredit,
+              narration: `WIP Settled + Accrued Refresh CMT (${receivingNumber} / ${order.orderNumber})`,
+            },
+          ],
+        });
+      }
+
       return { success: true, receiving, orderStatus: newStatus };
     });
   }
@@ -1766,7 +2066,11 @@ export class ProductionService {
       }
 
       // Reverse stock deductions
+      let totalBCancelValue = 0;
       for (const item of order.items) {
+        const bVal = Number(item.bUnitValue || 0);
+        totalBCancelValue += Number(item.qtySent || 0) * bVal;
+
         await this.stockLedgerService.createEntry(
           {
             itemId: item.itemId,
@@ -1776,7 +2080,7 @@ export class ProductionService {
             movementType: MovementType.INBOUND,
             referenceType: 'B_GRADE_REFRESH_CANCEL',
             referenceId: order.id,
-            rate: Number(item.bUnitValue),
+            rate: bVal,
             allowNegativeStock: true,
             notes: `Cancelled B-Grade Refresh Order ${order.orderNumber}`,
           },
@@ -1788,6 +2092,34 @@ export class ProductionService {
           itemId: item.itemId,
           warehouseId: order.bGradeWarehouseId,
           qty: Number(item.qtySent),
+        });
+      }
+
+      const cancelTotal = Number(totalBCancelValue.toFixed(2));
+      if (cancelTotal > 0) {
+        const [wipAccId, bStockAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: new Date(),
+          description: `B-Grade Refresh Order Cancelled: ${order.orderNumber}`,
+          refBillNo: order.orderNumber,
+          lines: [
+            {
+              accountId: bStockAccId,
+              debit: cancelTotal,
+              credit: 0,
+              narration: `B-Grade Stock Restored on Cancel (${order.orderNumber})`,
+            },
+            {
+              accountId: wipAccId,
+              debit: 0,
+              credit: cancelTotal,
+              narration: `WIP Reversed on Cancel (${order.orderNumber})`,
+            },
+          ],
         });
       }
 

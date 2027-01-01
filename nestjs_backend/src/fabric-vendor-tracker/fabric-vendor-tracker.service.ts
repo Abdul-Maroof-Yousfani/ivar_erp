@@ -1,6 +1,13 @@
 import { Injectable, BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { StockLedgerService } from '../warehouse/stock-ledger/stock-ledger.service';
+import { AccountingService } from '../finance/accounting/accounting.service';
+import { FinanceAccountConfigService } from '../finance/finance-account-config/finance-account-config.service';
+import { AccountRoleKey } from '../finance/finance-account-config/dto/finance-account-config.dto';
+import {
+  postManufacturingJv,
+  resolveManufacturingAccount,
+} from '../common/utils/production-accounting.util';
 import { CreateFabricIssueDto, CreateTrackerAccessoryDto, AddTrackerAccessoriesDto } from './dto/create-fabric-issue.dto';
 import { UpdateConsumptionDto } from './dto/update-consumption.dto';
 import { FabricStatus, MovementType } from '@prisma/client';
@@ -10,6 +17,8 @@ export class FabricVendorTrackerService {
   constructor(
     private prisma: PrismaService,
     private stockLedgerService: StockLedgerService,
+    private accounting: AccountingService,
+    private financeConfig: FinanceAccountConfigService,
   ) {}
 
   private readonly trackerInclude = {
@@ -188,8 +197,9 @@ export class FabricVendorTrackerService {
       );
 
       // 5. Issue optional packaging / accessories alongside fabric
+      let accessoriesIssueAmount = 0;
       if (dto.accessories && dto.accessories.length > 0) {
-        await this.issueAccessoriesOnTracker(
+        accessoriesIssueAmount = await this.issueAccessoriesOnTracker(
           tx,
           tracker.id,
           dto.supplierId,
@@ -198,6 +208,56 @@ export class FabricVendorTrackerService {
           dto.accessories,
           ctx,
         );
+      }
+
+      // 6. Post WIP Journal Voucher (Dr WIP Vendor Stock / Cr Fabric & Accessories Asset)
+      const fabricIssueAmount = Number((Number(dto.qtyIssued) * resolvedRate).toFixed(2));
+      const accIssueAmt = Number((accessoriesIssueAmount || 0).toFixed(2));
+      const totalIssueAmount = Number((fabricIssueAmount + accIssueAmt).toFixed(2));
+      if (totalIssueAmount > 0) {
+        const [wipAccId, fabricAccId, accessoriesAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          fabricIssueAmount > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FABRIC_ASSET)
+            : Promise.resolve(null),
+          accIssueAmt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.ACCESSORIES_ASSET)
+            : Promise.resolve(null),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: issueDate,
+          description: `Fabric/Accessories Issued to Vendor: ${supplier?.name || 'Vendor'} (${trackerNumber})`,
+          refBillNo: trackerNumber,
+          lines: [
+            {
+              accountId: wipAccId,
+              debit: totalIssueAmount,
+              credit: 0,
+              narration: `WIP Stock Issued to ${supplier?.name || 'Vendor'} (${trackerNumber})`,
+            },
+            ...(fabricIssueAmount > 0
+              ? [
+                  {
+                    accountId: fabricAccId,
+                    debit: 0,
+                    credit: fabricIssueAmount,
+                    narration: `Fabric Issued: ${dto.qtyIssued} ${item.uom || ''} ${item.sku} (${trackerNumber})`,
+                  },
+                ]
+              : []),
+            ...(accIssueAmt > 0
+              ? [
+                  {
+                    accountId: accessoriesAccId,
+                    debit: 0,
+                    credit: accIssueAmt,
+                    narration: `Accessories Issued with ${trackerNumber}`,
+                  },
+                ]
+              : []),
+          ],
+        });
       }
 
       return tracker;
@@ -218,7 +278,7 @@ export class FabricVendorTrackerService {
         throw new BadRequestException('Cannot issue accessories to a COMPLETED tracker.');
       }
 
-      await this.issueAccessoriesOnTracker(
+      const accessoriesIssueAmount = await this.issueAccessoriesOnTracker(
         tx,
         tracker.id,
         tracker.supplierId,
@@ -227,6 +287,33 @@ export class FabricVendorTrackerService {
         dto.accessories,
         ctx,
       );
+
+      const accIssueAmt = Number((accessoriesIssueAmount || 0).toFixed(2));
+      if (accIssueAmt > 0) {
+        const [wipAccId, accessoriesAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.ACCESSORIES_ASSET),
+        ]);
+        await postManufacturingJv(tx, this.accounting, {
+          date: new Date(),
+          description: `Accessories Issued to Vendor (${tracker.trackerNumber})`,
+          refBillNo: tracker.trackerNumber,
+          lines: [
+            {
+              accountId: wipAccId,
+              debit: accIssueAmt,
+              credit: 0,
+              narration: `WIP Stock (Accessories) Issued (${tracker.trackerNumber})`,
+            },
+            {
+              accountId: accessoriesAccId,
+              debit: 0,
+              credit: accIssueAmt,
+              narration: `Accessories Issued to Vendor (${tracker.trackerNumber})`,
+            },
+          ],
+        });
+      }
 
       return tx.fabricVendorTracker.findUnique({
         where: { id: tracker.id },
@@ -284,6 +371,11 @@ export class FabricVendorTrackerService {
 
       const settlementDate = dto.consumptionDate ? new Date(dto.consumptionDate) : new Date();
 
+      let fabricReturnAmt = 0;
+      let fabricShortageAmt = 0;
+      let accReturnAmt = 0;
+      let accShortageAmt = 0;
+
       if (newEntrySum > 0) {
         await tx.fabricVendorConsumptionLog.create({
           data: {
@@ -296,10 +388,14 @@ export class FabricVendorTrackerService {
           },
         });
 
-        if (fabricReturnedDelta > 0) {
-          const item = await tx.item.findUnique({ where: { id: tracker.itemId } });
-          const rate = Number(tracker.unitCost || item?.unitCost || item?.unitPrice || 0);
+        const item =
+          fabricReturnedDelta > 0 || fabricShortageDelta > 0
+            ? await tx.item.findUnique({ where: { id: tracker.itemId } })
+            : null;
+        const rate = Number(tracker.unitCost || item?.unitCost || item?.unitPrice || 0);
 
+        if (fabricReturnedDelta > 0) {
+          fabricReturnAmt = Number((fabricReturnedDelta * rate).toFixed(2));
           await this.stockLedgerService.createEntry(
             {
               itemId: tracker.itemId,
@@ -315,6 +411,10 @@ export class FabricVendorTrackerService {
             tx,
             ctx,
           );
+        }
+
+        if (fabricShortageDelta > 0) {
+          fabricShortageAmt = Number((fabricShortageDelta * rate).toFixed(2));
         }
       }
 
@@ -369,6 +469,7 @@ export class FabricVendorTrackerService {
         const accUnitRate = Number(existingAcc.unitCost || 0);
 
         if (retD > 0) {
+          accReturnAmt = Number((accReturnAmt + retD * accUnitRate).toFixed(2));
           await this.stockLedgerService.createEntry(
             {
               itemId: existingAcc.itemId,
@@ -385,6 +486,70 @@ export class FabricVendorTrackerService {
             ctx,
           );
         }
+
+        if (shrtD > 0) {
+          accShortageAmt = Number((accShortageAmt + shrtD * accUnitRate).toFixed(2));
+        }
+      }
+
+      // Post GL entries for returns (Dr Asset / Cr WIP) and shortages (Dr Shortage / Cr WIP)
+      const totalReturnAmt = Number((fabricReturnAmt + accReturnAmt).toFixed(2));
+      const totalShortageAmt = Number((fabricShortageAmt + accShortageAmt).toFixed(2));
+      if (totalReturnAmt > 0 || totalShortageAmt > 0) {
+        const [wipAccId, fabricAccId, accessoriesAccId, shortageAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          fabricReturnAmt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FABRIC_ASSET)
+            : Promise.resolve(null),
+          accReturnAmt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.ACCESSORIES_ASSET)
+            : Promise.resolve(null),
+          totalShortageAmt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.INVENTORY_SHORTAGE)
+            : Promise.resolve(null),
+        ]);
+
+        const glLines: Array<{ accountId: string | null; debit: number; credit: number; narration: string }> = [];
+        if (fabricReturnAmt > 0) {
+          glLines.push({
+            accountId: fabricAccId,
+            debit: fabricReturnAmt,
+            credit: 0,
+            narration: `Fabric Returned from Vendor (${tracker.trackerNumber})`,
+          });
+        }
+        if (accReturnAmt > 0) {
+          glLines.push({
+            accountId: accessoriesAccId,
+            debit: accReturnAmt,
+            credit: 0,
+            narration: `Accessories Returned from Vendor (${tracker.trackerNumber})`,
+          });
+        }
+        if (totalShortageAmt > 0) {
+          glLines.push({
+            accountId: shortageAccId,
+            debit: totalShortageAmt,
+            credit: 0,
+            narration: `Material Shortage at Vendor (${tracker.trackerNumber})`,
+          });
+        }
+        const totalWipCredit = Number((totalReturnAmt + totalShortageAmt).toFixed(2));
+        if (totalWipCredit > 0) {
+          glLines.push({
+            accountId: wipAccId,
+            debit: 0,
+            credit: totalWipCredit,
+            narration: `WIP Settled — Return/Shortage (${tracker.trackerNumber})`,
+          });
+        }
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: settlementDate,
+          description: `Vendor Return/Shortage Settlement (${tracker.trackerNumber})`,
+          refBillNo: tracker.trackerNumber,
+          lines: glLines,
+        });
       }
 
       const fabricCompleted =
@@ -612,6 +777,78 @@ export class FabricVendorTrackerService {
             ctx,
           );
         }
+      }
+
+      // 3b. Reverse GL WIP entries for deleted tracker
+      const revFabricIssueAmt = Number((Number(tracker.qtyIssued) * rate).toFixed(2));
+      const revFabricRetAmt = Number((Number(tracker.qtyReturned) * rate).toFixed(2));
+      const revFabricShrtAmt = Number((Number(tracker.qtyShortage) * rate).toFixed(2));
+      const revAccIssueAmt = Number(
+        tracker.accessories.reduce((s, a) => s + Number(a.qtyIssued) * Number(a.unitCost || 0), 0).toFixed(2),
+      );
+      const revAccRetAmt = Number(
+        tracker.accessories.reduce((s, a) => s + Number(a.qtyReturned) * Number(a.unitCost || 0), 0).toFixed(2),
+      );
+      const revAccShrtAmt = Number(
+        tracker.accessories.reduce((s, a) => s + Number(a.qtyShortage) * Number(a.unitCost || 0), 0).toFixed(2),
+      );
+
+      const totalRevIssue = Number((revFabricIssueAmt + revAccIssueAmt).toFixed(2));
+      const totalRevRet = Number((revFabricRetAmt + revAccRetAmt).toFixed(2));
+      const totalRevShrt = Number((revFabricShrtAmt + revAccShrtAmt).toFixed(2));
+
+      if (totalRevIssue > 0 || totalRevRet > 0 || totalRevShrt > 0) {
+        const [wipAccId, fabricAccId, accessoriesAccId, shortageAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          revFabricIssueAmt > 0 || revFabricRetAmt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FABRIC_ASSET)
+            : Promise.resolve(null),
+          revAccIssueAmt > 0 || revAccRetAmt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.ACCESSORIES_ASSET)
+            : Promise.resolve(null),
+          totalRevShrt > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.INVENTORY_SHORTAGE)
+            : Promise.resolve(null),
+        ]);
+
+        const revLines: Array<{ accountId: string | null; debit: number; credit: number; narration: string }> = [];
+        if (revFabricIssueAmt > 0) {
+          revLines.push(
+            { accountId: fabricAccId, debit: revFabricIssueAmt, credit: 0, narration: `Revert Fabric Issue (${tracker.trackerNumber})` },
+            { accountId: wipAccId, debit: 0, credit: revFabricIssueAmt, narration: `Revert WIP Fabric Issue (${tracker.trackerNumber})` },
+          );
+        }
+        if (revAccIssueAmt > 0) {
+          revLines.push(
+            { accountId: accessoriesAccId, debit: revAccIssueAmt, credit: 0, narration: `Revert Accessories Issue (${tracker.trackerNumber})` },
+            { accountId: wipAccId, debit: 0, credit: revAccIssueAmt, narration: `Revert WIP Accessories Issue (${tracker.trackerNumber})` },
+          );
+        }
+        if (revFabricRetAmt > 0) {
+          revLines.push(
+            { accountId: wipAccId, debit: revFabricRetAmt, credit: 0, narration: `Revert Fabric Return (${tracker.trackerNumber})` },
+            { accountId: fabricAccId, debit: 0, credit: revFabricRetAmt, narration: `Revert Fabric Return (${tracker.trackerNumber})` },
+          );
+        }
+        if (revAccRetAmt > 0) {
+          revLines.push(
+            { accountId: wipAccId, debit: revAccRetAmt, credit: 0, narration: `Revert Accessories Return (${tracker.trackerNumber})` },
+            { accountId: accessoriesAccId, debit: 0, credit: revAccRetAmt, narration: `Revert Accessories Return (${tracker.trackerNumber})` },
+          );
+        }
+        if (totalRevShrt > 0) {
+          revLines.push(
+            { accountId: wipAccId, debit: totalRevShrt, credit: 0, narration: `Revert Shortage (${tracker.trackerNumber})` },
+            { accountId: shortageAccId, debit: 0, credit: totalRevShrt, narration: `Revert Shortage (${tracker.trackerNumber})` },
+          );
+        }
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: new Date(),
+          description: `Fabric Tracker Deleted / Reversed (${tracker.trackerNumber})`,
+          refBillNo: tracker.trackerNumber,
+          lines: revLines,
+        });
       }
 
       // 4. Delete the tracker

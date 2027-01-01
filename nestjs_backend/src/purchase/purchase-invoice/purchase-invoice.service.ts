@@ -7,6 +7,7 @@ import { FinanceAccountConfigService } from '../../finance/finance-account-confi
 import { AccountRoleKey } from '../../finance/finance-account-config/dto/finance-account-config.dto';
 import { MovementType, Prisma } from '@prisma/client';
 import { generateNextJvNumber, generateNextFolioNumber } from '../../common/utils/voucher-number.util';
+import { resolveManufacturingAccount } from '../../common/utils/production-accounting.util';
 
 import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
 import { runInBackground } from '../../common/utils/run-in-background.util';
@@ -1157,8 +1158,38 @@ export class PurchaseInvoiceService {
     if (totalAmount <= 0) return [];
 
     const purchaseTypeNorm = ((invoice as any).purchaseType || '').trim().toUpperCase();
+    const invoiceTypeNorm = ((invoice as any).invoiceType || '').trim().toUpperCase();
     const isHeaderFabric = purchaseTypeNorm === 'FABRIC PURCHASED';
     const isHeaderAccessories = purchaseTypeNorm === 'ACCESSORIES PURCHASED';
+
+    // CMT & B-Grade Refresh Production Invoices clear the accrued balance in WIP Vendor Stock
+    // (ProductionBatch / B-Grade Refresh already capitalized the labor into Finished Goods / B-Grade Stock)
+    if (
+      invoiceTypeNorm === 'PRODUCTION_CMT' ||
+      purchaseTypeNorm === 'CMT_STITCHING' ||
+      invoiceTypeNorm === 'PRODUCTION_REFRESH' ||
+      purchaseTypeNorm === 'REFRESH_CMT'
+    ) {
+      const wipAccountId = await resolveManufacturingAccount(
+        tx,
+        this.financeConfig,
+        AccountRoleKey.WIP_VENDOR_STOCK,
+      );
+      if (wipAccountId) {
+        const isRefresh =
+          invoiceTypeNorm === 'PRODUCTION_REFRESH' || purchaseTypeNorm === 'REFRESH_CMT';
+        return [
+          {
+            accountId: wipAccountId,
+            tagAccountId: null,
+            amount: totalAmount,
+            label: isRefresh
+              ? 'WIP Vendor Stock (Refresh CMT Clearing)'
+              : 'WIP Vendor Stock (CMT Clearing)',
+          },
+        ];
+      }
+    }
 
     const fabricAssetId =
       (await this.financeConfig.resolveAccountOptional(AccountRoleKey.FABRIC_ASSET, tx)) ||
