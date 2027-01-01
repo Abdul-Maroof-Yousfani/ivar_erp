@@ -1122,12 +1122,20 @@ export class AttendanceService {
       );
       date.setUTCHours(0, 0, 0, 0); // Normalize to start of day in UTC
 
-      const checkIn = body.checkIn ? new Date(body.checkIn) : null;
-      const rawCheckOut = body.checkOut ? new Date(body.checkOut) : null;
+      const timeZone = this.getAppTimezone();
+      const parsedCheckIn = body.checkIn
+        ? parseAttendanceTimeOrDateTime(body.checkIn, date, timeZone)
+        : null;
+      const parsedCheckOut = body.checkOut
+        ? parseAttendanceTimeOrDateTime(body.checkOut, date, timeZone)
+        : null;
+      const checkIn = parsedCheckIn?.date ?? (body.checkIn ? new Date(body.checkIn) : null);
+      const rawCheckOut =
+        parsedCheckOut?.date ?? (body.checkOut ? new Date(body.checkOut) : null);
       const checkOut = resolvePostMidnightCheckOut(
         checkIn,
         rawCheckOut,
-        this.getAppTimezone(),
+        timeZone,
       );
 
       // Check if attendance already exists
@@ -1447,13 +1455,16 @@ export class AttendanceService {
           }
         }
 
+        const timeZone = this.getAppTimezone();
         const checkInDateTime =
           body.checkIn && !isSpecialDay
-            ? new Date(`${dateStr}T${body.checkIn}`)
+            ? (parseAttendanceTimeOrDateTime(body.checkIn, currentDate, timeZone)
+                ?.date ?? new Date(`${dateStr}T${body.checkIn}`))
             : null;
         const checkOutDateTime =
           body.checkOut && !isSpecialDay
-            ? new Date(`${dateStr}T${body.checkOut}`)
+            ? (parseAttendanceTimeOrDateTime(body.checkOut, currentDate, timeZone)
+                ?.date ?? new Date(`${dateStr}T${body.checkOut}`))
             : null;
 
         try {
@@ -2272,10 +2283,18 @@ export class AttendanceService {
       }
 
       const updateData: any = {};
+      const timeZone = this.getAppTimezone();
+      const existingDate = new Date(existing.date);
       if (body.checkIn !== undefined)
-        updateData.checkIn = body.checkIn ? new Date(body.checkIn) : null;
+        updateData.checkIn = body.checkIn
+          ? (parseAttendanceTimeOrDateTime(body.checkIn, existingDate, timeZone)
+              ?.date ?? new Date(body.checkIn))
+          : null;
       if (body.checkOut !== undefined)
-        updateData.checkOut = body.checkOut ? new Date(body.checkOut) : null;
+        updateData.checkOut = body.checkOut
+          ? (parseAttendanceTimeOrDateTime(body.checkOut, existingDate, timeZone)
+              ?.date ?? new Date(body.checkOut))
+          : null;
       if (body.status !== undefined) updateData.status = body.status;
       if (body.isRemote !== undefined) updateData.isRemote = body.isRemote;
       if (body.location !== undefined)
