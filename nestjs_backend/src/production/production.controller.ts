@@ -70,6 +70,26 @@ export class ProductionController {
     return this.productionService.getBGradeInventory();
   }
 
+  @Get('b-grade-ledger')
+  @ApiOperation({ summary: 'Get chronological B-Grade stock & valuation ledger' })
+  getBGradeLedger(
+    @Query('itemId') itemId?: string,
+    @Query('supplierId') supplierId?: string,
+    @Query('warehouseId') warehouseId?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('search') search?: string,
+  ) {
+    return this.productionService.getBGradeLedger({
+      itemId,
+      supplierId,
+      warehouseId,
+      from,
+      to,
+      search,
+    });
+  }
+
   @Get('dashboard-stats')
   @ApiOperation({ summary: 'Get high-level production summary KPIs' })
   getDashboardStats() {

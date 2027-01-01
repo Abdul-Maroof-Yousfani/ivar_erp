@@ -6,6 +6,13 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { StockLedgerService } from '../warehouse/stock-ledger/stock-ledger.service';
 import { PurchaseInvoiceService } from '../purchase/purchase-invoice/purchase-invoice.service';
+import { AccountingService } from '../finance/accounting/accounting.service';
+import { FinanceAccountConfigService } from '../finance/finance-account-config/finance-account-config.service';
+import { AccountRoleKey } from '../finance/finance-account-config/dto/finance-account-config.dto';
+import {
+  postManufacturingJv,
+  resolveManufacturingAccount,
+} from '../common/utils/production-accounting.util';
 import { CalculateCostingDto } from './dto/calculate-costing.dto';
 import { CreateProductionBatchDto } from './dto/create-production-batch.dto';
 import { RefreshBGradeDto } from './dto/refresh-b-grade.dto';
@@ -24,6 +31,8 @@ export class ProductionService {
     private readonly prisma: PrismaService,
     private readonly stockLedgerService: StockLedgerService,
     private readonly purchaseInvoiceService: PurchaseInvoiceService,
+    private readonly accounting: AccountingService,
+    private readonly financeConfig: FinanceAccountConfigService,
   ) { }
 
   /**
@@ -630,40 +639,48 @@ export class ProductionService {
       }
 
       // 9. Stock Ledger Movements
-      // 9a. OUTBOUND fabric from Vendor Warehouse
-      await this.stockLedgerService.createEntry(
-        {
+      // 9a. OUTBOUND fabric from Vendor Warehouse (ONLY for direct production;
+      // tracker-linked batches already deducted fabric from warehouse on FABRIC_ISSUE)
+      if (!dto.trackerId) {
+        await this.stockLedgerService.createEntry(
+          {
+            itemId: dto.fabricItemId,
+            warehouseId: dto.fabricWarehouseId,
+            supplierId: dto.supplierId,
+            qty: -effectiveFabricUsed,
+            movementType: MovementType.OUTBOUND,
+            referenceType: 'PRODUCTION_FABRIC_CONSUMPTION',
+            referenceId: batch.id,
+            rate: dto.fabricRate,
+            allowNegativeStock: true,
+            notes: `Production Batch #${batchNumber} fabric consumed`,
+          },
+          tx as any,
+          ctx,
+        );
+
+        await this.syncInventoryItem(tx, {
           itemId: dto.fabricItemId,
           warehouseId: dto.fabricWarehouseId,
           qty: -effectiveFabricUsed,
-          movementType: MovementType.OUTBOUND,
-          referenceType: 'PRODUCTION_FABRIC_CONSUMPTION',
-          referenceId: batch.id,
-          rate: dto.fabricRate,
-          allowNegativeStock: true,
-        },
-        tx as any,
-        ctx,
-      );
+        });
+      }
 
-      await this.syncInventoryItem(tx, {
-        itemId: dto.fabricItemId,
-        warehouseId: dto.fabricWarehouseId,
-        qty: -effectiveFabricUsed,
-      });
-
-      // 9a-bis. OUTBOUND consumed accessories from warehouse
+      // 9a-bis. OUTBOUND consumed accessories from warehouse (skip if already issued via tracker)
       for (const acc of accessoryRowsToCreate) {
+        if (acc.trackerAccessoryId) continue;
         await this.stockLedgerService.createEntry(
           {
             itemId: acc.itemId,
             warehouseId: acc.warehouseId,
+            supplierId: dto.supplierId,
             qty: -acc.qtyUsed,
             movementType: MovementType.OUTBOUND,
             referenceType: 'PRODUCTION_ACCESSORY_CONSUMPTION',
             referenceId: batch.id,
             rate: acc.unitRate,
             allowNegativeStock: true,
+            notes: `Production Batch #${batchNumber} accessory consumed`,
           },
           tx as any,
           ctx,
@@ -683,12 +700,14 @@ export class ProductionService {
             {
               itemId: it.articleItemId,
               warehouseId: dto.aGradeWarehouseId,
+              supplierId: dto.supplierId,
               qty: it.qtyAGrade,
               movementType: MovementType.INBOUND,
               referenceType: 'PRODUCTION_A_GRADE',
               referenceId: batch.id,
               rate: it.aFinalUnitCost,
               allowNegativeStock: true,
+              notes: `A-Grade received from Production Batch #${batchNumber}`,
             },
             tx as any,
             ctx,
@@ -706,12 +725,14 @@ export class ProductionService {
             {
               itemId: it.articleItemId,
               warehouseId: dto.bGradeWarehouseId,
+              supplierId: dto.supplierId,
               qty: it.qtyBGrade,
               movementType: MovementType.INBOUND,
               referenceType: 'PRODUCTION_B_GRADE',
               referenceId: batch.id,
               rate: it.bUnitValue,
               allowNegativeStock: true,
+              notes: `B-Grade received from Production Batch #${batchNumber}`,
             },
             tx as any,
             ctx,
@@ -772,6 +793,147 @@ export class ProductionService {
           },
         },
       });
+
+      // 10b. Post WIP Production Completion Journal Voucher
+      // Dr Finished Goods (A-Grade) + Dr B-Grade Stock
+      // Cr WIP Vendor Stock (tracker-issued fabric/accessories + accrued CMT)
+      // Cr Fabric / Accessories Asset (only for direct non-tracker consumption)
+      const productionDate = dto.productionDate
+        ? new Date(dto.productionDate)
+        : new Date();
+      const fabricCostTotal = Number(
+        (effectiveFabricUsed * (Number(dto.fabricRate) || 0)).toFixed(2),
+      );
+      const trackerAccCostTotal = Number(
+        accessoryRowsToCreate
+          .filter((a) => a.trackerAccessoryId)
+          .reduce((s, a) => s + a.totalCost, 0)
+          .toFixed(2),
+      );
+      const directAccCostTotal = Number(
+        accessoryRowsToCreate
+          .filter((a) => !a.trackerAccessoryId)
+          .reduce((s, a) => s + a.totalCost, 0)
+          .toFixed(2),
+      );
+      const cmtCostTotal = Number((cmtTotal || 0).toFixed(2));
+      const wipCreditTotal = Number(
+        (
+          (dto.trackerId ? fabricCostTotal : 0) +
+          trackerAccCostTotal +
+          cmtCostTotal
+        ).toFixed(2),
+      );
+      const directFabricCreditTotal = dto.trackerId ? 0 : fabricCostTotal;
+      const totalInputCredit = Number(
+        (wipCreditTotal + directFabricCreditTotal + directAccCostTotal).toFixed(2),
+      );
+
+      if (totalInputCredit > 0) {
+        const rawBTotal = Number((costing.raw.bTotalValue || 0).toFixed(2));
+        const bDebitAmount =
+          costing.qtyAGrade > 0
+            ? Math.min(rawBTotal, totalInputCredit)
+            : totalInputCredit;
+        const aDebitAmount =
+          costing.qtyAGrade > 0
+            ? Number((totalInputCredit - bDebitAmount).toFixed(2))
+            : 0;
+
+        const [fgAccId, bStockAccId, wipAccId, fabricAccId, accessoriesAccId] =
+          await Promise.all([
+            aDebitAmount > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.FINISHED_GOODS_ASSET,
+                )
+              : Promise.resolve(null),
+            bDebitAmount > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.B_GRADE_STOCK_ASSET,
+                )
+              : Promise.resolve(null),
+            wipCreditTotal > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.WIP_VENDOR_STOCK,
+                )
+              : Promise.resolve(null),
+            directFabricCreditTotal > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.FABRIC_ASSET,
+                )
+              : Promise.resolve(null),
+            directAccCostTotal > 0
+              ? resolveManufacturingAccount(
+                  tx,
+                  this.financeConfig,
+                  AccountRoleKey.ACCESSORIES_ASSET,
+                )
+              : Promise.resolve(null),
+          ]);
+
+        const prodGlLines: Array<{
+          accountId: string | null;
+          debit: number;
+          credit: number;
+          narration: string;
+        }> = [];
+
+        if (aDebitAmount > 0) {
+          prodGlLines.push({
+            accountId: fgAccId,
+            debit: aDebitAmount,
+            credit: 0,
+            narration: `A-Grade Finished Goods Received: ${costing.qtyAGrade} pcs (Batch #${batchNumber})`,
+          });
+        }
+        if (bDebitAmount > 0) {
+          prodGlLines.push({
+            accountId: bStockAccId,
+            debit: bDebitAmount,
+            credit: 0,
+            narration: `B-Grade Stock Received: ${costing.qtyBGrade} pcs (Batch #${batchNumber})`,
+          });
+        }
+        if (wipCreditTotal > 0) {
+          prodGlLines.push({
+            accountId: wipAccId,
+            debit: 0,
+            credit: wipCreditTotal,
+            narration: `WIP Consumed + Accrued CMT (${batchNumber}${tracker ? ` / ${tracker.trackerNumber}` : ''})`,
+          });
+        }
+        if (directFabricCreditTotal > 0) {
+          prodGlLines.push({
+            accountId: fabricAccId,
+            debit: 0,
+            credit: directFabricCreditTotal,
+            narration: `Fabric Consumed Direct: ${effectiveFabricUsed} ${fabricItem.uom || ''} (Batch #${batchNumber})`,
+          });
+        }
+        if (directAccCostTotal > 0) {
+          prodGlLines.push({
+            accountId: accessoriesAccId,
+            debit: 0,
+            credit: directAccCostTotal,
+            narration: `Accessories Consumed Direct (Batch #${batchNumber})`,
+          });
+        }
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: productionDate,
+          description: `Production Batch Completed: ${batchNumber}${tracker ? ` (${tracker.trackerNumber})` : ''} — ${costing.qtyAGrade}A / ${costing.qtyBGrade}B`,
+          refBillNo: batchNumber,
+          lines: prodGlLines,
+        });
+      }
 
       // Link invoice to production batch
       const updatedBatch = await tx.productionBatch.update({
@@ -901,12 +1063,14 @@ export class ProductionService {
         {
           itemId: effectiveItemId,
           warehouseId: batch.bGradeWarehouseId,
+          supplierId: batch.supplierId,
           qty: -qtyToRefresh,
           movementType: MovementType.OUTBOUND,
           referenceType: 'B_GRADE_REFRESH_OUT',
           referenceId: batch.id,
           rate: effectiveBUnitValue,
           allowNegativeStock: true,
+          notes: `B-Grade direct refresh out (Batch #${batch.batchNumber})`,
         },
         tx as any,
         ctx,
@@ -923,12 +1087,14 @@ export class ProductionService {
         {
           itemId: effectiveItemId,
           warehouseId: batch.aGradeWarehouseId,
+          supplierId: batch.supplierId,
           qty: qtyToRefresh,
           movementType: MovementType.INBOUND,
           referenceType: 'B_GRADE_REFRESH_IN',
           referenceId: batch.id,
           rate: effectiveAFinalCost,
           allowNegativeStock: true,
+          notes: `Refreshed into A-Grade (Batch #${batch.batchNumber})`,
         },
         tx as any,
         ctx,
@@ -1014,6 +1180,57 @@ export class ProductionService {
             : dto.notes,
         },
       });
+
+      // 6. Post WIP Journal Voucher (at book value: bUnitValue + rework cost)
+      const bBookValue = Number((qtyToRefresh * effectiveBUnitValue).toFixed(2));
+      const reworkCost = Number((refreshTotalAmount || 0).toFixed(2));
+      const fgDebit = Number((bBookValue + reworkCost).toFixed(2));
+
+      if (fgDebit > 0) {
+        const [fgAccId, bStockAccId, wipAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FINISHED_GOODS_ASSET),
+          bBookValue > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET)
+            : Promise.resolve(null),
+          reworkCost > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK)
+            : Promise.resolve(null),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: new Date(),
+          description: `B-Grade Refreshed to A-Grade: ${qtyToRefresh} pcs (Batch #${batch.batchNumber})`,
+          refBillNo: batch.batchNumber,
+          lines: [
+            {
+              accountId: fgAccId,
+              debit: fgDebit,
+              credit: 0,
+              narration: `Refreshed A-Grade Stock: ${qtyToRefresh} pcs (Batch #${batch.batchNumber})`,
+            },
+            ...(bBookValue > 0
+              ? [
+                  {
+                    accountId: bStockAccId,
+                    debit: 0,
+                    credit: bBookValue,
+                    narration: `B-Grade Stock Moved to A-Grade (Batch #${batch.batchNumber})`,
+                  },
+                ]
+              : []),
+            ...(reworkCost > 0
+              ? [
+                  {
+                    accountId: wipAccId,
+                    debit: 0,
+                    credit: reworkCost,
+                    narration: `Accrued Refresh CMT (Batch #${batch.batchNumber})`,
+                  },
+                ]
+              : []),
+          ],
+        });
+      }
 
       return {
         success: true,
@@ -1409,17 +1626,23 @@ export class ProductionService {
       });
 
       // Deduct from B-grade warehouse immediately (stock leaves warehouse on send)
+      let totalBSentValue = 0;
       for (const item of dto.items) {
+        const bVal = Number(item.bUnitValue || 0);
+        totalBSentValue += Number(item.qtySent || 0) * bVal;
+
         await this.stockLedgerService.createEntry(
           {
             itemId: item.itemId,
             warehouseId: dto.bGradeWarehouseId,
+            supplierId: dto.supplierId,
             qty: -Number(item.qtySent),
             movementType: MovementType.OUTBOUND,
             referenceType: 'B_GRADE_REFRESH_SEND',
             referenceId: order.id,
-            rate: Number(item.bUnitValue),
+            rate: bVal,
             allowNegativeStock: true,
+            notes: `Dispatched B-Grade for refresh (${orderNumber})`,
           },
           tx as any,
           ctx,
@@ -1429,6 +1652,34 @@ export class ProductionService {
           itemId: item.itemId,
           warehouseId: dto.bGradeWarehouseId,
           qty: -Number(item.qtySent),
+        });
+      }
+
+      const sendTotal = Number(totalBSentValue.toFixed(2));
+      if (sendTotal > 0) {
+        const [wipAccId, bStockAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: dto.sentDate ? new Date(dto.sentDate) : new Date(),
+          description: `B-Grade Dispatched for Refresh: ${orderNumber} - ${order.supplier?.name || 'Vendor'}`,
+          refBillNo: orderNumber,
+          lines: [
+            {
+              accountId: wipAccId,
+              debit: sendTotal,
+              credit: 0,
+              narration: `B-Grade Sent to Vendor WIP (${orderNumber})`,
+            },
+            {
+              accountId: bStockAccId,
+              debit: 0,
+              credit: sendTotal,
+              narration: `B-Grade Stock Dispatched for Refresh (${orderNumber})`,
+            },
+          ],
         });
       }
 
@@ -1613,12 +1864,14 @@ export class ProductionService {
             {
               itemId: ri.itemId,
               warehouseId: dto.aGradeWarehouseId,
+              supplierId: order.supplierId,
               qty: qRecv,
               movementType: MovementType.INBOUND,
               referenceType: 'B_GRADE_REFRESH_RECEIVE',
               referenceId: receiving.id,
               rate: freshACost,
               allowNegativeStock: true,
+              notes: `Refreshed A-Grade received (${receivingNumber} / ${order.orderNumber})`,
             },
             tx as any,
             ctx,
@@ -1637,12 +1890,14 @@ export class ProductionService {
             {
               itemId: ri.itemId,
               warehouseId: order.bGradeWarehouseId,
+              supplierId: order.supplierId,
               qty: qBRet,
               movementType: MovementType.INBOUND,
               referenceType: 'B_GRADE_REFRESH_RETURN',
               referenceId: receiving.id,
               rate: bUnitVal,
               allowNegativeStock: true,
+              notes: `Returned B-Grade back to B-Stock (${receivingNumber} / ${order.orderNumber})`,
             },
             tx as any,
             ctx,
@@ -1678,6 +1933,71 @@ export class ProductionService {
         where: { id: dto.orderId },
         data: { status: newStatus },
       });
+
+      // Post WIP Receiving JV at book value (bUnitValue + rework cost) so B-grade loss is not double-counted
+      let freshBookValue = 0;
+      let returnedBBookValue = 0;
+      let wipBookCredit = 0;
+      for (const ri of dto.items) {
+        const qRecv = Number(ri.qtyReceived) || 0;
+        const qBRet = Number(ri.qtyReturnedBGrade) || 0;
+        if (qRecv <= 0 && qBRet <= 0) continue;
+        const orderItem = order.items.find((oi) => oi.id === ri.orderItemId)!;
+        const bBookUnit = Number(orderItem.bUnitValue || 0);
+        freshBookValue += qRecv * (bBookUnit + refreshCostPerPc);
+        returnedBBookValue += qBRet * (bBookUnit + bRefreshRatePerPc);
+        wipBookCredit += (qRecv + qBRet) * bBookUnit;
+      }
+
+      const fgDebit = Number(freshBookValue.toFixed(2));
+      const bDebit = Number(returnedBBookValue.toFixed(2));
+      const wipCredit = Number((wipBookCredit + (totalRefreshCost || 0)).toFixed(2));
+
+      if (wipCredit > 0 && (fgDebit > 0 || bDebit > 0)) {
+        const [fgAccId, bStockAccId, wipAccId] = await Promise.all([
+          fgDebit > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.FINISHED_GOODS_ASSET)
+            : Promise.resolve(null),
+          bDebit > 0
+            ? resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET)
+            : Promise.resolve(null),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: dto.receivedDate ? new Date(dto.receivedDate) : new Date(),
+          description: `B-Grade Refresh Received: ${receivingNumber} (${order.orderNumber}) — ${totalQtyFresh}A / ${totalQtyReturnedBGrade}B`,
+          refBillNo: receivingNumber,
+          lines: [
+            ...(fgDebit > 0
+              ? [
+                  {
+                    accountId: fgAccId,
+                    debit: fgDebit,
+                    credit: 0,
+                    narration: `Refreshed A-Grade Received: ${totalQtyFresh} pcs (${receivingNumber} / ${order.orderNumber})`,
+                  },
+                ]
+              : []),
+            ...(bDebit > 0
+              ? [
+                  {
+                    accountId: bStockAccId,
+                    debit: bDebit,
+                    credit: 0,
+                    narration: `Returned B-Grade Stock: ${totalQtyReturnedBGrade} pcs (${receivingNumber} / ${order.orderNumber})`,
+                  },
+                ]
+              : []),
+            {
+              accountId: wipAccId,
+              debit: 0,
+              credit: wipCredit,
+              narration: `WIP Settled + Accrued Refresh CMT (${receivingNumber} / ${order.orderNumber})`,
+            },
+          ],
+        });
+      }
 
       return { success: true, receiving, orderStatus: newStatus };
     });
@@ -1746,17 +2066,23 @@ export class ProductionService {
       }
 
       // Reverse stock deductions
+      let totalBCancelValue = 0;
       for (const item of order.items) {
+        const bVal = Number(item.bUnitValue || 0);
+        totalBCancelValue += Number(item.qtySent || 0) * bVal;
+
         await this.stockLedgerService.createEntry(
           {
             itemId: item.itemId,
             warehouseId: order.bGradeWarehouseId,
+            supplierId: order.supplierId,
             qty: Number(item.qtySent),
             movementType: MovementType.INBOUND,
             referenceType: 'B_GRADE_REFRESH_CANCEL',
             referenceId: order.id,
-            rate: Number(item.bUnitValue),
+            rate: bVal,
             allowNegativeStock: true,
+            notes: `Cancelled B-Grade Refresh Order ${order.orderNumber}`,
           },
           tx as any,
           ctx,
@@ -1769,10 +2095,228 @@ export class ProductionService {
         });
       }
 
+      const cancelTotal = Number(totalBCancelValue.toFixed(2));
+      if (cancelTotal > 0) {
+        const [wipAccId, bStockAccId] = await Promise.all([
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.WIP_VENDOR_STOCK),
+          resolveManufacturingAccount(tx, this.financeConfig, AccountRoleKey.B_GRADE_STOCK_ASSET),
+        ]);
+
+        await postManufacturingJv(tx, this.accounting, {
+          date: new Date(),
+          description: `B-Grade Refresh Order Cancelled: ${order.orderNumber}`,
+          refBillNo: order.orderNumber,
+          lines: [
+            {
+              accountId: bStockAccId,
+              debit: cancelTotal,
+              credit: 0,
+              narration: `B-Grade Stock Restored on Cancel (${order.orderNumber})`,
+            },
+            {
+              accountId: wipAccId,
+              debit: 0,
+              credit: cancelTotal,
+              narration: `WIP Reversed on Cancel (${order.orderNumber})`,
+            },
+          ],
+        });
+      }
+
       return tx.bGradeRefreshOrder.update({
         where: { id },
         data: { status: 'CANCELLED' },
       });
     });
+  }
+
+  /**
+   * Dedicated B-Grade Stock Ledger (Chronological IN/OUT movements + Running Qty & Valuation)
+   */
+  async getBGradeLedger(options?: {
+    itemId?: string;
+    supplierId?: string;
+    warehouseId?: string;
+    from?: string;
+    to?: string;
+    search?: string;
+  }) {
+    const { itemId, supplierId, warehouseId, from, to, search } = options || {};
+
+    const bGradeRefTypes = [
+      'PRODUCTION_B_GRADE',
+      'B_GRADE_REFRESH_OUT',
+      'B_GRADE_REFRESH_SEND',
+      'B_GRADE_REFRESH_RETURN',
+      'B_GRADE_REFRESH_CANCEL',
+    ];
+
+    const where: any = {
+      referenceType: { in: bGradeRefTypes },
+      ...(itemId && { itemId }),
+      ...(supplierId && { supplierId }),
+      ...(warehouseId && { warehouseId }),
+    };
+
+    if (from || to) {
+      where.createdAt = {
+        ...(from && { gte: new Date(from) }),
+        ...(to && { lte: new Date(new Date(to).setHours(23, 59, 59, 999)) }),
+      };
+    }
+
+    if (search) {
+      const s = search.trim();
+      where.OR = [
+        { item: { sku: { contains: s, mode: 'insensitive' } } },
+        { item: { description: { contains: s, mode: 'insensitive' } } },
+        { supplier: { name: { contains: s, mode: 'insensitive' } } },
+        { warehouse: { name: { contains: s, mode: 'insensitive' } } },
+        { referenceType: { contains: s, mode: 'insensitive' } },
+      ];
+    }
+
+    const rows = await this.prisma.stockLedger.findMany({
+      where,
+      orderBy: { createdAt: 'asc' },
+      take: 1000,
+      select: {
+        id: true,
+        itemId: true,
+        warehouseId: true,
+        supplierId: true,
+        qty: true,
+        rate: true,
+        unitCost: true,
+        movementType: true,
+        referenceType: true,
+        referenceId: true,
+        notes: true,
+        createdAt: true,
+        supplier: { select: { id: true, code: true, name: true } },
+        warehouse: { select: { id: true, code: true, name: true } },
+        item: {
+          select: {
+            id: true,
+            itemId: true,
+            sku: true,
+            description: true,
+            uom: true,
+            size: { select: { name: true } },
+          },
+        },
+      },
+    });
+
+    const batchIds = new Set<string>();
+    const orderIds = new Set<string>();
+    const recvIds = new Set<string>();
+    for (const r of rows) {
+      if (!r.referenceId) continue;
+      if (['PRODUCTION_B_GRADE', 'B_GRADE_REFRESH_OUT'].includes(r.referenceType)) {
+        batchIds.add(r.referenceId);
+      } else if (['B_GRADE_REFRESH_SEND', 'B_GRADE_REFRESH_CANCEL'].includes(r.referenceType)) {
+        orderIds.add(r.referenceId);
+      } else if (r.referenceType === 'B_GRADE_REFRESH_RETURN') {
+        recvIds.add(r.referenceId);
+      }
+    }
+
+    const [batches, orders, receivings] = await Promise.all([
+      batchIds.size
+        ? this.prisma.productionBatch.findMany({
+            where: { id: { in: [...batchIds] } },
+            select: { id: true, batchNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      orderIds.size
+        ? this.prisma.bGradeRefreshOrder.findMany({
+            where: { id: { in: [...orderIds] } },
+            select: { id: true, orderNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+      recvIds.size
+        ? this.prisma.bGradeRefreshReceiving.findMany({
+            where: { id: { in: [...recvIds] } },
+            select: { id: true, receivingNumber: true, supplier: { select: { id: true, code: true, name: true } } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const refMap = new Map<string, string>();
+    const supMap = new Map<string, { id: string; code: string; name: string }>();
+    for (const b of batches) {
+      refMap.set(b.id, b.batchNumber);
+      if (b.supplier) supMap.set(b.id, b.supplier);
+    }
+    for (const o of orders) {
+      refMap.set(o.id, o.orderNumber);
+      if (o.supplier) supMap.set(o.id, o.supplier);
+    }
+    for (const rc of receivings) {
+      refMap.set(rc.id, rc.receivingNumber);
+      if (rc.supplier) supMap.set(rc.id, rc.supplier);
+    }
+
+    let runningQty = 0;
+    let runningValuation = 0;
+    let totalInQty = 0;
+    let totalOutQty = 0;
+    let totalInVal = 0;
+    let totalOutVal = 0;
+
+    const entries = rows.map((r) => {
+      const q = Number(r.qty || 0);
+      const unitVal = Number(r.rate ?? r.unitCost ?? 0);
+      const absQ = Math.abs(q);
+      const amt = Number((absQ * unitVal).toFixed(2));
+      const qtyIn = q > 0 ? q : 0;
+      const qtyOut = q < 0 ? absQ : 0;
+      const inVal = q > 0 ? amt : 0;
+      const outVal = q < 0 ? amt : 0;
+
+      runningQty += q;
+      runningValuation += q > 0 ? amt : -amt;
+      totalInQty += qtyIn;
+      totalOutQty += qtyOut;
+      totalInVal += inVal;
+      totalOutVal += outVal;
+
+      return {
+        id: r.id,
+        createdAt: r.createdAt,
+        itemId: r.itemId,
+        sku: r.item?.sku || '',
+        description: r.item?.description || '',
+        sizeName: r.item?.size?.name || null,
+        uom: r.item?.uom || 'pcs',
+        warehouseName: r.warehouse?.name || '',
+        supplier: r.supplier || (r.referenceId ? supMap.get(r.referenceId) ?? null : null),
+        movementType: r.movementType,
+        referenceType: r.referenceType,
+        referenceId: r.referenceId,
+        referenceNumber: r.referenceId ? refMap.get(r.referenceId) || r.referenceId : '-',
+        notes: r.notes || null,
+        qtyIn,
+        qtyOut,
+        unitValue: unitVal,
+        inValue: inVal,
+        outValue: outVal,
+        runningQty: Number(runningQty.toFixed(4)),
+        runningValuation: Number(runningValuation.toFixed(2)),
+      };
+    });
+
+    return {
+      entries: entries.reverse(),
+      summary: {
+        totalInQty: Number(totalInQty.toFixed(4)),
+        totalOutQty: Number(totalOutQty.toFixed(4)),
+        closingQty: Number(runningQty.toFixed(4)),
+        totalInValuation: Number(totalInVal.toFixed(2)),
+        totalOutValuation: Number(totalOutVal.toFixed(2)),
+        closingValuation: Number(runningValuation.toFixed(2)),
+      },
+    };
   }
 }

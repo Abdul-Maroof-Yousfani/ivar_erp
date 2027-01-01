@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
+import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,6 +28,7 @@ import {
   Truck,
   RotateCcw,
   Eye,
+  Layers,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { bGradeRefreshApi, BGradeRefreshOrder } from '@/lib/api';
@@ -213,9 +215,9 @@ export default function BGradeRefreshPage() {
   return (
     <div className="flex-1 space-y-6 p-6 max-w-[1600px] mx-auto">
       {/* ── Page Header ── */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
               B-Grade Refresh &amp; Alteration Management
             </h1>
@@ -231,19 +233,26 @@ export default function BGradeRefreshPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 w-full md:w-auto">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <Button
             onClick={loadOrders}
             variant="outline"
             size="icon"
+            className="h-9 w-9 shrink-0"
             title="Refresh"
             disabled={loading}
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </Button>
+          <Button asChild variant="outline" className="h-9 px-3.5 whitespace-nowrap font-medium">
+            <Link href="/erp/production/b-grade-ledger">
+              <Layers className="h-4 w-4 mr-1.5 text-amber-600" />
+              B-Grade Stock Ledger
+            </Link>
+          </Button>
           <Button
             onClick={() => setIsSendOpen(true)}
-            className="bg-primary hover:bg-primary/90 text-primary-foreground font-medium shadow-xs"
+            className="h-9 px-4 whitespace-nowrap bg-primary hover:bg-primary/90 text-primary-foreground font-medium shadow-xs"
           >
             <Plus className="h-4 w-4 mr-1.5" />
             New Refresh Order (Dispatch)

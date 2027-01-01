@@ -55,19 +55,18 @@ const loanRequestFormSchema = z.object({
     ),
   numberOfInstallments: z
     .string()
-    .optional()
+    .min(1, "Number of installments is required")
     .refine(
       (val) => {
-        if (!val) return true;
         const num = parseInt(val);
-        return !isNaN(num) && num > 0 && num <= 120;
+        return !isNaN(num) && num >= 1 && num <= 6;
       },
-      "Number of installments must be between 1 and 120"
+      "Number of installments must be between 1 and 6 months"
     ),
   reason: z
     .string()
     .min(1, "Reason is required")
-    .min(10, "Reason must be at least 10 characters")
+    .min(3, "Reason must be at least 3 characters")
     .max(1000, "Reason must not exceed 1000 characters"),
   additionalDetails: z
     .string()
@@ -289,7 +288,7 @@ export default function CreateLoanRequestPage() {
         amount: parseFloat(data.amount),
         requestedDate: data.requestedDate,
         repaymentStartMonthYear: data.repaymentStartMonthYear || undefined,
-        numberOfInstallments: data.numberOfInstallments ? parseInt(data.numberOfInstallments) : undefined,
+        numberOfInstallments: parseInt(data.numberOfInstallments, 10),
         reason: data.reason,
         additionalDetails: data.additionalDetails || undefined,
       });
@@ -328,10 +327,13 @@ export default function CreateLoanRequestPage() {
                 Create Loan Request
               </CardTitle>
               <CardDescription>
-                Fill in the details to create a loan request for one or more employees
+                Fill in the details to create a loan request for an employee
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
+              <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3 text-sm text-blue-900 dark:border-blue-900/50 dark:bg-blue-950/30 dark:text-blue-200">
+                <span className="font-semibold">Company Loan Policy:</span> Probation must be completed • Maximum loan amount is <span className="font-medium">2× employee salary</span> • Maximum repayment period is <span className="font-medium">6 months</span> • Only <span className="font-medium">one active loan</span> allowed at a time.
+              </div>
               {/* Department and Sub Department Row - Only visible to admins/authorized users */}
               {canCreateForOthers && (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -575,19 +577,21 @@ export default function CreateLoanRequestPage() {
                 name="numberOfInstallments"
                 render={({ field }) => (
                   <FormItem>
-                    <FormLabel>Number of Installments</FormLabel>
+                    <FormLabel>
+                      Number of Installments <span className="text-destructive">*</span>
+                    </FormLabel>
                     <FormControl>
                       <Input
                         type="number"
                         min="1"
-                        max="120"
-                        placeholder="e.g., 12"
+                        max="6"
+                        placeholder="e.g., 6"
                         disabled={form.formState.isSubmitting || submitting}
                         {...field}
                       />
                     </FormControl>
                     <FormDescription>
-                      Number of months for repayment (1-120, optional)
+                      Repayment tenure in months (1–6 months max)
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

@@ -304,6 +304,7 @@ export default function ItemCreatePage() {
     });
 
     const [loading, setLoading] = useState(true);
+    const [isSubmitting, setIsSubmitting] = useState(false);
     const [nextItemId, setNextItemId] = useState<string>("");
     const [createdItems, setCreatedItems] = useState<{
         barCode: string;
@@ -490,35 +491,52 @@ export default function ItemCreatePage() {
     };
 
     const onSubmit = async (data: ItemFormValues) => {
+        if (isSubmitting) return;
         if (watchItemType === "FINISHED" && !data.brandId) {
             form.setError("brandId", { type: "manual", message: "Brand is required" });
             return;
         }
+        setIsSubmitting(true);
         try {
             const sizes = data.sizeIds?.length ? data.sizeIds : [undefined];
             const colors = data.colorIds?.length ? data.colorIds : [undefined];
-            
-            const results = [];
-            const successfulItems = [];
+            const totalVariants = colors.length * sizes.length;
+
+            const results: Array<{
+                status: boolean;
+                message?: string;
+                label: string;
+            }> = [];
+            const successfulItems: {
+                barCode: string;
+                sku: string;
+                description: string;
+                unitPrice: number;
+                itemId: string;
+            }[] = [];
             let successCount = 0;
-            
+
             let variantIndex = 1;
             for (const colorId of colors) {
                 for (const sizeId of sizes) {
                     const color = masters.colors.find((c: any) => c.id === colorId);
                     const size = masters.sizes.find((s: any) => s.id === sizeId);
-                    
+                    const variantLabel = [
+                        size?.name || (sizeId ? sizeId : null),
+                        color?.name || (colorId ? colorId : null),
+                    ]
+                        .filter(Boolean)
+                        .join(" / ") || "Default";
+
                     const variantSku = data.sku; // SKU remains the same base SKU
 
-                    const totalVariants = colors.length * sizes.length;
-                    
                     // Append a numeric counter to the base barcode only if there are multiple variants
                     let variantBarCode = data.barCode;
                     if (variantBarCode && totalVariants > 1) {
                         variantBarCode = `${variantBarCode}${variantIndex.toString().padStart(2, '0')}`;
                     }
                     variantIndex++;
-                    
+
                     const itemData = {
                         ...data,
                         sku: variantSku,
@@ -528,9 +546,13 @@ export default function ItemCreatePage() {
                     };
                     delete (itemData as any).sizeIds;
                     delete (itemData as any).colorIds;
-                    
+
                     const result = await createItem(itemData);
-                    results.push(result);
+                    results.push({
+                        status: Boolean(result?.status),
+                        message: result?.message,
+                        label: variantLabel,
+                    });
                     if (result.status) {
                         successCount++;
                         successfulItems.push({
@@ -543,20 +565,57 @@ export default function ItemCreatePage() {
                     }
                 }
             }
-            
+
+            const failedResults = results.filter((r) => !r.status);
+            const formatFailureDetails = (failures: typeof failedResults) => {
+                const shown = failures.slice(0, 4);
+                const remaining = failures.length - shown.length;
+                return (
+                    <div className="mt-1 space-y-1 text-xs">
+                        {shown.map((f, idx) => (
+                            <div key={idx}>
+                                <span className="font-semibold">{f.label}:</span>{" "}
+                                {f.message || "Failed to create"}
+                            </div>
+                        ))}
+                        {remaining > 0 && (
+                            <div className="text-muted-foreground">
+                                ...and {remaining} more variant(s)
+                            </div>
+                        )}
+                    </div>
+                );
+            };
+
             if (successCount > 0) {
-                toast.success(`${successCount} Item variant(s) created successfully`);
+                toast.success(
+                    totalVariants > 1
+                        ? `${successCount} of ${totalVariants} item variant(s) created successfully`
+                        : "Item created successfully",
+                );
                 setCreatedItems(successfulItems);
+            } else if (totalVariants === 1) {
+                toast.error(failedResults[0]?.message || "Failed to create item", {
+                    duration: 7000,
+                });
             } else {
-                toast.error(results[0]?.message || "Failed to create item");
+                toast.error(`Could not create ${failedResults.length} variant(s)`, {
+                    description: formatFailureDetails(failedResults),
+                    duration: 9000,
+                });
             }
-            
-            if (successCount < results.length && successCount > 0) {
-                toast.error(`Failed to create ${results.length - successCount} variant(s)`);
+
+            if (failedResults.length > 0 && successCount > 0) {
+                toast.error(`Skipped ${failedResults.length} variant(s)`, {
+                    description: formatFailureDetails(failedResults),
+                    duration: 9000,
+                });
             }
         } catch (error) {
             console.error("Error creating item:", error);
             toast.error("An unexpected error occurred");
+        } finally {
+            setIsSubmitting(false);
         }
     };
 
@@ -1783,6 +1842,37 @@ export default function ItemCreatePage() {
                                                     <Label className="text-muted-foreground text-xs">Price</Label>
                                                     <div className="font-medium">{String(form.getValues("unitPrice") || 0)}</div>
                                                 </div>
+                                                {watchItemType === "FINISHED" && (
+                                                    <>
+                                                        <div className="border p-3 rounded-md bg-white">
+                                                            <Label className="text-muted-foreground text-xs">Selected Size(s)</Label>
+                                                            <div className="font-medium">
+                                                                {(form.getValues("sizeIds") || []).length > 0
+                                                                    ? (form.getValues("sizeIds") || [])
+                                                                        .map((sid: string) => masters.sizes.find((s: any) => s.id === sid)?.name || sid)
+                                                                        .join(", ")
+                                                                    : "None"}
+                                                            </div>
+                                                        </div>
+                                                        <div className="border p-3 rounded-md bg-white">
+                                                            <Label className="text-muted-foreground text-xs">Selected Color(s)</Label>
+                                                            <div className="font-medium">
+                                                                {(form.getValues("colorIds") || []).length > 0
+                                                                    ? (form.getValues("colorIds") || [])
+                                                                        .map((cid: string) => masters.colors.find((c: any) => c.id === cid)?.name || cid)
+                                                                        .join(", ")
+                                                                    : "None"}
+                                                            </div>
+                                                        </div>
+                                                        <div className="border p-3 rounded-md bg-white">
+                                                            <Label className="text-muted-foreground text-xs">Total Variants</Label>
+                                                            <div className="font-medium">
+                                                                {Math.max((form.getValues("sizeIds") || []).length, 1) *
+                                                                    Math.max((form.getValues("colorIds") || []).length, 1)}
+                                                            </div>
+                                                        </div>
+                                                    </>
+                                                )}
                                             </div>
                                             <div className="bg-muted p-4 rounded-md">
                                                 <p className="text-sm font-medium">Please review the information above before submitting. Creation is final for this step.</p>
@@ -1796,7 +1886,7 @@ export default function ItemCreatePage() {
                                         type="button"
                                         variant="outline"
                                         onClick={prevStep}
-                                        disabled={currentStep === 0}
+                                        disabled={currentStep === 0 || isSubmitting}
                                     >
                                         Previous
                                     </Button>
@@ -1806,8 +1896,8 @@ export default function ItemCreatePage() {
                                             Next Step
                                         </Button>
                                     ) : (
-                                        <Button type="submit">
-                                            Create Item
+                                        <Button type="submit" disabled={isSubmitting}>
+                                            {isSubmitting ? "Creating..." : "Create Item"}
                                         </Button>
                                     )}
                                 </CardFooter>

@@ -1,5 +1,6 @@
 import { getEmployeesForDropdown } from "@/lib/actions/employee";
 import { getDepartments } from "@/lib/actions/department";
+import { getRoles } from "@/lib/actions/roles";
 import { getRequestForwardingByType, type RequestForwardingConfiguration } from "@/lib/actions/request-forwarding";
 import { RequestForwardingClient } from "./request-forwarding-client";
 
@@ -28,14 +29,16 @@ export default async function RequestForwardingPage({ searchParams }: PageProps)
   const requestType = validateRequestType(params.type);
 
   // Fetch common data and only the active tab's configuration
-  const [employeesResult, departmentsResult, configResult] = await Promise.all([
+  const [employeesResult, departmentsResult, rolesResult, configResult] = await Promise.all([
     getEmployeesForDropdown(),
     getDepartments(),
+    getRoles(),
     getRequestForwardingByType(requestType),
   ]);
 
   const employees = employeesResult.status && employeesResult.data ? employeesResult.data : [];
   const departments = departmentsResult.status && departmentsResult.data ? departmentsResult.data : [];
+  const roles = rolesResult.status && rolesResult.data ? rolesResult.data : [];
   const config: RequestForwardingConfiguration | null =
     configResult.status && configResult.data ? configResult.data : null;
 
@@ -44,6 +47,7 @@ export default async function RequestForwardingPage({ searchParams }: PageProps)
       key={requestType}
       employees={employees}
       departments={departments}
+      roles={roles}
       initialRequestType={requestType}
       initialConfig={config}
     />

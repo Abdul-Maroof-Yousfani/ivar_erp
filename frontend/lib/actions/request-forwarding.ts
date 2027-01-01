@@ -5,7 +5,10 @@ import { revalidatePath } from "next/cache";
 export interface ApprovalLevel {
   id?: string;
   level: number;
+  label?: string | null;
   approverType: string;
+  roleId?: string | null;
+  canAdjust?: boolean;
   departmentHeadMode?: string | null;
   specificEmployeeId?: string | null;
   departmentId?: string | null;
@@ -25,6 +28,10 @@ export interface ApprovalLevel {
     id: string;
     name: string;
   } | null;
+  role?: {
+    id: string;
+    name: string;
+  } | null;
 }
 
 export interface RequestForwardingConfiguration {
@@ -39,7 +46,10 @@ export interface RequestForwardingConfiguration {
 
 export interface CreateApprovalLevel {
   level: number;
+  label?: string | null;
   approverType: string;
+  roleId?: string | null;
+  canAdjust?: boolean;
   departmentHeadMode?: string | null;
   specificEmployeeId?: string | null;
   departmentId?: string | null;

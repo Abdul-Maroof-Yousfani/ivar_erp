@@ -35,7 +35,26 @@ function getReferenceHref(referenceType: string, referenceId: string): string | 
         case "PURCHASE_RETURN_LC":
         case "PURCHASE_RETURN":
         case "PURCHASE_RETURN_GRN":
+        case "PURCHASE_RETURN_PI":
             return `/erp/procurement/purchase-returns/${referenceId}`;
+        case "PURCHASE_INVOICE":
+        case "PURCHASE_INVOICE_CANCEL":
+            return `/erp/procurement/purchase-invoice`;
+        case "FABRIC_ISSUE":
+        case "FABRIC_RETURN":
+        case "ACCESSORY_ISSUE":
+        case "ACCESSORY_RETURN":
+            return `/erp/inventory/fabric-vendor-tracker`;
+        case "PRODUCTION_A_GRADE":
+        case "PRODUCTION_B_GRADE":
+        case "PRODUCTION_FABRIC_CONSUMPTION":
+        case "PRODUCTION_ACCESSORY_CONSUMPTION":
+            return `/erp/production`;
+        case "B_GRADE_REFRESH_SEND":
+        case "B_GRADE_REFRESH_RECEIVE":
+        case "B_GRADE_REFRESH_RETURN":
+        case "B_GRADE_REFRESH_CANCEL":
+            return `/erp/production/b-grade-refresh`;
         case "TRANSFER_REQUEST":
         case "RETURN_REQUEST":
         case "OUTLET_TRANSFER_IN":
@@ -359,7 +378,22 @@ export const columns: ColumnDef<StockLedgerEntry>[] = [
                 DELIVERY_CHALLAN: "Delivery Challan",
                 PURCHASE_RETURN_LC: "Purchase Return",
                 PURCHASE_RETURN_GRN: "Purchase Return",
+                PURCHASE_RETURN_PI: "Purchase Return",
                 PURCHASE_RETURN: "Purchase Return",
+                PURCHASE_INVOICE: "Purchase Invoice",
+                PURCHASE_INVOICE_CANCEL: "PI Cancelled",
+                FABRIC_ISSUE: "Fabric Issue",
+                FABRIC_RETURN: "Fabric Return",
+                ACCESSORY_ISSUE: "Accessory Issue",
+                ACCESSORY_RETURN: "Accessory Return",
+                PRODUCTION_FABRIC_CONSUMPTION: "Prod. Fabric Used",
+                PRODUCTION_ACCESSORY_CONSUMPTION: "Prod. Accessory Used",
+                PRODUCTION_A_GRADE: "Prod. A-Grade",
+                PRODUCTION_B_GRADE: "Prod. B-Grade",
+                B_GRADE_REFRESH_SEND: "B-Grade Refresh Out",
+                B_GRADE_REFRESH_RECEIVE: "B-Grade Refreshed A",
+                B_GRADE_REFRESH_RETURN: "B-Grade Returned B",
+                B_GRADE_REFRESH_CANCEL: "B-Grade Refresh Cancel",
                 BULK_STOCK_UPLOAD: "Bulk Upload",
                 POS_CLAIM_APPROVED: "POS Claim Return",
                 CLAIM_ACKNOWLEDGED: "Claim Acknowledged",
@@ -378,24 +412,30 @@ export const columns: ColumnDef<StockLedgerEntry>[] = [
             const { referenceType, referenceId, referenceNumber } = row.original as any;
             const href = getReferenceHref(referenceType, referenceId);
             const shortId = referenceNumber || (referenceId?.length > 12 ? `#${referenceId.slice(0, 8)}` : referenceId);
-
-            if (href) {
-                return (
-                    <Link
-                        href={href}
-                        className="inline-flex items-center gap-1 font-mono text-xs text-blue-600 hover:text-blue-800 hover:underline dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
-                        title={`View ${referenceType}: ${referenceNumber || referenceId}`}
-                    >
-                        {shortId}
-                        <ExternalLink className="h-3 w-3 shrink-0" />
-                    </Link>
-                );
-            }
+            const supplier = row.original.supplier;
 
             return (
-                <span className="font-mono text-xs text-muted-foreground" title={referenceNumber || referenceId}>
-                    {shortId}
-                </span>
+                <div className="flex flex-col gap-0.5">
+                    {href ? (
+                        <Link
+                            href={href}
+                            className="inline-flex items-center gap-1 font-mono text-xs text-blue-600 hover:text-blue-800 hover:underline dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                            title={`View ${referenceType}: ${referenceNumber || referenceId}`}
+                        >
+                            {shortId}
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                        </Link>
+                    ) : (
+                        <span className="font-mono text-xs text-muted-foreground" title={referenceNumber || referenceId}>
+                            {shortId}
+                        </span>
+                    )}
+                    {supplier?.name && (
+                        <span className="text-[11px] font-medium text-foreground/80 truncate max-w-[160px]" title={`${supplier.name} (${supplier.code})`}>
+                            {supplier.name}
+                        </span>
+                    )}
+                </div>
             );
         },
     },
@@ -420,8 +460,22 @@ const REFERENCE_TYPE_OPTIONS = [
     { label: "Landed Cost", value: "LANDED_COST" },
     { label: "Opening Balance", value: "OPENING_BALANCE" },
     { label: "Delivery Challan", value: "DELIVERY_CHALLAN" },
-    { label: "Purchase Return", value: "PURCHASE_RETURN" },
+    { label: "Purchase Invoice", value: "PURCHASE_INVOICE" },
+    { label: "Purchase Return (PI)", value: "PURCHASE_RETURN_PI" },
+    { label: "Purchase Return (GRN)", value: "PURCHASE_RETURN_GRN" },
+    { label: "Fabric Issue", value: "FABRIC_ISSUE" },
+    { label: "Accessory Issue", value: "ACCESSORY_ISSUE" },
+    { label: "Fabric Return", value: "FABRIC_RETURN" },
+    { label: "Accessory Return", value: "ACCESSORY_RETURN" },
+    { label: "Production B-Grade", value: "PRODUCTION_B_GRADE" },
+    { label: "B-Grade Refresh Send", value: "B_GRADE_REFRESH_SEND" },
     { label: "Bulk Upload", value: "BULK_STOCK_UPLOAD" },
+];
+
+const LEDGER_GROUP_OPTIONS = [
+    { label: "Fabric Only", value: "FABRIC" },
+    { label: "Accessories Only", value: "ACCESSORIES" },
+    { label: "B-Grade Movements", value: "B_GRADE" },
 ];
 
 // ─── Background progress button label ────────────────────────────────
@@ -455,6 +509,7 @@ export function StockReceivedList({ initialEntries, initialMeta }: StockReceived
     const [activeMovementType, setActiveMovementType] = useState<string>("");
     const [activeReferenceType, setActiveReferenceType] = useState<string>("");
     const [activeLocationId, setActiveLocationId] = useState<string>("");
+    const [activeLedgerGroup, setActiveLedgerGroup] = useState<string>("");
     const [locations, setLocations] = useState<{ label: string; value: string }[]>([]);
     const [search, setSearch] = useState("");
     const [isExporting, setIsExporting] = useState(false);
@@ -524,7 +579,7 @@ export function StockReceivedList({ initialEntries, initialMeta }: StockReceived
 
     // ── Ledger fetch ──────────────────────────────────────────────────
     const fetchPage = useCallback(
-        (pagination: PaginationState, movementType?: string, referenceType?: string, locationId?: string, searchStr?: string) => {
+        (pagination: PaginationState, movementType?: string, referenceType?: string, locationId?: string, searchStr?: string, ledgerGroup?: string) => {
             startTransition(async () => {
                 const result = await getStockLedger({
                     page: pagination.pageIndex + 1,
@@ -537,6 +592,10 @@ export function StockReceivedList({ initialEntries, initialMeta }: StockReceived
                         referenceType && referenceType !== "all" ? referenceType : undefined,
                     locationId:
                         locationId && locationId !== "all" ? locationId : undefined,
+                    ledgerGroup:
+                        ledgerGroup && ledgerGroup !== "all"
+                            ? (ledgerGroup as "FABRIC" | "ACCESSORIES" | "B_GRADE")
+                            : undefined,
                     search: searchStr || undefined,
                 });
                 if (result?.status !== false) {
@@ -551,9 +610,9 @@ export function StockReceivedList({ initialEntries, initialMeta }: StockReceived
 
     const handlePaginationChange = useCallback(
         (pagination: PaginationState) => {
-            fetchPage(pagination, activeMovementType, activeReferenceType, activeLocationId, search);
+            fetchPage(pagination, activeMovementType, activeReferenceType, activeLocationId, search, activeLedgerGroup);
         },
-        [activeMovementType, activeReferenceType, activeLocationId, search, fetchPage]
+        [activeMovementType, activeReferenceType, activeLocationId, activeLedgerGroup, search, fetchPage]
     );
 
     const handleFilterChange = useCallback(
@@ -561,22 +620,24 @@ export function StockReceivedList({ initialEntries, initialMeta }: StockReceived
             const newMovement = key === "movementType" ? value : activeMovementType;
             const newRefType  = key === "referenceType" ? value : activeReferenceType;
             const newLocation = key === "locationId" ? value : activeLocationId;
+            const newGroup    = key === "ledgerGroup" ? value : activeLedgerGroup;
 
             if (key === "movementType") setActiveMovementType(value);
             if (key === "referenceType") setActiveReferenceType(value);
             if (key === "locationId") setActiveLocationId(value);
+            if (key === "ledgerGroup") setActiveLedgerGroup(value);
 
-            fetchPage({ pageIndex: 0, pageSize: meta.limit }, newMovement, newRefType, newLocation, search);
+            fetchPage({ pageIndex: 0, pageSize: meta.limit }, newMovement, newRefType, newLocation, search, newGroup);
         },
-        [activeMovementType, activeReferenceType, activeLocationId, meta.limit, search, fetchPage]
+        [activeMovementType, activeReferenceType, activeLocationId, activeLedgerGroup, meta.limit, search, fetchPage]
     );
 
     const handleSearchChange = useCallback(
         (value: string) => {
             setSearch(value);
-            fetchPage({ pageIndex: 0, pageSize: meta.limit }, activeMovementType, activeReferenceType, activeLocationId, value);
+            fetchPage({ pageIndex: 0, pageSize: meta.limit }, activeMovementType, activeReferenceType, activeLocationId, value, activeLedgerGroup);
         },
-        [activeMovementType, activeReferenceType, activeLocationId, meta.limit, fetchPage]
+        [activeMovementType, activeReferenceType, activeLocationId, activeLedgerGroup, meta.limit, fetchPage]
     );
 
     // ── Toolbar slot injected into DataTable ──────────────────────────
@@ -700,6 +761,11 @@ export function StockReceivedList({ initialEntries, initialMeta }: StockReceived
                     { key: "movementType", label: "Direction" },
                 ]}
                 filters={[
+                    {
+                        key: "ledgerGroup",
+                        label: "Ledger Category",
+                        options: LEDGER_GROUP_OPTIONS,
+                    },
                     {
                         key: "movementType",
                         label: "Movement",

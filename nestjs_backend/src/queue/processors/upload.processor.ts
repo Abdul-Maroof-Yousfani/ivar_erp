@@ -7,6 +7,13 @@ import { MasterDataService } from '../../common/services/master-data.service';
 import { ItemValidatorService } from '../../common/services/item-validator.service';
 import { UploadEventsService } from '../../finance/item/upload-events.service';
 import { NotificationsService } from '../../notifications/notifications.service';
+import {
+    buildItemVariantKey,
+    createInFileDuplicateTracker,
+    findInFileDuplicates,
+    normalizeBarcode,
+    normalizeItemText,
+} from '../../finance/item/item-uniqueness.util';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as XLSX from 'xlsx';
@@ -338,25 +345,16 @@ export class UploadProcessor {
                     return Promise.resolve();
                 };
 
-                    const itemIdSet = new Set<string>();
-                    const barCodeSet = new Set<string>();
+                const dupTracker = createInFileDuplicateTracker();
                 await this.csvParser.parseFileFromPath(filePath, filename, async (record) => {
                     totalRecordsCount++;
 
-                    const itemId = record.data.itemId ? String(record.data.itemId).trim() : undefined;
-                    const barCode = record.data.barCode ? String(record.data.barCode).trim() : undefined;
+                    const itemId = normalizeItemText(record.data.itemId) ?? undefined;
+                    const barCode = normalizeBarcode(record.data.barCode) ?? undefined;
 
-
-
-                    if (record.data.itemId) {
-                        const normalized = String(record.data.itemId).trim().toLowerCase();
-                        if (itemIdSet.has(normalized)) {
-                            await writeError({ row: record.row, field: 'ItemID', value: record.data.itemId, reason: 'Duplicate ItemID found within file.', itemId, barCode });
-                        } else {
-                            itemIdSet.add(normalized);
-                        }
+                    for (const dupErr of findInFileDuplicates(record, dupTracker)) {
+                        await writeError(dupErr);
                     }
-                    // rows without itemId are fine — processor will auto-assign a sequential ID
 
                     if (record.data.hsCode) {
                         const hsCode = String(record.data.hsCode).trim();
@@ -406,7 +404,9 @@ export class UploadProcessor {
                 );
                 fs.renameSync(errorReportTmp, errorReportPath);
 
-                itemIdSet.clear();
+                dupTracker.itemIdSet.clear();
+                dupTracker.barCodeSet.clear();
+                dupTracker.variantKeySet.clear();
 
                 const totalInvalidRows = invalidRowSet.size;
                 const totalValidRows = totalRecordsCount - totalInvalidRows;
@@ -521,62 +521,200 @@ export class UploadProcessor {
         carryOverItemIds: Set<string>,
         newItemIds: Set<string>
     ): Promise<void> {
-        // ── Bulk existence check by ItemID and Barcode only ──────────────────
-        // NOTE: SKU is NOT unique — the same SKU can exist across multiple sizes/colors.
-        // Using SKU as a match key caused items with the same SKU (e.g. size 8 & size 9)
-        // to collide: the second row would update the first item instead of creating a new one.
-        const itemIds = batch.map(r => r.data.itemId ? String(r.data.itemId).trim() : '').filter(Boolean);
-        const barcodes = batch.map(r => r.data.barCode ? String(r.data.barCode).trim() : '').filter(Boolean);
+        // ── Resolve (sizeId, colorId) upfront so we can match by (Description, Size, Color) ──
+        // SKU is intentionally NOT unique across variants; (Description, Size, Color) is the unique item identifier.
+        const resolvedRecords = await Promise.all(
+            batch.map(async (record) => {
+                const [sizeId, colorId] = await Promise.all([
+                    tenantMasterData.getOrCreateSize(record.data.size as string),
+                    tenantMasterData.getOrCreateColor(record.data.color as string),
+                ]);
+                const itemId = normalizeItemText(record.data.itemId);
+                const barCode = normalizeBarcode(record.data.barCode);
+                const description = normalizeItemText(record.data.description);
+                const variantKey = buildItemVariantKey(description, sizeId, colorId);
+                return { record, itemId, barCode, description, sizeId, colorId, variantKey };
+            }),
+        );
+
+        const itemIds = Array.from(new Set(resolvedRecords.map(r => r.itemId).filter((v): v is string => Boolean(v))));
+        const barcodes = Array.from(new Set(resolvedRecords.map(r => r.barCode).filter((v): v is string => Boolean(v))));
+
+        const variantFilterMap = new Map<string, { description: string; sizeId: string | null; colorId: string | null }>();
+        for (const r of resolvedRecords) {
+            if (r.variantKey && r.description && !variantFilterMap.has(r.variantKey)) {
+                variantFilterMap.set(r.variantKey, {
+                    description: r.description,
+                    sizeId: r.sizeId ?? null,
+                    colorId: r.colorId ?? null,
+                });
+            }
+        }
 
         const orConditions: any[] = [];
         if (itemIds.length > 0) orConditions.push({ itemId: { in: itemIds } });
-        if (barcodes.length > 0) orConditions.push({ barCode: { in: barcodes } });
+        if (barcodes.length > 0) orConditions.push({ barCode: { in: barcodes, mode: 'insensitive' } });
+        for (const vf of variantFilterMap.values()) {
+            orConditions.push({
+                description: { equals: vf.description, mode: 'insensitive' },
+                sizeId: vf.sizeId,
+                colorId: vf.colorId,
+            });
+        }
 
         const existingItems = orConditions.length > 0
             ? await prisma.item.findMany({
                 where: { OR: orConditions },
-                select: { id: true, itemId: true, barCode: true }
+                orderBy: { updatedAt: 'desc' },
+                select: { id: true, itemId: true, barCode: true, description: true, sizeId: true, colorId: true },
               })
             : [];
 
-        // Build lookup maps — only truly unique fields
-        const itemIdMap = new Map<string, string>();
-        const barcodeMap = new Map<string, { id: string; itemId: string }>();
+        // Build lookup maps
+        type ExistingItemRef = {
+            id: string;
+            itemId: string;
+            barCode: string | null;
+            description: string | null;
+            sizeId: string | null;
+            colorId: string | null;
+        };
+        const itemIdMap = new Map<string, ExistingItemRef>();
+        const barcodeMap = new Map<string, ExistingItemRef>();
+        const variantMap = new Map<string, ExistingItemRef>();
 
         for (const item of existingItems) {
-            itemIdMap.set(item.itemId, item.id);
-            if (item.barCode) barcodeMap.set(item.barCode.trim(), { id: item.id, itemId: item.itemId });
+            if (!itemIdMap.has(item.itemId)) {
+                itemIdMap.set(item.itemId, item);
+            }
+            const normBc = normalizeBarcode(item.barCode);
+            if (normBc && !barcodeMap.has(normBc.toLowerCase())) {
+                barcodeMap.set(normBc.toLowerCase(), item);
+            }
+            const vKey = buildItemVariantKey(item.description, item.sizeId, item.colorId);
+            if (vKey && !variantMap.has(vKey)) {
+                variantMap.set(vKey, item);
+            }
         }
 
         // Determine which records already exist and which ones need auto-generated IDs
         const matchedRecordMap = new Map<number, { id: string; itemId: string }>();
         const recordsNeedingId: ParsedRecord[] = [];
+        const rejectedRows = new Set<number>();
+        const batchCreatedVariants = new Set<string>();
+        const batchUsedBarcodes = new Set<string>();
 
-        for (const record of batch) {
-            const itemId = record.data.itemId ? String(record.data.itemId).trim() : undefined;
-            const barCode = record.data.barCode ? String(record.data.barCode).trim() : undefined;
-            const sku = record.data.sku ? String(record.data.sku).trim() : undefined;
+        const recordBatchFailure = (row: number, reason: string, data: any) => {
+            rejectedRows.add(row);
+            progress.failedRecords++;
+            progress.errors.push({ row, reason, data });
+            progress.processedRecords++;
+        };
 
-            let match: { id: string; itemId: string } | undefined = undefined;
+        for (const entry of resolvedRecords) {
+            const { record, itemId, barCode, description, sizeId, colorId, variantKey } = entry;
+            const sku = normalizeItemText(record.data.sku);
 
-            // Match priority: itemId first (explicit), then barCode (unique per variant).
-            // SKU is intentionally excluded — it is NOT unique across sizes/colors.
-            if (itemId && itemIdMap.has(itemId)) {
-                match = { id: itemIdMap.get(itemId)!, itemId };
-            } else if (barCode && barcodeMap.has(barCode)) {
-                match = barcodeMap.get(barCode);
+            // 1. Primary uniqueness match: (Description/Item Name, Size, Color)
+            const variantMatch = variantKey ? variantMap.get(variantKey) : undefined;
+            if (variantMatch) {
+                const existingBarcode = normalizeBarcode(variantMatch.barCode);
+                if (existingBarcode) {
+                    // Always preserve existing barcode for this (description, size, color)
+                    if (barCode && barCode.toLowerCase() !== existingBarcode.toLowerCase()) {
+                        this.logger.warn(
+                            `[UploadProcessor] Row ${record.row}: Preserving existing barcode "${existingBarcode}" for "${description}" (sizeId=${sizeId || 'none'}, colorId=${colorId || 'none'}); ignoring uploaded barcode "${barCode}".`,
+                        );
+                    }
+                    record.data.barCode = existingBarcode;
+                } else if (barCode) {
+                    const bcLower = barCode.toLowerCase();
+                    const bcOwner = barcodeMap.get(bcLower);
+                    if ((bcOwner && bcOwner.id !== variantMatch.id) || batchUsedBarcodes.has(bcLower)) {
+                        recordBatchFailure(
+                            record.row,
+                            `Barcode "${barCode}" is already assigned to another item (${bcOwner?.itemId || 'within batch'}).`,
+                            record.data,
+                        );
+                        continue;
+                    }
+                    batchUsedBarcodes.add(bcLower);
+                    barcodeMap.set(bcLower, variantMatch);
+                }
+
+                this.logger.log(`[UploadProcessor] Row ${record.row}: Variant match - Carry Over Item. Description: ${description || 'N/A'}, Barcode: ${record.data.barCode || 'N/A'}, matched to ItemID: ${variantMatch.itemId}`);
+                matchedRecordMap.set(record.row, { id: variantMatch.id, itemId: variantMatch.itemId });
+                record.data.itemId = variantMatch.itemId;
+                continue;
             }
 
+            // 2. Fallback match by explicit itemId or existing barCode
+            const idMatch = itemId ? itemIdMap.get(itemId) : undefined;
+            const bcMatch = !idMatch && barCode ? barcodeMap.get(barCode.toLowerCase()) : undefined;
+            const match = idMatch || bcMatch;
+
             if (match) {
-                this.logger.log(`[UploadProcessor] Row ${record.row}: Match found - Carry Over Item. SKU: ${sku || 'N/A'}, Barcode: ${barCode || 'N/A'}, matched to existing database ItemID: ${match.itemId}`);
-                matchedRecordMap.set(record.row, match);
-                // Sync the matched ID back to record data so prepareItemData gets the correct mapped context
-                record.data.itemId = match.itemId;
-            } else {
-                this.logger.log(`[UploadProcessor] Row ${record.row}: No match found - Outstanding (New) Item. SKU: ${sku || 'N/A'}, Barcode: ${barCode || 'N/A'}`);
-                if (!itemId) {
-                    recordsNeedingId.push(record);
+                if (variantKey) {
+                    const variantOwner = variantMap.get(variantKey);
+                    if ((variantOwner && variantOwner.id !== match.id) || batchCreatedVariants.has(variantKey)) {
+                        recordBatchFailure(
+                            record.row,
+                            `Cannot update item ${match.itemId}: an item "${description}" with the same size and color already exists (${variantOwner?.itemId || 'within batch'}).`,
+                            record.data,
+                        );
+                        continue;
+                    }
+                    variantMap.set(variantKey, match);
                 }
+
+                const existingBarcode = normalizeBarcode(match.barCode);
+                if (existingBarcode && (!barCode || idMatch)) {
+                    record.data.barCode = existingBarcode;
+                } else if (!existingBarcode && barCode) {
+                    const bcLower = barCode.toLowerCase();
+                    const bcOwner = barcodeMap.get(bcLower);
+                    if ((bcOwner && bcOwner.id !== match.id) || batchUsedBarcodes.has(bcLower)) {
+                        recordBatchFailure(
+                            record.row,
+                            `Barcode "${barCode}" is already assigned to another item (${bcOwner?.itemId || 'within batch'}).`,
+                            record.data,
+                        );
+                        continue;
+                    }
+                    batchUsedBarcodes.add(bcLower);
+                }
+
+                this.logger.log(`[UploadProcessor] Row ${record.row}: Match found - Carry Over Item. SKU: ${sku || 'N/A'}, Barcode: ${record.data.barCode || 'N/A'}, matched to existing database ItemID: ${match.itemId}`);
+                matchedRecordMap.set(record.row, { id: match.id, itemId: match.itemId });
+                record.data.itemId = match.itemId;
+                continue;
+            }
+
+            // 3. New item — guard against intra-batch duplicate variant or duplicate barcode
+            if (variantKey && batchCreatedVariants.has(variantKey)) {
+                recordBatchFailure(
+                    record.row,
+                    `Duplicate item "${description}" with same size and color found within batch.`,
+                    record.data,
+                );
+                continue;
+            }
+            if (barCode && (barcodeMap.has(barCode.toLowerCase()) || batchUsedBarcodes.has(barCode.toLowerCase()))) {
+                const bcOwner = barcodeMap.get(barCode.toLowerCase());
+                recordBatchFailure(
+                    record.row,
+                    `Barcode "${barCode}" is already assigned to another item (${bcOwner?.itemId || 'within batch'}).`,
+                    record.data,
+                );
+                continue;
+            }
+
+            if (variantKey) batchCreatedVariants.add(variantKey);
+            if (barCode) batchUsedBarcodes.add(barCode.toLowerCase());
+
+            this.logger.log(`[UploadProcessor] Row ${record.row}: No match found - Outstanding (New) Item. SKU: ${sku || 'N/A'}, Barcode: ${barCode || 'N/A'}`);
+            if (!itemId) {
+                recordsNeedingId.push(record);
             }
         }
 
@@ -601,10 +739,11 @@ export class UploadProcessor {
             }
         }
 
-        const toCreate: any[] = [];
+        const toCreate: Array<{ row: number; data: any }> = [];
         const toUpdate: Array<{ id: string, data: any, row: number, itemId: string }> = [];
 
         for (const record of batch) {
+            if (rejectedRows.has(record.row)) continue;
             try {
                 const itemData = await this.prepareItemData(record, tenantMasterData);
                 const match = matchedRecordMap.get(record.row);
@@ -618,8 +757,11 @@ export class UploadProcessor {
                     });
                 } else {
                     toCreate.push({
-                        ...itemData,
-                        itemId: String(record.data.itemId),
+                        row: record.row,
+                        data: {
+                            ...itemData,
+                            itemId: String(record.data.itemId),
+                        },
                     });
                 }
             } catch (error) {
@@ -639,7 +781,8 @@ export class UploadProcessor {
         // causing entire batches to be discarded. Upsert guarantees every row is handled.
         if (toCreate.length > 0) {
             this.logger.log(`[UploadProcessor] Creating ${toCreate.length} new items via upsert...`);
-            for (const item of toCreate) {
+            for (const entry of toCreate) {
+                const item = entry.data;
                 try {
                     await prisma.item.upsert({
                         where: { itemId: item.itemId },
@@ -653,7 +796,7 @@ export class UploadProcessor {
                     this.logger.error(`[UploadProcessor] Failed to upsert new item itemId=${item.itemId} sku=${item.sku}: ${e.message}`);
                     progress.failedRecords++;
                     progress.errors.push({
-                        row: -1,
+                        row: entry.row,
                         reason: `Create failed for itemId ${item.itemId}: ${e.message}`,
                         data: { itemId: item.itemId, sku: item.sku },
                     });
@@ -728,9 +871,9 @@ export class UploadProcessor {
         ]);
 
         return {
-            sku: data.sku ? String(data.sku) : null,
-            barCode: data.barCode ? String(data.barCode) : null,
-            description: data.description ? String(data.description) : null,
+            sku: normalizeItemText(data.sku),
+            barCode: normalizeBarcode(data.barCode),
+            description: normalizeItemText(data.description),
             unitPrice: data.unitPrice ? Number(data.unitPrice) : 0,
             unitCost: data.unitCost ? Number(data.unitCost) : 0,
             fob: data.fob ? Number(data.fob) : 0,

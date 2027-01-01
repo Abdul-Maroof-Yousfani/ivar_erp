@@ -46,19 +46,26 @@ import {
   FormLabel,
   FormMessage,
 } from "@/components/ui/form";
-import { ScrollArea } from "@/components/ui/scroll-area";
 import { Separator } from "@/components/ui/separator";
-import { MoreHorizontal, CheckCircle2, XCircle, Edit2, Trash2, Eye, Printer, Loader2 } from "lucide-react";
+import { MoreHorizontal, CheckCircle2, XCircle, Edit2, Trash2, Eye, Printer, Loader2, Banknote, Clock, FileText, Ban, SkipForward } from "lucide-react";
 import { toast } from "sonner";
 import { format } from "date-fns";
 import {
   approveLoanRequest,
   rejectLoanRequest,
+  disburseLoanRequest,
   deleteLoanRequest,
   getLoanRequestById,
   updateLoanRequest,
   type LoanRequest,
 } from "@/lib/actions/loan-request";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { DatePicker } from "@/components/ui/date-picker";
 import { MonthYearPicker } from "@/components/ui/month-year-picker";
 import { Autocomplete } from "@/components/ui/autocomplete";
@@ -75,12 +82,36 @@ export interface LoanRequestRow {
   amount: number;
   requestedDate: string;
   repaymentStartMonthYear: string;
+  repaymentStartMonthYearRaw?: string;
   numberOfInstallments: string | number;
+  numberOfInstallmentsRaw?: number;
   approvalStatus: string;
   status: string;
+  workflowStatus?: "pending" | "in_process" | "completed" | "rejected" | "cancelled";
+  workflowLabel?: string;
+  currentStep?: {
+    level: number;
+    label: string;
+    approverType: string;
+    approverUserId?: string | null;
+    approverRoleId?: string | null;
+    canAdjust?: boolean;
+    assignee?: string | null;
+  } | null;
+  canEdit?: boolean;
+  canCancel?: boolean;
   paidAmount?: number;
   remainingAmount?: number;
   createdById?: string;
+}
+
+export interface LoanColumnPermissions {
+  isAdmin: boolean;
+  canApproveGlobal?: boolean;
+  canDisburse?: boolean;
+  canEditDelete?: boolean;
+  currentUserId?: string;
+  currentRoleId?: string;
 }
 
 // Edit form schema
@@ -106,19 +137,18 @@ const editLoanRequestSchema = z.object({
     ),
   numberOfInstallments: z
     .string()
-    .optional()
+    .min(1, "Number of installments is required")
     .refine(
       (val) => {
-        if (!val) return true;
         const num = parseInt(val);
-        return !isNaN(num) && num > 0 && num <= 120;
+        return !isNaN(num) && num >= 1 && num <= 6;
       },
-      "Number of installments must be between 1 and 120"
+      "Number of installments must be between 1 and 6 months"
     ),
   reason: z
     .string()
     .min(1, "Reason is required")
-    .min(10, "Reason must be at least 10 characters")
+    .min(3, "Reason must be at least 3 characters")
     .max(1000, "Reason must not exceed 1000 characters"),
   additionalDetails: z
     .string()
@@ -128,12 +158,28 @@ const editLoanRequestSchema = z.object({
 
 type EditLoanRequestFormData = z.infer<typeof editLoanRequestSchema>;
 
-function RowActions({ row }: { row: { original: LoanRequestRow } }) {
+function RowActions({
+  row,
+  perms,
+}: {
+  row: { original: LoanRequestRow };
+  perms: LoanColumnPermissions;
+}) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
   const [deleteDialog, setDeleteDialog] = useState(false);
+  const [approveDialog, setApproveDialog] = useState(false);
+  const [approveRemarks, setApproveRemarks] = useState("");
+  const [adjustAmount, setAdjustAmount] = useState("");
+  const [adjustInstallments, setAdjustInstallments] = useState("");
+  const [adjustRepaymentStart, setAdjustRepaymentStart] = useState("");
   const [rejectDialog, setRejectDialog] = useState(false);
   const [rejectionReason, setRejectionReason] = useState("");
+  const [disburseDialog, setDisburseDialog] = useState(false);
+  const [disburseDate, setDisburseDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [disburseMode, setDisburseMode] = useState("bank");
+  const [disburseRef, setDisburseRef] = useState("");
+  const [disburseRemarks, setDisburseRemarks] = useState("");
   const [viewDialog, setViewDialog] = useState(false);
   const [editDialog, setEditDialog] = useState(false);
   const [loanRequestDetails, setLoanRequestDetails] = useState<LoanRequest | null>(null);
@@ -215,11 +261,53 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
     }
   }, [editDialog, record.id, form]);
 
+  const openApproveDialog = () => {
+    setApproveRemarks("");
+    setAdjustAmount(record.amount ? String(record.amount) : "");
+    setAdjustInstallments(
+      record.numberOfInstallmentsRaw ? String(record.numberOfInstallmentsRaw) : ""
+    );
+    setAdjustRepaymentStart(record.repaymentStartMonthYearRaw || "");
+    setApproveDialog(true);
+  };
+
   const handleApprove = async () => {
+    if (approveRemarks.trim().length < 3) {
+      toast.error("Approval remarks are required (minimum 3 characters)");
+      return;
+    }
+    const canAdjustTerms = Boolean(record.currentStep?.canAdjust || perms.isAdmin);
+    const payload: {
+      remarks: string;
+      amount?: number;
+      numberOfInstallments?: number;
+      repaymentStartMonthYear?: string;
+    } = { remarks: approveRemarks.trim() };
+
+    if (canAdjustTerms) {
+      if (adjustAmount && Number(adjustAmount) !== Number(record.amount)) {
+        payload.amount = Number(adjustAmount);
+      }
+      if (
+        adjustInstallments &&
+        Number(adjustInstallments) !== Number(record.numberOfInstallmentsRaw)
+      ) {
+        payload.numberOfInstallments = parseInt(adjustInstallments, 10);
+      }
+      if (
+        adjustRepaymentStart &&
+        adjustRepaymentStart !== record.repaymentStartMonthYearRaw
+      ) {
+        payload.repaymentStartMonthYear = adjustRepaymentStart;
+      }
+    }
+
     startTransition(async () => {
-      const result = await approveLoanRequest(record.id);
+      const result = await approveLoanRequest(record.id, payload);
       if (result.status) {
         toast.success(result.message || "Loan request approved successfully");
+        setApproveDialog(false);
+        setApproveRemarks("");
         router.refresh();
       } else {
         toast.error(result.message || "Failed to approve loan request");
@@ -228,12 +316,12 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
   };
 
   const handleReject = async () => {
-    if (!rejectionReason.trim()) {
-      toast.error("Please provide a rejection reason");
+    if (rejectionReason.trim().length < 3) {
+      toast.error("Rejection remarks are required (minimum 3 characters)");
       return;
     }
     startTransition(async () => {
-      const result = await rejectLoanRequest(record.id, rejectionReason);
+      const result = await rejectLoanRequest(record.id, rejectionReason.trim());
       if (result.status) {
         toast.success(result.message || "Loan request rejected successfully");
         setRejectDialog(false);
@@ -241,6 +329,30 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
         router.refresh();
       } else {
         toast.error(result.message || "Failed to reject loan request");
+      }
+    });
+  };
+
+  const handleDisburse = async () => {
+    if (disburseRemarks.trim().length < 3) {
+      toast.error("Disbursement remarks are required (minimum 3 characters)");
+      return;
+    }
+    startTransition(async () => {
+      const result = await disburseLoanRequest(record.id, {
+        disbursedAt: disburseDate || undefined,
+        paymentMode: disburseMode,
+        paymentReference: disburseRef.trim() || undefined,
+        remarks: disburseRemarks.trim(),
+      });
+      if (result.status) {
+        toast.success(result.message || "Loan disbursed successfully");
+        setDisburseDialog(false);
+        setDisburseRef("");
+        setDisburseRemarks("");
+        router.refresh();
+      } else {
+        toast.error(result.message || "Failed to disburse loan");
       }
     });
   };
@@ -545,9 +657,23 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
     form.reset();
   };
 
-  const isPendingApproval = record.approvalStatus === "Pending";
-  const isApproved = record.approvalStatus === "Approved";
-  const isRejected = record.approvalStatus === "Rejected";
+  const isPendingApproval = record.workflowStatus === "pending" || record.approvalStatus === "Pending";
+  const isInProcess = record.workflowStatus === "in_process" || (record.approvalStatus === "Approved" && record.status === "Approved");
+  const isCompleted = record.workflowStatus === "completed" || record.status === "Disbursed" || record.status === "Completed";
+  const isRejected = record.workflowStatus === "rejected" || record.approvalStatus === "Rejected";
+
+  const isAssignedApprover =
+    Boolean(record.currentStep) &&
+    ((record.currentStep?.approverUserId &&
+      record.currentStep.approverUserId === (perms.currentUserId || user?.id)) ||
+      (record.currentStep?.approverRoleId &&
+        record.currentStep.approverRoleId === perms.currentRoleId));
+
+  const canActApproveReject =
+    isPendingApproval && (perms.isAdmin || perms.canApproveGlobal || isAssignedApprover);
+  const canActDisburse = isInProcess && (perms.isAdmin || perms.canDisburse);
+  const canActEdit = Boolean(record.canEdit) && (perms.isAdmin || perms.canEditDelete);
+  const canAdjustTerms = Boolean(record.currentStep?.canAdjust || perms.isAdmin);
 
   const loanTypeOptions = loanTypes.map((lt) => ({
     value: lt.id,
@@ -569,19 +695,19 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
           <DropdownMenuLabel>Actions</DropdownMenuLabel>
           <DropdownMenuSeparator />
 
-          {isPendingApproval && (
+          {canActApproveReject && (
             <>
               <DropdownMenuItem
-                onClick={handleApprove}
-                disabled={isPending || isCreatedByCurrentUser}
+                onClick={openApproveDialog}
+                disabled={isPending || (isCreatedByCurrentUser && !perms.isAdmin)}
                 className="text-green-600 focus:text-green-600"
               >
                 <CheckCircle2 className="h-4 w-4 mr-2" />
-                Approve
+                Approve {record.currentStep?.label ? `(${record.currentStep.label})` : ""}
               </DropdownMenuItem>
               <DropdownMenuItem
                 onClick={() => setRejectDialog(true)}
-                disabled={isPending || isCreatedByCurrentUser}
+                disabled={isPending || (isCreatedByCurrentUser && !perms.isAdmin)}
                 className="text-destructive focus:text-destructive"
               >
                 <XCircle className="h-4 w-4 mr-2" />
@@ -591,17 +717,31 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
             </>
           )}
 
-          {isApproved && (
+          {canActDisburse && (
+            <>
+              <DropdownMenuItem
+                onClick={() => setDisburseDialog(true)}
+                disabled={isPending}
+                className="text-blue-600 focus:text-blue-600"
+              >
+                <Banknote className="h-4 w-4 mr-2" />
+                Disburse / Issue Loan
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+            </>
+          )}
+
+          {isCompleted && (
             <DropdownMenuItem disabled className="text-muted-foreground">
               <CheckCircle2 className="h-4 w-4 mr-2" />
-              Already Approved
+              Completed (Issued)
             </DropdownMenuItem>
           )}
 
           {isRejected && (
             <DropdownMenuItem disabled className="text-muted-foreground">
               <XCircle className="h-4 w-4 mr-2" />
-              Already Rejected
+              {record.workflowLabel || "Rejected"}
             </DropdownMenuItem>
           )}
 
@@ -610,16 +750,18 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
             disabled={isPending}
           >
             <Eye className="h-4 w-4 mr-2" />
-            View Details
+            View Details & Timeline
           </DropdownMenuItem>
 
-          <DropdownMenuItem
-            onClick={() => setEditDialog(true)}
-            disabled={isPending || isApproved}
-          >
-            <Edit2 className="h-4 w-4 mr-2" />
-            Edit
-          </DropdownMenuItem>
+          {canActEdit && (
+            <DropdownMenuItem
+              onClick={() => setEditDialog(true)}
+              disabled={isPending}
+            >
+              <Edit2 className="h-4 w-4 mr-2" />
+              Edit
+            </DropdownMenuItem>
+          )}
 
           <DropdownMenuItem
             onClick={async () => {
@@ -645,29 +787,35 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
             Print
           </DropdownMenuItem>
 
-          <DropdownMenuSeparator />
-
-          <DropdownMenuItem
-            onClick={() => setDeleteDialog(true)}
-            disabled={isPending}
-            className="text-destructive focus:text-destructive"
-          >
-            <Trash2 className="h-4 w-4 mr-2" />
-            Delete
-          </DropdownMenuItem>
+          {canActEdit && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => setDeleteDialog(true)}
+                disabled={isPending}
+                className="text-destructive focus:text-destructive"
+              >
+                <Trash2 className="h-4 w-4 mr-2" />
+                Delete
+              </DropdownMenuItem>
+            </>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
 
       {/* View Dialog */}
       <Dialog open={viewDialog} onOpenChange={handleViewClose}>
-        <DialogContent className="sm:max-w-3xl max-h-[90vh] overflow-hidden flex flex-col p-0">
-          <DialogHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
+        <DialogContent
+          noScroll
+          className="sm:max-w-3xl max-h-[90vh] overflow-hidden flex flex-col p-0 gap-0"
+        >
+          <DialogHeader className="bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
             <DialogTitle>Loan Request Details</DialogTitle>
             <DialogDescription>
               Complete information about the loan request
             </DialogDescription>
           </DialogHeader>
-          <ScrollArea className="flex-1 px-6">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6">
             {loadingDetails ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -788,6 +936,83 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
                   </>
                 )}
 
+                {/* Approval & Remarks Timeline */}
+                {loanRequestDetails.timeline && loanRequestDetails.timeline.length > 0 && (
+                  <>
+                    <Separator />
+                    <div className="space-y-3">
+                      <h3 className="text-lg font-semibold">Approval & Remarks Timeline</h3>
+                      <div className="space-y-3">
+                        {loanRequestDetails.timeline.map((step) => {
+                          const Icon =
+                            step.state === "done"
+                              ? CheckCircle2
+                              : step.state === "rejected"
+                                ? XCircle
+                                : step.state === "skipped"
+                                  ? SkipForward
+                                  : step.state === "cancelled"
+                                    ? Ban
+                                    : step.key === "submitted"
+                                      ? FileText
+                                      : Clock;
+                          const colorClass =
+                            step.state === "done"
+                              ? "text-green-600"
+                              : step.state === "rejected"
+                                ? "text-destructive"
+                                : step.state === "current"
+                                  ? "text-amber-600"
+                                  : "text-muted-foreground";
+                          return (
+                            <div
+                              key={step.key}
+                              className="flex items-start gap-3 rounded-lg border p-3 text-sm"
+                            >
+                              <Icon className={`h-5 w-5 mt-0.5 shrink-0 ${colorClass}`} />
+                              <div className="flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="font-medium">
+                                    {step.title}
+                                    {step.actor && (
+                                      <span className="text-xs font-normal text-muted-foreground ml-2">
+                                        — {step.actor.name} ({step.actor.role})
+                                      </span>
+                                    )}
+                                    {!step.actor && step.assignee && (
+                                      <span className="text-xs font-normal text-muted-foreground ml-2">
+                                        — Assigned: {step.assignee.name}
+                                      </span>
+                                    )}
+                                  </div>
+                                  {step.at && (
+                                    <span className="text-xs text-muted-foreground">
+                                      {format(new Date(step.at), "MMM dd, yyyy hh:mm a")}
+                                    </span>
+                                  )}
+                                </div>
+                                {step.remarks && (
+                                  <p className="text-muted-foreground">{step.remarks}</p>
+                                )}
+                                {step.adjustments && (
+                                  <div className="text-xs bg-muted/60 rounded p-2 mt-1 space-y-0.5">
+                                    {Object.entries(step.adjustments).map(([field, diff]) => (
+                                      <div key={field}>
+                                        Adjusted <span className="font-medium">{field}</span>:{" "}
+                                        {String(diff.from ?? "—")} → {String(diff.to ?? "—")}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </>
+                )}
+
                 <Separator />
 
                 {/* Audit Information */}
@@ -834,8 +1059,8 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
                 <p className="text-muted-foreground">Failed to load details</p>
               </div>
             )}
-          </ScrollArea>
-          <DialogFooter className="sticky bottom-0 z-10 bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
+          </div>
+          <DialogFooter className="bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
             <Button variant="outline" onClick={handleViewClose}>
               Close
             </Button>
@@ -849,14 +1074,17 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
 
       {/* Edit Dialog */}
       <Dialog open={editDialog} onOpenChange={handleEditClose}>
-        <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-hidden flex flex-col p-0">
-          <DialogHeader className="sticky top-0 z-10 bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
+        <DialogContent
+          noScroll
+          className="sm:max-w-2xl max-h-[90vh] overflow-hidden flex flex-col p-0 gap-0"
+        >
+          <DialogHeader className="bg-background/95 backdrop-blur-sm border-b shrink-0 px-6 pt-6 pb-4">
             <DialogTitle>Edit Loan Request</DialogTitle>
             <DialogDescription>
               Update the loan request details
             </DialogDescription>
           </DialogHeader>
-          <ScrollArea className="flex-1 px-6">
+          <div className="flex-1 min-h-0 overflow-y-auto px-6">
             {loadingDetails || loadingLoanTypes ? (
               <div className="flex items-center justify-center py-12">
                 <Loader2 className="h-6 w-6 animate-spin" />
@@ -972,20 +1200,20 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>
-                          Number of Installments
+                          Number of Installments <span className="text-destructive">*</span>
                         </FormLabel>
                         <FormControl>
                           <Input
                             type="number"
                             min="1"
-                            max="120"
-                            placeholder="Enter number of installments"
+                            max="6"
+                            placeholder="1-6"
                             disabled={isPending}
                             {...field}
                           />
                         </FormControl>
                         <FormDescription>
-                          Number of installments (1-120)
+                          Repayment tenure (1–6 months max)
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
@@ -1046,8 +1274,8 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
                 </form>
               </Form>
             )}
-          </ScrollArea>
-          <DialogFooter className="sticky bottom-0 z-10 bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
+          </div>
+          <DialogFooter className="bg-background/95 backdrop-blur-sm border-t shrink-0 px-6 py-4">
             <Button variant="outline" onClick={handleEditClose} disabled={isPending}>
               Cancel
             </Button>
@@ -1089,6 +1317,194 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
         </AlertDialogContent>
       </AlertDialog>
 
+      {/* Approve Dialog (Mandatory Remarks + Optional Adjustments) */}
+      <Dialog open={approveDialog} onOpenChange={setApproveDialog}>
+        <DialogContent noScroll className="sm:max-w-xl p-6">
+          <DialogHeader>
+            <DialogTitle>
+              Approve Loan Request {record.currentStep?.label ? `(${record.currentStep.label})` : ""}
+            </DialogTitle>
+            <DialogDescription>
+              Approve loan request for <strong>{record.empName}</strong> (Requested:{" "}
+              {new Intl.NumberFormat("en-PK", {
+                style: "currency",
+                currency: "PKR",
+                minimumFractionDigits: 0,
+              }).format(Number(record.amount))}). Remarks are mandatory.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            {canAdjustTerms && (
+              <div className="space-y-3 rounded-lg border bg-muted/40 p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                    Adjust Loan Terms (Optional)
+                  </span>
+                  {Number(adjustAmount) > 0 && Number(adjustInstallments) > 0 && (
+                    <span className="text-xs font-medium text-primary">
+                      Est. Installment:{" "}
+                      {new Intl.NumberFormat("en-PK", {
+                        style: "currency",
+                        currency: "PKR",
+                        maximumFractionDigits: 0,
+                      }).format(Number(adjustAmount) / Number(adjustInstallments))}
+                      /mo
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Amount (PKR)</Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      value={adjustAmount}
+                      onChange={(e) => setAdjustAmount(e.target.value)}
+                      disabled={isPending}
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label className="text-xs">Installments (1–6 Months)</Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      max="6"
+                      value={adjustInstallments}
+                      onChange={(e) => setAdjustInstallments(e.target.value)}
+                      disabled={isPending}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Repayment Start Month & Year</Label>
+                  <MonthYearPicker
+                    value={adjustRepaymentStart || undefined}
+                    onChange={(val) =>
+                      setAdjustRepaymentStart(
+                        typeof val === "string" ? val : val[0] || ""
+                      )
+                    }
+                    disabled={isPending}
+                    placeholder="Select month and year"
+                  />
+                </div>
+              </div>
+            )}
+            <div className="space-y-2">
+              <Label>
+                Approval Remarks <span className="text-destructive">*</span>
+              </Label>
+              <Textarea
+                placeholder="Enter approval remarks (min 3 characters)..."
+                rows={3}
+                value={approveRemarks}
+                onChange={(e) => setApproveRemarks(e.target.value)}
+                disabled={isPending}
+                className="resize-none"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setApproveDialog(false)}
+              disabled={isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleApprove}
+              disabled={isPending || approveRemarks.trim().length < 3}
+            >
+              {isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Confirm Approval
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Disburse Loan Dialog (Accounts Processing) */}
+      <Dialog open={disburseDialog} onOpenChange={setDisburseDialog}>
+        <DialogContent noScroll className="sm:max-w-xl p-6">
+          <DialogHeader>
+            <DialogTitle>Disburse / Issue Loan</DialogTitle>
+            <DialogDescription>
+              Record payout details for <strong>{record.empName}</strong> (PKR{" "}
+              {Number(record.amount).toLocaleString("en-US")}).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label>Disbursement Date</Label>
+                <DatePicker
+                  value={disburseDate}
+                  onChange={setDisburseDate}
+                  disabled={isPending}
+                  placeholder="Select disbursement date"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Payment Mode</Label>
+                <Select
+                  value={disburseMode}
+                  onValueChange={setDisburseMode}
+                  disabled={isPending}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="bank">Bank Transfer</SelectItem>
+                    <SelectItem value="cheque">Cheque</SelectItem>
+                    <SelectItem value="cash">Cash</SelectItem>
+                    <SelectItem value="payroll">Via Payroll</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Payment / Transaction Reference</Label>
+              <Input
+                placeholder="e.g. TRX-2027-001 or Cheque #"
+                value={disburseRef}
+                onChange={(e) => setDisburseRef(e.target.value)}
+                disabled={isPending}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>
+                Accounts Remarks <span className="text-destructive">*</span>
+              </Label>
+              <Textarea
+                placeholder="Enter payout remarks..."
+                rows={3}
+                value={disburseRemarks}
+                onChange={(e) => setDisburseRemarks(e.target.value)}
+                disabled={isPending}
+                className="resize-none"
+              />
+            </div>
+          </div>
+          <DialogFooter className="gap-2 sm:gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setDisburseDialog(false)}
+              disabled={isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleDisburse}
+              disabled={isPending || disburseRemarks.trim().length < 3}
+            >
+              {isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+              Complete Disbursement
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {/* Reject Confirmation Dialog */}
       <AlertDialog open={rejectDialog} onOpenChange={setRejectDialog}>
         <AlertDialogContent>
@@ -1129,7 +1545,19 @@ function RowActions({ row }: { row: { original: LoanRequestRow } }) {
   );
 }
 
-export const getColumns = (isAdmin: boolean): ColumnDef<LoanRequestRow>[] => {
+export const getColumns = (
+  permsOrAdmin: boolean | LoanColumnPermissions,
+): ColumnDef<LoanRequestRow>[] => {
+  const perms: LoanColumnPermissions =
+    typeof permsOrAdmin === "boolean"
+      ? {
+          isAdmin: permsOrAdmin,
+          canApproveGlobal: permsOrAdmin,
+          canDisburse: permsOrAdmin,
+          canEditDelete: permsOrAdmin,
+        }
+      : permsOrAdmin;
+
   const baseColumns: ColumnDef<LoanRequestRow>[] = [
     {
       accessorKey: "sNo",
@@ -1274,23 +1702,24 @@ export const getColumns = (isAdmin: boolean): ColumnDef<LoanRequestRow>[] => {
       accessorKey: "approvalStatus",
       header: () => (
         <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground text-center">
-          Approval Status
+          Workflow Stage
         </div>
       ),
       cell: ({ row }) => {
-        const status = row.original.approvalStatus;
+        const label = row.original.workflowLabel || row.original.approvalStatus;
+        const wf = row.original.workflowStatus;
         return (
           <div className="flex justify-center">
             <Badge
               variant={
-                status === "Approved"
+                wf === "completed" || wf === "in_process"
                   ? "default"
-                  : status === "Pending"
-                    ? "secondary"
-                    : "destructive"
+                  : wf === "rejected" || wf === "cancelled"
+                    ? "destructive"
+                    : "secondary"
               }
             >
-              {status}
+              {label}
             </Badge>
           </div>
         );
@@ -1324,12 +1753,10 @@ export const getColumns = (isAdmin: boolean): ColumnDef<LoanRequestRow>[] => {
     },
   ];
 
-  if (isAdmin) {
-    baseColumns.push({
-      id: "actions",
-      cell: ({ row }) => <RowActions row={row} />,
-    });
-  }
+  baseColumns.push({
+    id: "actions",
+    cell: ({ row }) => <RowActions row={row} perms={perms} />,
+  });
 
   return baseColumns;
 };

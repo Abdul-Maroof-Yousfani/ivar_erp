@@ -252,6 +252,21 @@ enum AccountRoleKey {
   /// Dr on store transfer inbound; Cr on COGS outbound — store     (31010001)
   STOCK_IN_TRADE_STORES
 
+  /// Dr Fabric purchases & returns; Cr on issue to vendor WIP       (35010003)
+  FABRIC_ASSET
+
+  /// Dr Accessories purchases & returns; Cr on issue to vendor WIP  (35010004)
+  ACCESSORIES_ASSET
+
+  /// Dr B-Grade garments produced/returned; Cr on refresh dispatch  (35010005)
+  B_GRADE_STOCK_ASSET
+
+  /// Dr Stock with Vendors / WIP when fabric or accessories issued
+  WIP_VENDOR_STOCK
+
+  /// Dr Finished goods stock on production batch completion          (35010001)
+  FINISHED_GOODS_ASSET
+
   /// Dr cost of goods sold on sales delivery
   COST_OF_GOODS_SOLD
 

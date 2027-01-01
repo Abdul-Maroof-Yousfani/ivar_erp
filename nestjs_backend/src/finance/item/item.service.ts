@@ -10,6 +10,7 @@ import {
 
 import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
 import { runInBackground } from '../../common/utils/run-in-background.util';
+import { normalizeBarcode, normalizeItemText } from './item-uniqueness.util';
 const includeMasterData = {
   brand: true,
   division: true,
@@ -34,24 +35,91 @@ export class ItemService {
     private activityLogs: ActivityLogsService,
   ) {}
 
+  private async validateItemUniqueness(params: {
+    excludeId?: string;
+    barCode: string | null;
+    description: string | null;
+    sizeId: string | null;
+    colorId: string | null;
+    checkBarCode?: boolean;
+    checkVariant?: boolean;
+  }): Promise<string | null> {
+    const {
+      excludeId,
+      barCode,
+      description,
+      sizeId,
+      colorId,
+      checkBarCode = true,
+      checkVariant = true,
+    } = params;
+
+    if (checkBarCode && barCode) {
+      const existingBarcode = await this.prisma.item.findFirst({
+        where: {
+          ...(excludeId ? { id: { not: excludeId } } : {}),
+          barCode: { equals: barCode, mode: 'insensitive' },
+        },
+        select: { id: true, itemId: true, barCode: true },
+      });
+      if (existingBarcode) {
+        return `Item with barcode ${barCode} already exists (Item ID: ${existingBarcode.itemId})`;
+      }
+    }
+
+    if (checkVariant && description) {
+      const existingVariant = await this.prisma.item.findFirst({
+        where: {
+          ...(excludeId ? { id: { not: excludeId } } : {}),
+          description: { equals: description, mode: 'insensitive' },
+          sizeId: sizeId ?? null,
+          colorId: colorId ?? null,
+        },
+        select: {
+          id: true,
+          itemId: true,
+          barCode: true,
+          description: true,
+          size: { select: { name: true } },
+          color: { select: { name: true } },
+        },
+      });
+      if (existingVariant) {
+        const sizeLabel = existingVariant.size?.name || 'None';
+        const colorLabel = existingVariant.color?.name || 'None';
+        const descLabel = existingVariant.description || description;
+        return `Item "${descLabel}" with size "${sizeLabel}" and color "${colorLabel}" already exists (Item ID: ${existingVariant.itemId}${existingVariant.barCode ? `, Barcode: ${existingVariant.barCode}` : ''})`;
+      }
+    }
+
+    return null;
+  }
+
   async create(createItemDto: CreateItemDto) {
     try {
-      if (createItemDto.barCode) {
-        const existingBarcode = await this.prisma.item.findFirst({
-          where: { barCode: createItemDto.barCode },
-        });
-        if (existingBarcode) {
-          return {
-            status: false,
-            message: `Item with barcode ${createItemDto.barCode} already exists`,
-          };
-        }
+      const barCode = normalizeBarcode(createItemDto.barCode);
+      const description = normalizeItemText(createItemDto.description);
+      const sizeId = normalizeItemText(createItemDto.sizeId);
+      const colorId = normalizeItemText(createItemDto.colorId);
+
+      const conflict = await this.validateItemUniqueness({
+        barCode,
+        description,
+        sizeId,
+        colorId,
+      });
+      if (conflict) {
+        return { status: false, message: conflict };
       }
 
       const nextId = await this.generateNextItemId();
       const data = await this.prisma.item.create({
         data: {
           ...createItemDto,
+          barCode: barCode ?? undefined,
+          description: description ?? undefined,
+          sizeId: sizeId ?? undefined,
+          colorId: colorId ?? undefined,
           itemId: nextId,
         },
       });
@@ -223,24 +291,59 @@ export class ItemService {
       if (!findResult)
         return { status: false, message: `Item with ID ${id} not found` };
 
-      if (
-        updateItemDto.barCode &&
-        updateItemDto.barCode !== findResult.barCode
-      ) {
-        const existingBarcode = await this.prisma.item.findFirst({
-          where: { barCode: updateItemDto.barCode },
-        });
-        if (existingBarcode) {
-          return {
-            status: false,
-            message: `Item with barcode ${updateItemDto.barCode} already exists`,
-          };
-        }
+      const existingBarCode = normalizeBarcode(findResult.barCode);
+      const nextBarCode =
+        updateItemDto.barCode !== undefined
+          ? normalizeBarcode(updateItemDto.barCode)
+          : existingBarCode;
+      const barCodeChanged =
+        updateItemDto.barCode !== undefined &&
+        nextBarCode !== null &&
+        nextBarCode.toLowerCase() !== (existingBarCode?.toLowerCase() ?? '');
+
+      const existingDesc = normalizeItemText(findResult.description);
+      const nextDesc =
+        updateItemDto.description !== undefined
+          ? normalizeItemText(updateItemDto.description)
+          : existingDesc;
+      const existingSizeId = findResult.sizeId ?? null;
+      const nextSizeId =
+        updateItemDto.sizeId !== undefined
+          ? normalizeItemText(updateItemDto.sizeId)
+          : existingSizeId;
+      const existingColorId = findResult.colorId ?? null;
+      const nextColorId =
+        updateItemDto.colorId !== undefined
+          ? normalizeItemText(updateItemDto.colorId)
+          : existingColorId;
+
+      const variantChanged =
+        (nextDesc?.toLowerCase() ?? null) !== (existingDesc?.toLowerCase() ?? null) ||
+        nextSizeId !== existingSizeId ||
+        nextColorId !== existingColorId;
+
+      const conflict = await this.validateItemUniqueness({
+        excludeId: id,
+        barCode: nextBarCode,
+        description: nextDesc,
+        sizeId: nextSizeId,
+        colorId: nextColorId,
+        checkBarCode: barCodeChanged,
+        checkVariant: variantChanged,
+      });
+      if (conflict) {
+        return { status: false, message: conflict };
       }
+
+      const sanitizedData: any = { ...updateItemDto };
+      if (updateItemDto.barCode !== undefined) sanitizedData.barCode = nextBarCode;
+      if (updateItemDto.description !== undefined) sanitizedData.description = nextDesc;
+      if (updateItemDto.sizeId !== undefined) sanitizedData.sizeId = nextSizeId;
+      if (updateItemDto.colorId !== undefined) sanitizedData.colorId = nextColorId;
 
       const data = await this.prisma.item.update({
         where: { id },
-        data: updateItemDto,
+        data: sanitizedData,
       });
       return { status: true, data, message: 'Item updated successfully' };
     } catch (error: any) {

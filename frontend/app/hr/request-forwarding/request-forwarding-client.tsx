@@ -7,12 +7,14 @@ import { CheckCircle2, DollarSign, CreditCard, Clock, Wallet } from "lucide-reac
 import { RequestForwardingForm, type RequestType, type RequestForwardingFormData } from "@/components/request-forwarding/request-forwarding-form";
 import { type EmployeeDropdownOption } from "@/lib/actions/employee";
 import { type Department } from "@/lib/actions/department";
+import { type Role } from "@/lib/actions/roles";
 import { type RequestForwardingConfiguration } from "@/lib/actions/request-forwarding";
 import { useAuth } from "@/components/providers/auth-provider";
 
 interface RequestForwardingClientProps {
   employees: EmployeeDropdownOption[];
   departments: Department[];
+  roles?: Role[];
   initialRequestType: RequestType;
   initialConfig: RequestForwardingConfiguration | null;
 }
@@ -20,6 +22,7 @@ interface RequestForwardingClientProps {
 export function RequestForwardingClient({
   employees,
   departments,
+  roles = [],
   initialRequestType,
   initialConfig,
 }: RequestForwardingClientProps) {
@@ -80,7 +83,10 @@ export function RequestForwardingClient({
       approvalFlow: config.approvalFlow as "auto-approved" | "multi-level" | "duration-based",
       levels: config.approvalLevels.map((level) => ({
         level: level.level,
+        label: level.label || undefined,
         approverType: level.approverType as RequestForwardingFormData["levels"][number]["approverType"],
+        roleId: level.roleId || undefined,
+        canAdjust: Boolean(level.canAdjust),
         departmentHeadMode: level.departmentHeadMode as "auto" | "specific" | undefined,
         specificEmployeeId: level.specificEmployeeId || undefined,
         departmentId: level.departmentId || undefined,
@@ -192,6 +198,7 @@ export function RequestForwardingClient({
                   onFormDataChange={handleFormDataChange}
                   employees={employees}
                   departments={departments}
+                  roles={roles}
                   loadingData={false}
                   title={tab.title}
                   description={tab.description}

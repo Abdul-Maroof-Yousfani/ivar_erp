@@ -2422,23 +2422,37 @@ export class PayrollService {
         }
 
         // 1. Calculate Disbursement (Addition)
+        // Skip salary addition if Accounts paid separately via bank/cash/cheque
+        const paymentMode = (loan.paymentMode || '').toLowerCase();
+        const isSeparatePayout = ['bank', 'cash', 'cheque'].includes(
+          paymentMode,
+        );
+
         // Check if the loan was disbursed in the current payroll month/year
         let matchesDisbursementMonth = false;
-        if (loan.disbursedAt) {
-          const disbursedDate = new Date(loan.disbursedAt);
-          const disbursedM = String(disbursedDate.getMonth() + 1).padStart(2, '0');
-          const disbursedY = String(disbursedDate.getFullYear());
-          matchesDisbursementMonth =
-            disbursedM === normalizedMonthForComparison &&
-            disbursedY === normalizedYearForComparison;
-        } else if (loan.updatedAt) {
-          // Fallback to checking updatedAt
-          const updatedDate = new Date(loan.updatedAt);
-          const updatedM = String(updatedDate.getMonth() + 1).padStart(2, '0');
-          const updatedY = String(updatedDate.getFullYear());
-          matchesDisbursementMonth =
-            updatedM === normalizedMonthForComparison &&
-            updatedY === normalizedYearForComparison;
+        if (!isSeparatePayout) {
+          if (loan.disbursedAt) {
+            const disbursedDate = new Date(loan.disbursedAt);
+            const disbursedM = String(disbursedDate.getMonth() + 1).padStart(
+              2,
+              '0',
+            );
+            const disbursedY = String(disbursedDate.getFullYear());
+            matchesDisbursementMonth =
+              disbursedM === normalizedMonthForComparison &&
+              disbursedY === normalizedYearForComparison;
+          } else if (loan.updatedAt) {
+            // Fallback to checking updatedAt for legacy rows without disbursedAt
+            const updatedDate = new Date(loan.updatedAt);
+            const updatedM = String(updatedDate.getMonth() + 1).padStart(
+              2,
+              '0',
+            );
+            const updatedY = String(updatedDate.getFullYear());
+            matchesDisbursementMonth =
+              updatedM === normalizedMonthForComparison &&
+              updatedY === normalizedYearForComparison;
+          }
         }
 
         if (matchesDisbursementMonth) {

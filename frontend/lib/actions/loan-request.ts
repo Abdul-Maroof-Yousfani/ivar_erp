@@ -1,6 +1,18 @@
 "use server";
 import { authFetch } from "@/lib/auth";
 
+export interface LoanTimelineEntry {
+  key: string;
+  level?: number | null;
+  title: string;
+  state: "done" | "current" | "rejected" | "skipped" | "upcoming" | "cancelled";
+  actor?: { name: string; role: string } | null;
+  assignee?: { name: string; role: string } | null;
+  remarks?: string | null;
+  adjustments?: Record<string, { from: unknown; to: unknown }> | null;
+  at?: string | null;
+}
+
 export interface LoanRequest {
   id: string;
   employeeId: string;
@@ -23,14 +35,43 @@ export interface LoanRequest {
     name: string;
   };
   amount: number | string;
+  requestedAmount?: number | string;
+  installmentAmount?: number;
   requestedDate: string;
   repaymentStartMonthYear?: string;
   numberOfInstallments?: number;
   reason: string;
   additionalDetails?: string;
   status: string; // 'pending' | 'approved' | 'rejected' | 'disbursed' | 'completed' | 'cancelled'
-  approvalStatus: string; // 'pending' | 'approved' | 'rejected'
+  approvalStatus: string; // 'pending' | 'approved' | 'rejected' | 'cancelled'
+  workflowStatus?: "pending" | "in_process" | "completed" | "rejected" | "cancelled";
+  workflowLabel?: string;
+  currentStep?: {
+    level: number;
+    label: string;
+    approverType: string;
+    approverUserId?: string | null;
+    approverRoleId?: string | null;
+    canAdjust?: boolean;
+    assignee?: string | null;
+  } | null;
+  canCancel?: boolean;
+  canEdit?: boolean;
+  rejection?: {
+    level?: number | null;
+    label: string;
+    by?: string | null;
+    remarks?: string | null;
+    at?: string | null;
+  } | null;
+  timeline?: LoanTimelineEntry[];
   paidAmount?: number;
+  remainingBalance?: number;
+  paidInstallments?: number;
+  isRepaid?: boolean;
+  disbursedAt?: string;
+  paymentMode?: string;
+  paymentReference?: string;
   approvedById?: string;
   approvedBy?: {
     id: string;
@@ -64,6 +105,7 @@ export async function getLoanRequests(params?: {
   loanTypeId?: string;
   status?: string;
   approvalStatus?: string;
+  workflowStatus?: string;
   requestedDate?: string;
   repaymentStartMonthYear?: string;
 }): Promise<{ status: boolean; data?: LoanRequest[]; message?: string }> {
@@ -73,6 +115,7 @@ export async function getLoanRequests(params?: {
     if (params?.loanTypeId) queryParams.append("loanTypeId", params.loanTypeId);
     if (params?.status) queryParams.append("status", params.status);
     if (params?.approvalStatus) queryParams.append("approvalStatus", params.approvalStatus);
+    if (params?.workflowStatus) queryParams.append("workflowStatus", params.workflowStatus);
     if (params?.requestedDate) queryParams.append("requestedDate", params.requestedDate);
     if (params?.repaymentStartMonthYear) queryParams.append("repaymentStartMonthYear", params.repaymentStartMonthYear);
     const res = await authFetch(`/loan-requests?${queryParams.toString()}`, {});
@@ -115,7 +158,7 @@ export async function createLoanRequest(data: {
   amount: number;
   requestedDate: string;
   repaymentStartMonthYear?: string;
-  numberOfInstallments?: number;
+  numberOfInstallments: number;
   reason: string;
   additionalDetails?: string;
 }): Promise<{ status: boolean; data?: LoanRequest | LoanRequest[]; message?: string }> {
@@ -158,7 +201,6 @@ export async function updateLoanRequest(
     numberOfInstallments?: number;
     reason?: string;
     additionalDetails?: string;
-    status?: string;
   }
 ): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
   try {
@@ -177,12 +219,20 @@ export async function updateLoanRequest(
   }
 }
 
-// Approve loan request
-export async function approveLoanRequest(id: string): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
+// Approve loan request (with mandatory remarks & optional adjustments)
+export async function approveLoanRequest(
+  id: string,
+  payload: {
+    remarks: string;
+    amount?: number;
+    numberOfInstallments?: number;
+    repaymentStartMonthYear?: string;
+  }
+): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
   try {
     const res = await authFetch(`/loan-requests/${id}/approve`, {
       method: "POST",
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const errorData = res.data || { message: "Failed to approve loan request" };
@@ -195,12 +245,15 @@ export async function approveLoanRequest(id: string): Promise<{ status: boolean;
   }
 }
 
-// Reject loan request
-export async function rejectLoanRequest(id: string, rejectionReason?: string): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
+// Reject loan request (with mandatory remarks)
+export async function rejectLoanRequest(
+  id: string,
+  remarks: string
+): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
   try {
     const res = await authFetch(`/loan-requests/${id}/reject`, {
       method: "POST",
-      body: JSON.stringify({ rejectionReason }),
+      body: JSON.stringify({ remarks, rejectionReason: remarks }),
     });
     if (!res.ok) {
       const errorData = res.data || { message: "Failed to reject loan request" };
@@ -210,6 +263,57 @@ export async function rejectLoanRequest(id: string, rejectionReason?: string): P
   } catch (error) {
     console.error("Error rejecting loan request:", error);
     return { status: false, message: error instanceof Error ? error.message : "Failed to reject loan request" };
+  }
+}
+
+// Disburse approved loan request (Accounts: In process -> Completed)
+export async function disburseLoanRequest(
+  id: string,
+  payload: {
+    disbursedAt?: string;
+    paymentMode: string;
+    paymentReference?: string;
+    remarks: string;
+  }
+): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
+  try {
+    const res = await authFetch(`/loan-requests/${id}/disburse`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errorData = res.data || { message: "Failed to disburse loan request" };
+      return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    return res.data;
+  } catch (error) {
+    console.error("Error disbursing loan request:", error);
+    return { status: false, message: error instanceof Error ? error.message : "Failed to disburse loan request" };
+  }
+}
+
+// Reassign pending approval step (Admin)
+export async function reassignLoanStep(
+  id: string,
+  payload: {
+    level: number;
+    approverUserId: string;
+    remarks: string;
+  }
+): Promise<{ status: boolean; data?: LoanRequest; message?: string }> {
+  try {
+    const res = await authFetch(`/loan-requests/${id}/reassign`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errorData = res.data || { message: "Failed to reassign loan step" };
+      return { status: false, message: errorData.message || `HTTP error! status: ${res.status}` };
+    }
+    return res.data;
+  } catch (error) {
+    console.error("Error reassigning loan step:", error);
+    return { status: false, message: error instanceof Error ? error.message : "Failed to reassign loan step" };
   }
 }
 

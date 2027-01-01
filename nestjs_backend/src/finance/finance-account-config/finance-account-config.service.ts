@@ -92,6 +92,18 @@ export class FinanceAccountConfigService {
   }
 
   /**
+   * Resolve a single account ID by role key without throwing when unconfigured.
+   */
+  async resolveAccountOptional(key: AccountRoleKey, tx?: any): Promise<string | null> {
+    const client = tx ?? this.prisma;
+    const config = await client.financeAccountConfig.findUnique({
+      where: { key: key as any },
+      select: { accountId: true },
+    });
+    return config?.accountId ?? null;
+  }
+
+  /**
    * Resolve multiple keys at once. Returns a map of key → accountId.
    * Throws if any key is missing.
    */

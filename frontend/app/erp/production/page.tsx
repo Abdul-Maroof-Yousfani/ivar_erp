@@ -127,11 +127,11 @@ export default function ProductionPage() {
   return (
     <div className="flex-1 space-y-6 p-6 max-w-[1600px] mx-auto">
       {/* ── Top Header ── */}
-      <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+      <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-              Production & Garment Costing Engine
+              Production &amp; Garment Costing Engine
             </h1>
             <Badge variant="outline" className="border-indigo-500/30 text-indigo-700 dark:text-indigo-300 bg-indigo-500/10 font-semibold">
               Unified Manufacturing
@@ -142,14 +142,26 @@ export default function ProductionPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 w-full md:w-auto">
-          <Button onClick={loadData} variant="outline" size="icon" title="Refresh">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button onClick={loadData} variant="outline" size="icon" className="h-9 w-9 shrink-0" title="Refresh">
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+          </Button>
+          <Button asChild variant="outline" className="h-9 px-3.5 whitespace-nowrap font-medium">
+            <Link href="/erp/inventory/fabric-accessories-ledger">
+              <Layers className="h-4 w-4 mr-1.5 text-emerald-600" />
+              Fabric/Acc Ledger
+            </Link>
+          </Button>
+          <Button asChild variant="outline" className="h-9 px-3.5 whitespace-nowrap font-medium">
+            <Link href="/erp/production/b-grade-ledger">
+              <AlertTriangle className="h-4 w-4 mr-1.5 text-amber-600" />
+              B-Grade Ledger
+            </Link>
           </Button>
           <Button
             onClick={handleOpenIssueFabric}
             variant="outline"
-            className="border-indigo-500/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 font-medium"
+            className="h-9 px-3.5 whitespace-nowrap border-indigo-500/30 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 font-medium"
           >
             <Scissors className="h-4 w-4 mr-1.5 text-indigo-500" />
             Issue Fabric
@@ -159,7 +171,7 @@ export default function ProductionPage() {
               setActiveTrackerIdForProduction(undefined);
               setIsCreateOpen(true);
             }}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm font-medium"
+            className="h-9 px-4 whitespace-nowrap bg-indigo-600 hover:bg-indigo-700 text-white shadow-sm font-medium"
           >
             <Plus className="h-4 w-4 mr-1.5" />
             New Production Entry
@@ -557,7 +569,16 @@ export default function ProductionPage() {
                           </TableCell>
 
                           <TableCell className="text-right font-mono font-semibold text-indigo-700">
-                            {issued.toLocaleString()} {formatUom(tracker.item?.uom)}
+                            <div>{issued.toLocaleString()} {formatUom(tracker.item?.uom)}</div>
+                            {(() => {
+                              const fRate = Number(tracker.unitCost || tracker.item?.unitCost || tracker.item?.unitPrice || 0);
+                              const fAmt = issued * fRate;
+                              return fAmt > 0 ? (
+                                <div className="text-[11px] font-normal text-muted-foreground">
+                                  Rs {fAmt.toLocaleString('en-PK', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                                </div>
+                              ) : null;
+                            })()}
                           </TableCell>
 
                           <TableCell>

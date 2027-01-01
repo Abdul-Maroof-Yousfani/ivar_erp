@@ -42,6 +42,7 @@ export class RequestForwardingService {
     const deptIds = new Set<string>();
     const subDeptIds = new Set<string>();
     const userIds = new Set<string>();
+    const roleIds = new Set<string>();
 
     configurations.forEach((config) => {
       if (config.createdById) userIds.add(config.createdById);
@@ -49,11 +50,12 @@ export class RequestForwardingService {
       config.approvalLevels.forEach((level) => {
         if (level.departmentId) deptIds.add(level.departmentId);
         if (level.subDepartmentId) subDeptIds.add(level.subDepartmentId);
+        if (level.roleId) roleIds.add(level.roleId);
       });
     });
 
     // Fetch Master DB data in parallel
-    const [departments, subDepartments, users] = await Promise.all([
+    const [departments, subDepartments, users, roles] = await Promise.all([
       this.prisma.department.findMany({
         where: { id: { in: Array.from(deptIds) } },
         select: { id: true, name: true },
@@ -66,12 +68,19 @@ export class RequestForwardingService {
         where: { id: { in: Array.from(userIds) } },
         select: { id: true, firstName: true, lastName: true, email: true },
       }),
+      roleIds.size > 0
+        ? this.prismaMaster.role.findMany({
+            where: { id: { in: Array.from(roleIds) } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as { id: string; name: string }[]),
     ]);
 
     // Create maps for quick lookup
     const deptMap = new Map(departments.map((d) => [d.id, d]));
     const subDeptMap = new Map(subDepartments.map((sd) => [sd.id, sd]));
     const userMap = new Map(users.map((u) => [u.id, u]));
+    const roleMap = new Map(roles.map((r) => [r.id, r]));
 
     // Map the results back
     const mapped = configurations.map((config) => ({
@@ -90,6 +99,7 @@ export class RequestForwardingService {
         subDepartment: level.subDepartmentId
           ? subDeptMap.get(level.subDepartmentId) || null
           : null,
+        role: level.roleId ? roleMap.get(level.roleId) || null : null,
       })),
     }));
 
@@ -127,16 +137,18 @@ export class RequestForwardingService {
     const deptIds = new Set<string>();
     const subDeptIds = new Set<string>();
     const userIds = new Set<string>();
+    const roleIds = new Set<string>();
 
     if (configuration.createdById) userIds.add(configuration.createdById);
     if (configuration.updatedById) userIds.add(configuration.updatedById);
     configuration.approvalLevels.forEach((level) => {
       if (level.departmentId) deptIds.add(level.departmentId);
       if (level.subDepartmentId) subDeptIds.add(level.subDepartmentId);
+      if (level.roleId) roleIds.add(level.roleId);
     });
 
     // Fetch Master DB data in parallel
-    const [departments, subDepartments, users] = await Promise.all([
+    const [departments, subDepartments, users, roles] = await Promise.all([
       this.prisma.department.findMany({
         where: { id: { in: Array.from(deptIds) } },
         select: { id: true, name: true },
@@ -149,12 +161,19 @@ export class RequestForwardingService {
         where: { id: { in: Array.from(userIds) } },
         select: { id: true, firstName: true, lastName: true, email: true },
       }),
+      roleIds.size > 0
+        ? this.prismaMaster.role.findMany({
+            where: { id: { in: Array.from(roleIds) } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([] as { id: string; name: string }[]),
     ]);
 
     // Create maps for quick lookup
     const deptMap = new Map(departments.map((d) => [d.id, d]));
     const subDeptMap = new Map(subDepartments.map((sd) => [sd.id, sd]));
     const userMap = new Map(users.map((u) => [u.id, u]));
+    const roleMap = new Map(roles.map((r) => [r.id, r]));
 
     // Map the results back
     const mapped = {
@@ -173,6 +192,7 @@ export class RequestForwardingService {
         subDepartment: level.subDepartmentId
           ? subDeptMap.get(level.subDepartmentId) || null
           : null,
+        role: level.roleId ? roleMap.get(level.roleId) || null : null,
       })),
     };
 
@@ -206,6 +226,10 @@ export class RequestForwardingService {
         !level.specificEmployeeId
       ) {
         throw new BadRequestException(`${prefix}: Specific employee is required`);
+      }
+
+      if (level.approverType === 'role' && !level.roleId) {
+        throw new BadRequestException(`${prefix}: Role is required`);
       }
 
       if (
@@ -351,7 +375,10 @@ export class RequestForwardingService {
           data: body.levels.map((level) => ({
             configurationId: configuration.id,
             level: level.level,
+            label: level.label?.trim() || null,
             approverType: level.approverType,
+            roleId: level.approverType === 'role' ? level.roleId || null : null,
+            canAdjust: Boolean(level.canAdjust),
             departmentHeadMode: level.departmentHeadMode || null,
             specificEmployeeId: level.specificEmployeeId || null,
             departmentId: level.departmentId || null,
@@ -545,7 +572,10 @@ export class RequestForwardingService {
             data: body.levels.map((level) => ({
               configurationId: configuration?.id,
               level: level.level,
+              label: level.label?.trim() || null,
               approverType: level.approverType,
+              roleId: level.approverType === 'role' ? level.roleId || null : null,
+              canAdjust: Boolean(level.canAdjust),
               departmentHeadMode: level.departmentHeadMode || null,
               specificEmployeeId: level.specificEmployeeId || null,
               departmentId: level.departmentId || null,

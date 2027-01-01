@@ -9,7 +9,9 @@ export async function getStockLedger(filters?: {
     locationId?: string;
     movementType?: MovementType;
     itemId?: string;
+    supplierId?: string;
     referenceType?: string;
+    ledgerGroup?: 'ALL' | 'FABRIC' | 'ACCESSORIES' | 'B_GRADE';
     page?: number;
     limit?: number;
     search?: string;
@@ -20,7 +22,9 @@ export async function getStockLedger(filters?: {
         if (filters?.locationId) queryParams.append("locationId", filters.locationId);
         if (filters?.movementType) queryParams.append("movementType", filters.movementType);
         if (filters?.itemId) queryParams.append("itemId", filters.itemId);
+        if (filters?.supplierId) queryParams.append("supplierId", filters.supplierId);
         if (filters?.referenceType) queryParams.append("referenceType", filters.referenceType);
+        if (filters?.ledgerGroup && filters.ledgerGroup !== 'ALL') queryParams.append("ledgerGroup", filters.ledgerGroup);
         if (filters?.page) queryParams.append("page", String(filters.page));
         if (filters?.limit) queryParams.append("limit", String(filters.limit));
         if (filters?.search) queryParams.append("search", filters.search);

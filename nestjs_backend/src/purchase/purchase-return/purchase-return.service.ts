@@ -2,6 +2,10 @@ import { Injectable, BadRequestException, NotFoundException } from '@nestjs/comm
 import { PrismaService } from '../../prisma/prisma.service';
 import { CreatePurchaseReturnDto, ReturnSourceType } from './dto/create-purchase-return.dto';
 import { UpdatePurchaseReturnDto } from './dto/update-purchase-return.dto';
+import { AccountingService } from '../../finance/accounting/accounting.service';
+import { FinanceAccountConfigService } from '../../finance/finance-account-config/finance-account-config.service';
+import { AccountRoleKey } from '../../finance/finance-account-config/dto/finance-account-config.dto';
+import { generateNextJvNumber, generateNextFolioNumber } from '../../common/utils/voucher-number.util';
 
 import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
 import { runInBackground } from '../../common/utils/run-in-background.util';
@@ -11,6 +15,8 @@ export class PurchaseReturnService {
   constructor(
     private prisma: PrismaService,
     private activityLogs: ActivityLogsService,
+    private accounting: AccountingService,
+    private financeConfig: FinanceAccountConfigService,
   ) {}
 
   async create(createDto: CreatePurchaseReturnDto, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
@@ -102,17 +108,26 @@ export class PurchaseReturnService {
   }
 
   async findAll(status?: string) {
+    const normalizedStatus = status?.trim();
+    const shouldFilterStatus =
+      Boolean(normalizedStatus) &&
+      normalizedStatus !== 'ALL' &&
+      normalizedStatus !== 'undefined' &&
+      normalizedStatus !== 'null';
     return this.prisma.purchaseReturn.findMany({
-      where: status && status !== 'ALL' ? { status } : {},
+      where: shouldFilterStatus ? { status: normalizedStatus } : {},
       include: {
         items: {
           include: {
-            item: true,
+            item: {
+              include: { category: true },
+            },
           },
         },
         grn: true,
         landedCost: true,
         purchaseInvoice: true,
+        debitNote: true,
         supplier: true,
         warehouse: true,
       },
@@ -129,7 +144,9 @@ export class PurchaseReturnService {
             grnItem: true,
             landedCostItem: true,
             purchaseInvoiceItem: true,
-            item: true,
+            item: {
+              include: { category: true },
+            },
           },
         },
         grn: {
@@ -144,7 +161,13 @@ export class PurchaseReturnService {
         },
         purchaseInvoice: true,
         debitNote: true,
-        supplier: true,
+        supplier: {
+          include: {
+            chartOfAccounts: {
+              select: { id: true, code: true, name: true, parentId: true },
+            },
+          },
+        },
         warehouse: true,
       },
     });
@@ -232,21 +255,27 @@ export class PurchaseReturnService {
     try {
       const purchaseReturn = await this.findOne(id);
 
-      if (status === 'APPROVED' && purchaseReturn.status === 'SUBMITTED') {
-        // Process inventory adjustment (Stock Ledger & Inventory Table)
-        await this.processInventoryAdjustment(purchaseReturn);
-
-        // Process financial impact if Case 2 (Post-Invoice Return)
-        await this.processFinancialAdjustment(purchaseReturn);
+      if (purchaseReturn.status === 'APPROVED' && status === 'APPROVED') {
+        throw new BadRequestException('Purchase return is already approved');
       }
 
-      const updated = await this.prisma.purchaseReturn.update({
-        where: { id },
-        data: {
-          status,
-          approvedBy: status === 'APPROVED' ? approvedBy : purchaseReturn.approvedBy,
-          approvedAt: status === 'APPROVED' ? new Date() : purchaseReturn.approvedAt,
-        },
+      const updated = await this.prisma.$transaction(async (tx) => {
+        if (status === 'APPROVED' && purchaseReturn.status === 'SUBMITTED') {
+          // 1. Process inventory adjustment (Stock Ledger & Inventory Table)
+          await this.processInventoryAdjustment(purchaseReturn, tx);
+
+          // 2. Process financial impact (DebitNote, PurchaseInvoice, SupplierLedger, JV & General Ledger)
+          await this.processFinancialAdjustment(purchaseReturn, tx);
+        }
+
+        return tx.purchaseReturn.update({
+          where: { id },
+          data: {
+            status,
+            approvedBy: status === 'APPROVED' ? (approvedBy || ctx?.userId || 'system') : purchaseReturn.approvedBy,
+            approvedAt: status === 'APPROVED' ? new Date() : purchaseReturn.approvedAt,
+          },
+        });
       });
 
       runInBackground(
@@ -287,74 +316,305 @@ export class PurchaseReturnService {
     }
   }
 
-  private async processFinancialAdjustment(purchaseReturn: any) {
-    // Find associated Purchase Invoice
+  private async resolveReturnPayableAccount(tx: any, supplierId: string, supplierData?: any): Promise<{ accountId: string; tagAccountId?: string | null }> {
+    const supplier = supplierData || await tx.supplier.findUnique({
+      where: { id: supplierId },
+      include: { chartOfAccounts: { select: { id: true, code: true, name: true, parentId: true } } },
+    });
+
+    let controlAccount = await tx.chartOfAccount.findFirst({
+      where: {
+        OR: [
+          { code: '20' },
+          { code: '2001' },
+          { name: { contains: 'Payables (Creditors)', mode: 'insensitive' } },
+          { name: { contains: 'A/P PARTIES', mode: 'insensitive' } },
+        ],
+        isActive: true,
+      },
+      select: { id: true, code: true, name: true },
+    });
+
+    if (!controlAccount) {
+      const fallbackApId = await this.financeConfig.resolveAccountOptional(AccountRoleKey.AP_PARTIES, tx);
+      if (fallbackApId) {
+        controlAccount = await tx.chartOfAccount.findUnique({
+          where: { id: fallbackApId },
+          select: { id: true, code: true, name: true },
+        });
+      }
+    }
+
+    let vendorAccount: any = supplier?.chartOfAccounts?.[0] ?? null;
+    if (!vendorAccount && supplier && controlAccount) {
+      vendorAccount = await tx.chartOfAccount.findFirst({
+        where: {
+          parentId: controlAccount.id,
+          OR: [
+            { code: supplier.code },
+            { name: { contains: supplier.name, mode: 'insensitive' } },
+          ],
+          isActive: true,
+        },
+        select: { id: true, code: true, name: true, parentId: true },
+      });
+    }
+    if (!vendorAccount && supplier) {
+      vendorAccount = await tx.chartOfAccount.findFirst({
+        where: { name: { contains: supplier.name, mode: 'insensitive' }, isActive: true },
+        select: { id: true, code: true, name: true, parentId: true },
+      });
+    }
+
+    if (controlAccount && vendorAccount) {
+      return { accountId: controlAccount.id, tagAccountId: vendorAccount.id };
+    }
+    if (vendorAccount) {
+      return { accountId: vendorAccount.id, tagAccountId: null };
+    }
+    if (controlAccount) {
+      return { accountId: controlAccount.id, tagAccountId: null };
+    }
+
+    const defaultLiability = await tx.chartOfAccount.findFirst({
+      where: { type: 'LIABILITY', isGroup: false, isActive: true },
+      select: { id: true },
+    });
+    return { accountId: defaultLiability?.id || '', tagAccountId: null };
+  }
+
+  private async resolveReturnCreditAccounts(
+    tx: any,
+    purchaseReturn: any,
+    purchaseInvoice: any | null,
+  ): Promise<Array<{ accountId: string; amount: number; label: string }>> {
+    const fabricAssetId =
+      (await this.financeConfig.resolveAccountOptional(AccountRoleKey.FABRIC_ASSET, tx)) ||
+      (await tx.chartOfAccount.findFirst({ where: { code: '35010003', isActive: true }, select: { id: true } }))?.id ||
+      null;
+
+    const accessoriesAssetId =
+      (await this.financeConfig.resolveAccountOptional(AccountRoleKey.ACCESSORIES_ASSET, tx)) ||
+      (await tx.chartOfAccount.findFirst({ where: { code: '35010004', isActive: true }, select: { id: true } }))?.id ||
+      null;
+
+    const generalReturnId =
+      (await this.financeConfig.resolveAccountOptional(AccountRoleKey.PURCHASES_RETURN, tx)) ||
+      (await tx.chartOfAccount.findFirst({
+        where: {
+          OR: [{ code: '41010001' }, { name: { contains: 'PURCHASE RETURN', mode: 'insensitive' } }],
+          isGroup: false,
+          isActive: true,
+        },
+        select: { id: true },
+      }))?.id ||
+      (await this.financeConfig.resolveAccountOptional(AccountRoleKey.PURCHASES_LOCAL, tx)) ||
+      null;
+
+    const piType = (purchaseInvoice?.purchaseType || '').trim().toUpperCase();
+    const bucketAmounts = new Map<string, { accountId: string; amount: number; label: string }>();
+
+    const addBucket = (accountId: string | null, amount: number, label: string) => {
+      if (!accountId || amount <= 0) return;
+      const prev = bucketAmounts.get(accountId);
+      if (prev) prev.amount += amount;
+      else bucketAmounts.set(accountId, { accountId, amount, label });
+    };
+
+    for (const line of purchaseReturn.items || []) {
+      const lineAmt = Number(line.lineTotal || 0);
+      if (lineAmt <= 0) continue;
+
+      const itemType = (line.item?.itemType || '').toUpperCase();
+      const categoryName = (line.item?.category?.name || '').trim().toLowerCase();
+
+      if (itemType === 'RAW_FABRIC' || piType === 'FABRIC PURCHASED') {
+        addBucket(fabricAssetId || generalReturnId, lineAmt, 'Fabric Current Asset Reversal');
+      } else if (
+        itemType === 'ACCESSORY' ||
+        ['accessories', 'accessory'].includes(categoryName) ||
+        piType === 'ACCESSORIES PURCHASED'
+      ) {
+        addBucket(accessoriesAssetId || generalReturnId, lineAmt, 'Accessories Current Asset Reversal');
+      } else {
+        addBucket(generalReturnId, lineAmt, 'Purchase Return');
+      }
+    }
+
+    // Handle tax/rounding difference if totalAmount differs from sum of item lineTotals
+    const assignedTotal = Array.from(bucketAmounts.values()).reduce((s, b) => s + b.amount, 0);
+    const totalAmount = Number(purchaseReturn.totalAmount || 0);
+    if (totalAmount - assignedTotal > 0.01 && generalReturnId) {
+      addBucket(generalReturnId, totalAmount - assignedTotal, 'Purchase Return Adjustment');
+    }
+
+    return Array.from(bucketAmounts.values());
+  }
+
+  private async processFinancialAdjustment(purchaseReturn: any, tx: any) {
+    // 1. Find associated Purchase Invoice (if any)
     let purchaseInvoice: any = null;
 
     if (purchaseReturn.sourceType === 'PURCHASE_INVOICE' && purchaseReturn.purchaseInvoiceId) {
-      purchaseInvoice = await this.prisma.purchaseInvoice.findUnique({
+      purchaseInvoice = await tx.purchaseInvoice.findUnique({
         where: { id: purchaseReturn.purchaseInvoiceId },
       });
     } else if (purchaseReturn.sourceType === 'GRN' && purchaseReturn.grnId) {
-      purchaseInvoice = await this.prisma.purchaseInvoice.findFirst({
-        where: { 
+      purchaseInvoice = await tx.purchaseInvoice.findFirst({
+        where: {
           grnId: purchaseReturn.grnId,
-          status: 'APPROVED'
-        }
+          status: 'APPROVED',
+        },
       });
     } else if (purchaseReturn.sourceType === 'LANDED_COST' && purchaseReturn.landedCostId) {
-      purchaseInvoice = await this.prisma.purchaseInvoice.findFirst({
-        where: { 
+      purchaseInvoice = await tx.purchaseInvoice.findFirst({
+        where: {
           landedCostId: purchaseReturn.landedCostId,
-          status: 'APPROVED'
-        }
+          status: 'APPROVED',
+        },
       });
     }
 
-    if (!purchaseInvoice) {
-      console.log('No approved Purchase Invoice found for this return source. Skipping financial adjustment.');
-      return;
-    }
+    const totalAmount = Number(purchaseReturn.totalAmount || 0);
+    if (totalAmount <= 0) return null;
 
-    console.log(`Found Purchase Invoice ${purchaseInvoice.invoiceNumber}. Processing adjustment against Debit Note.`);
+    const returnDate = purchaseReturn.returnDate ? new Date(purchaseReturn.returnDate) : new Date();
+    let debitNote: any = null;
 
-    // Generate Debit Note Number
-    const debitNoteNo = `DN-${Date.now()}`;
-
-    return this.prisma.$transaction(async (tx) => {
-      // 1. Create Debit Note
-      const debitNote = await tx.debitNote.create({
+    // 2. Create Debit Note & update linked Purchase Invoice if present
+    if (purchaseInvoice) {
+      const debitNoteNo = `DN-${Date.now()}`;
+      debitNote = await tx.debitNote.create({
         data: {
           debitNoteNo,
-          date: new Date(),
-          amount: purchaseReturn.totalAmount,
+          date: returnDate,
+          amount: totalAmount,
           purchaseReturnId: purchaseReturn.id,
           purchaseInvoiceId: purchaseInvoice.id,
           supplierId: purchaseReturn.supplierId,
           status: 'APPROVED',
-        }
+        },
       });
 
-      // 2. Update Purchase Invoice
-      // Important: totalAmount remains unchanged (original value)
-      // returnAmount is incremented
-      // remainingAmount is reduced
-      const newReturnAmount = Number(purchaseInvoice.returnAmount || 0) + Number(purchaseReturn.totalAmount);
-      const newRemainingAmount = Number(purchaseInvoice.totalAmount) - Number(purchaseInvoice.paidAmount) - newReturnAmount;
+      const newReturnAmount = Number(purchaseInvoice.returnAmount || 0) + totalAmount;
+      const newRemainingAmount =
+        Number(purchaseInvoice.totalAmount) - Number(purchaseInvoice.paidAmount) - newReturnAmount;
 
       await tx.purchaseInvoice.update({
         where: { id: purchaseInvoice.id },
         data: {
           returnAmount: newReturnAmount,
           remainingAmount: Math.max(0, newRemainingAmount),
-          paymentStatus: newRemainingAmount <= 0.01 ? 'FULLY_PAID' : (Number(purchaseInvoice.paidAmount) > 0 ? 'PARTIALLY_PAID' : 'UNPAID')
-        }
+          paymentStatus:
+            newRemainingAmount <= 0.01
+              ? 'FULLY_PAID'
+              : Number(purchaseInvoice.paidAmount) > 0
+                ? 'PARTIALLY_PAID'
+                : 'UNPAID',
+        },
+      });
+    }
+
+    // 3. Update Supplier Ledger & Supplier currentBalance (debit reduces AP payable)
+    const sourceRef = debitNote?.debitNoteNo || purchaseReturn.returnNumber;
+    const supplier = await tx.supplier.findUnique({
+      where: { id: purchaseReturn.supplierId },
+      select: { currentBalance: true, advanceBalance: true, name: true },
+    });
+
+    if (supplier) {
+      const newBalance = Number(supplier.currentBalance) - totalAmount;
+      await tx.supplierLedger.create({
+        data: {
+          supplierId: purchaseReturn.supplierId,
+          entryDate: returnDate,
+          entryType: 'DEBIT_NOTE',
+          sourceId: purchaseReturn.id,
+          sourceRef,
+          description: `Purchase Return ${purchaseReturn.returnNumber}${purchaseInvoice ? ` (vs ${purchaseInvoice.invoiceNumber})` : ''}`,
+          debit: totalAmount,
+          credit: 0,
+          balanceAfter: newBalance,
+          advanceDebit: 0,
+          advanceCredit: 0,
+          advanceBalance: Number(supplier.advanceBalance || 0),
+        },
+      });
+      await tx.supplier.update({
+        where: { id: purchaseReturn.supplierId },
+        data: { currentBalance: newBalance },
+      });
+    }
+
+    // 4. Post Journal Voucher + AccountTransactions (General Ledger)
+    const payables = await this.resolveReturnPayableAccount(
+      tx,
+      purchaseReturn.supplierId,
+      purchaseReturn.supplier,
+    );
+    const creditBuckets = await this.resolveReturnCreditAccounts(tx, purchaseReturn, purchaseInvoice);
+
+    if (payables.accountId && creditBuckets.length > 0) {
+      const jvNo = await generateNextJvNumber(tx, returnDate);
+      const folio = await generateNextFolioNumber(tx, returnDate);
+      const jvDescription = `Purchase Return ${purchaseReturn.returnNumber}${debitNote ? ` / ${debitNote.debitNoteNo}` : ''} - ${purchaseReturn.supplier?.name || 'Supplier'}`;
+
+      const jvLines = [
+        // Debit Vendor Payable (liability reduced)
+        {
+          accountId: payables.accountId,
+          tagAccountId: payables.tagAccountId || null,
+          debit: totalAmount,
+          credit: 0,
+          narration: `Purchase Return Debit to ${purchaseReturn.supplier?.name || 'Vendor'} (${purchaseReturn.returnNumber})`,
+          refBillNo: purchaseReturn.returnNumber,
+          taxType: 'Taxable',
+        },
+        // Credit Fabric/Accessories Asset or Purchase Return Income
+        ...creditBuckets.map((b) => ({
+          accountId: b.accountId,
+          tagAccountId: null,
+          debit: 0,
+          credit: Number(b.amount.toFixed(2)),
+          narration: `${b.label} (${purchaseReturn.returnNumber})`,
+          refBillNo: purchaseReturn.returnNumber,
+          taxType: 'Taxable',
+        })),
+      ];
+
+      const createdJv = await tx.journalVoucher.create({
+        data: {
+          jvNo,
+          folio,
+          jvDate: returnDate,
+          description: jvDescription,
+          status: 'approved',
+          details: { create: jvLines },
+        },
       });
 
-      console.log(`Updated PI ${purchaseInvoice.invoiceNumber}: ReturnAmount=${newReturnAmount}, RemainingAmount=${newRemainingAmount}`);
-      
-      return debitNote;
-    });
+      await this.accounting.postLines(
+        jvLines.map((l) => ({
+          accountId: l.accountId,
+          tagAccountId: l.tagAccountId || undefined,
+          debit: l.debit,
+          credit: l.credit,
+          narration: l.narration,
+          refBillNo: l.refBillNo,
+          taxType: l.taxType,
+        })),
+        {
+          sourceType: 'JOURNAL_VOUCHER',
+          sourceId: createdJv.id,
+          sourceRef: createdJv.jvNo,
+          description: jvDescription,
+          transactionDate: returnDate,
+        },
+        tx,
+      );
+    }
+
+    return debitNote;
   }
 
   async remove(id: string, ctx?: { userId?: string; ipAddress?: string; userAgent?: string }) {
@@ -597,107 +857,76 @@ export class PurchaseReturnService {
     return { subtotal, taxAmount, totalAmount };
   }
 
-  private async processInventoryAdjustment(purchaseReturn: any) {
+  private async processInventoryAdjustment(purchaseReturn: any, txClient?: any) {
+    const db = txClient ?? this.prisma;
     // Create stock ledger entries for inventory adjustment
     const stockLedgerEntries: any[] = [];
 
     for (const item of purchaseReturn.items) {
-      const referenceType = purchaseReturn.sourceType === 'GRN' 
-        ? 'PURCHASE_RETURN_GRN' 
+      const referenceType = purchaseReturn.sourceType === 'GRN'
+        ? 'PURCHASE_RETURN_GRN'
         : purchaseReturn.sourceType === 'PURCHASE_INVOICE'
         ? 'PURCHASE_RETURN_PI'
         : 'PURCHASE_RETURN_LC';
 
-      // Debug log to check values
-      console.log('Purchase Return Stock Ledger Entry:', {
-        itemId: item.itemId,
-        warehouseId: purchaseReturn.warehouseId,
-        returnQty: item.returnQty,
-        calculatedQty: -Number(item.returnQty),
-        movementType: 'OUTBOUND'
+      const itemExists = await db.item.findUnique({
+        where: { id: item.itemId },
       });
 
-      // Validate that item and warehouse exist before creating stock ledger entry
-      // Find item by its UUID
-      const itemExists = await this.prisma.item.findUnique({
-        where: { id: item.itemId } // Strict UUID lookup
-      });
-
-      const warehouseExists = await this.prisma.warehouse.findUnique({
-        where: { id: purchaseReturn.warehouseId }
+      const warehouseExists = await db.warehouse.findUnique({
+        where: { id: purchaseReturn.warehouseId },
       });
 
       if (!itemExists) {
-        console.error(`Item not found with code: ${item.itemId}`);
-        throw new Error(`Item with code ${item.itemId} does not exist`);
+        throw new Error(`Item with ID ${item.itemId} does not exist`);
       }
 
       if (!warehouseExists) {
-        console.error(`Warehouse not found: ${purchaseReturn.warehouseId}`);
         throw new Error(`Warehouse with ID ${purchaseReturn.warehouseId} does not exist`);
       }
 
       stockLedgerEntries.push({
-        itemId: itemExists.id, // Use actual UUID ID, not the code
+        itemId: itemExists.id,
         warehouseId: purchaseReturn.warehouseId,
-        qty: -Number(item.returnQty), // Negative for return (outbound)
-        movementType: 'OUTBOUND', // Use correct enum value
+        supplierId: purchaseReturn.supplierId || null,
+        qty: -Number(item.returnQty),
+        movementType: 'OUTBOUND',
         unitCost: Number(item.unitPrice),
-        rate: Number(item.unitPrice), // Add rate field
+        rate: Number(item.unitPrice),
         referenceType,
         referenceId: purchaseReturn.id,
+        notes: purchaseReturn.reason || `Purchase Return ${purchaseReturn.returnNumber}`,
       });
     }
 
-    console.log('Stock Ledger Entries to Create:', stockLedgerEntries);
-
-    // Create stock ledger entries
     if (stockLedgerEntries.length > 0) {
-      try {
-        await this.prisma.stockLedger.createMany({
-          data: stockLedgerEntries,
-        });
-        console.log('Stock ledger entries created successfully');
+      await db.stockLedger.createMany({
+        data: stockLedgerEntries,
+      });
 
-        // Update inventory items table
-        await this.updateInventoryItems(stockLedgerEntries);
-        
-      } catch (error) {
-        console.error('Error creating stock ledger entries:', error);
-        throw error;
-      }
+      await this.updateInventoryItems(stockLedgerEntries, db);
     }
   }
 
-  private async updateInventoryItems(stockLedgerEntries: any[]) {
+  private async updateInventoryItems(stockLedgerEntries: any[], txClient?: any) {
+    const db = txClient ?? this.prisma;
     for (const entry of stockLedgerEntries) {
-      try {
-        // Find existing inventory item
-        const existingInventory = await this.prisma.inventoryItem.findFirst({
-          where: {
-            itemId: entry.itemId,
-            warehouseId: entry.warehouseId,
-            status: 'AVAILABLE'
-          }
+      const existingInventory = await db.inventoryItem.findFirst({
+        where: {
+          itemId: entry.itemId,
+          warehouseId: entry.warehouseId,
+          status: 'AVAILABLE',
+        },
+      });
+
+      if (existingInventory) {
+        const newQuantity = Number(existingInventory.quantity) + Number(entry.qty);
+        await db.inventoryItem.update({
+          where: { id: existingInventory.id },
+          data: {
+            quantity: Math.max(0, newQuantity),
+          },
         });
-
-        if (existingInventory) {
-          // Update existing inventory
-          const newQuantity = Number(existingInventory.quantity) + Number(entry.qty);
-          
-          await this.prisma.inventoryItem.update({
-            where: { id: existingInventory.id },
-            data: { 
-              quantity: Math.max(0, newQuantity) // Ensure quantity doesn't go negative
-            }
-          });
-
-          console.log(`Updated inventory: Item ${entry.itemId}, Old Qty: ${existingInventory.quantity}, Change: ${entry.qty}, New Qty: ${Math.max(0, newQuantity)}`);
-        } else {
-          console.log(`No inventory item found for item ${entry.itemId} in warehouse ${entry.warehouseId}`);
-        }
-      } catch (error) {
-        console.error(`Error updating inventory for item ${entry.itemId}:`, error);
       }
     }
   }

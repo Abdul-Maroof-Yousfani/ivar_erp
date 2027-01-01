@@ -129,13 +129,11 @@ export default async function ViewLoanRequestPage() {
     // Transform API data to LoanRequestRow format (for List View)
     const listData: LoanRequestRow[] = result.data.map((loanRequest, index) => {
       const loanAmount = typeof loanRequest.amount === 'string' ? parseFloat(loanRequest.amount) : loanRequest.amount;
-
-      const paymentProgress = calculatePaymentProgress(
-        loanAmount,
-        loanRequest.numberOfInstallments,
-        loanRequest.repaymentStartMonthYear || null,
-        loanRequest.status
-      );
+      const paidAmount = loanRequest.paidAmount ?? 0;
+      const remainingAmount =
+        loanRequest.remainingBalance !== undefined
+          ? loanRequest.remainingBalance
+          : Math.max(0, loanAmount - paidAmount);
 
       return {
         id: loanRequest.id,
@@ -151,16 +149,24 @@ export default async function ViewLoanRequestPage() {
           year: 'numeric'
         }) : "—",
         repaymentStartMonthYear: formatMonthYear(loanRequest.repaymentStartMonthYear),
+        repaymentStartMonthYearRaw: loanRequest.repaymentStartMonthYear || undefined,
         numberOfInstallments: loanRequest.numberOfInstallments || "—",
+        numberOfInstallmentsRaw: loanRequest.numberOfInstallments || undefined,
         approvalStatus: loanRequest.approvalStatus === 'approved' ? 'Approved' :
-          loanRequest.approvalStatus === 'rejected' ? 'Rejected' : 'Pending',
+          loanRequest.approvalStatus === 'rejected' ? 'Rejected' :
+            loanRequest.approvalStatus === 'cancelled' ? 'Cancelled' : 'Pending',
         status: loanRequest.status === 'approved' ? 'Approved' :
           loanRequest.status === 'disbursed' ? 'Disbursed' :
             loanRequest.status === 'completed' ? 'Completed' :
               loanRequest.status === 'cancelled' ? 'Cancelled' :
                 loanRequest.status === 'rejected' ? 'Rejected' : 'Pending',
-        paidAmount: paymentProgress.paidAmount,
-        remainingAmount: paymentProgress.remainingAmount,
+        workflowStatus: loanRequest.workflowStatus || "pending",
+        workflowLabel: loanRequest.workflowLabel || (loanRequest.approvalStatus === 'approved' ? 'In process' : 'Pending'),
+        currentStep: loanRequest.currentStep || null,
+        canEdit: Boolean(loanRequest.canEdit),
+        canCancel: Boolean(loanRequest.canCancel),
+        paidAmount,
+        remainingAmount,
         createdById: loanRequest.createdById,
       };
     });
@@ -172,14 +178,19 @@ export default async function ViewLoanRequestPage() {
         : loanRequest.amount;
 
       const paidAmount = loanRequest.paidAmount || 0;
-      const remainingAmount = Math.max(0, loanAmount - paidAmount);
+      const remainingAmount =
+        loanRequest.remainingBalance !== undefined
+          ? loanRequest.remainingBalance
+          : Math.max(0, loanAmount - paidAmount);
 
-      // Estimate paid installments (since we don't track installments in payroll yet)
       const totalInstallments = loanRequest.numberOfInstallments || 1;
       const installmentAmount = loanAmount / totalInstallments;
-      const paidInstallments = installmentAmount > 0
-        ? Math.round(paidAmount / installmentAmount)
-        : 0;
+      const paidInstallments =
+        loanRequest.paidInstallments !== undefined
+          ? loanRequest.paidInstallments
+          : installmentAmount > 0
+            ? Math.round(paidAmount / installmentAmount)
+            : 0;
 
       const progressPercentage = loanAmount > 0
         ? Math.round((paidAmount / loanAmount) * 100)

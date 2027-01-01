@@ -177,6 +177,31 @@ const ROLE_METADATA: Record<string, { title: string; desc: string; category: str
     desc: "Dr on store transfer; Cr on COGS — store stock",
     category: "inventory"
   },
+  FABRIC_ASSET: {
+    title: "Fabric Current Asset",
+    desc: "Dr on Fabric purchase/return from vendor; Cr on issue/purchase return",
+    category: "inventory"
+  },
+  ACCESSORIES_ASSET: {
+    title: "Accessories Current Asset",
+    desc: "Dr on Accessories purchase/return from vendor; Cr on issue/purchase return",
+    category: "inventory"
+  },
+  B_GRADE_STOCK_ASSET: {
+    title: "B-Grade Stock Asset",
+    desc: "Dr on B-Grade production/return; Cr on refresh dispatch",
+    category: "inventory"
+  },
+  WIP_VENDOR_STOCK: {
+    title: "WIP / Stock With Vendors",
+    desc: "Dr when Fabric/Accessories or B-Grade sent to vendor; Cr on production/return",
+    category: "inventory"
+  },
+  FINISHED_GOODS_ASSET: {
+    title: "Finished Goods Stock Asset",
+    desc: "Dr when A-Grade garments finish production or refresh",
+    category: "inventory"
+  },
   COST_OF_GOODS_SOLD: {
     title: "Cost of Goods Sold",
     desc: "Debit cost of goods sold on sales delivery",
